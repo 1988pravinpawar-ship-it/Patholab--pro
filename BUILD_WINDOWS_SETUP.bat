@@ -19,7 +19,7 @@ if errorlevel 1 (
 
 if exist "package.json" if exist "src\App.tsx" (
     echo [1/4] Building latest React frontend bundle...
-    call npm install
+    call npm install --legacy-peer-deps
     if errorlevel 1 exit /b 1
     call npm run build
     if errorlevel 1 exit /b 1

@@ -7,9 +7,9 @@
   "license": "PROPRIETARY",
   "scripts": {
     "start": "electron .",
-    "dist:win": "electron-builder --win nsis --x64 --ia32",
-    "dist:win64": "electron-builder --win nsis --x64",
-    "dist:win32": "electron-builder --win nsis --ia32"
+    "dist:win": "electron-builder --win nsis --x64 --ia32 --publish never",
+    "dist:win64": "electron-builder --win nsis --x64 --publish never",
+    "dist:win32": "electron-builder --win nsis --ia32 --publish never"
   },
   "dependencies": {
     "electron-updater": "^6.1.8"

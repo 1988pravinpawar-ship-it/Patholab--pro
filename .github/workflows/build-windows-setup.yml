@@ -6,6 +6,9 @@ on:
     branches:
       - main
 
+permissions:
+  contents: write
+
 jobs:
   build-windows-installer:
     runs-on: windows-latest
@@ -21,19 +24,21 @@ jobs:
 
       - name: Install Root Dependencies & Build Web App
         run: |
-          npm install
+          npm install --legacy-peer-deps
           npm run build
 
       - name: Prepare Electron Renderer Bundle
         shell: pwsh
         run: |
           if (Test-Path "electron/renderer") { Remove-Item "electron/renderer" -Recurse -Force }
-          Copy-Item "dist" "electron/renderer" -Recurse
+          New-Item -ItemType Directory -Path "electron/renderer" -Force | Out-Null
+          robocopy "dist" "electron/renderer" /E /XF *.exe *.zip *.pdf /XD aistudio download-win7 win7 win7-package | Out-Null
+          if ($LASTEXITCODE -ge 8) { exit $LASTEXITCODE } else { $global:LASTEXITCODE = 0 }
           if (Test-Path "public/icon.ico") { Copy-Item "public/icon.ico" "electron/icon.ico" -Force }
 
       - name: Install Electron v22 LTS Dependencies
         working-directory: electron
-        run: npm install
+        run: npm install --legacy-peer-deps
 
       - name: Build Windows 7/8/10/11 Setup.exe & latest.yml
         working-directory: electron
@@ -47,3 +52,15 @@ jobs:
             electron/dist-installer/*.exe
             electron/dist-installer/latest.yml
             electron/dist-installer/*.blockmap
+
+      - name: Publish Direct .EXE to GitHub Releases (No ZIP Needed)
+        uses: softprops/action-gh-release@v2
+        continue-on-error: true
+        with:
+          tag_name: v4.0.0-latest
+          name: PathoLab Pro v4.0.0 Windows Setup (Win 7-11)
+          make_latest: true
+          files: |
+            electron/dist-installer/*.exe
+            electron/dist-installer/latest.yml
+
