@@ -1,0 +1,28 @@
+const { contextBridge, ipcRenderer } = require('electron');
+
+let onlineApiBase = 'https://ais-pre-m4kvrp52clvqga3xdtqvma-751381105889.asia-east1.run.app';
+try {
+  onlineApiBase = ipcRenderer.sendSync('patholab:get-api-base') || onlineApiBase;
+} catch {
+  // fallback to default URL
+}
+
+contextBridge.exposeInMainWorld('patholabDesktop', {
+  isElectron: true,
+  platform: process.platform,
+  onlineApiBase,
+  apiOrigin: onlineApiBase,
+  getAppVersion: () => ipcRenderer.invoke('patholab:get-version'),
+  checkForUpdates: () => ipcRenderer.invoke('patholab:check-updates'),
+  installUpdateNow: () => ipcRenderer.invoke('patholab:install-update'),
+  printToPdf: (options) => ipcRenderer.invoke('patholab:print-to-pdf', options),
+  selectArchiveFolder: () => ipcRenderer.invoke('patholab:select-archive-folder'),
+  saveDocumentAtomic: (payload) => ipcRenderer.invoke('patholab:save-document-atomic', payload),
+  openArchiveFolder: (folderPath) => ipcRenderer.invoke('patholab:open-archive-folder', folderPath),
+  onUpdateStatus: (callback) => {
+    if (typeof callback !== 'function') return () => {};
+    const listener = (_event, data) => callback(data);
+    ipcRenderer.on('patholab:update-status', listener);
+    return () => ipcRenderer.removeListener('patholab:update-status', listener);
+  },
+});

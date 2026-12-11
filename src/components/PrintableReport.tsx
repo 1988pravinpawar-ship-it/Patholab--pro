@@ -1,0 +1,2445 @@
+import React, { useState, useMemo, useEffect } from 'react';
+import {
+  PatientLabReport,
+  LabSettings,
+  TestParameter,
+  TestResultValue,
+  PrintPageSettings,
+} from '../types/pathology';
+import {
+  getStoredPrintPageSettings,
+  saveStoredPrintPageSettings,
+  getStoredSignatories,
+  logAuditEdit,
+  saveSingleReport,
+} from '../utils/storage';
+import {
+  Printer,
+  ArrowLeft,
+  Clock,
+  CheckCircle2,
+  Lock,
+  Edit3,
+  Sliders,
+  Download,
+  MessageCircle,
+  PenTool,
+  Layers,
+  X,
+  RotateCcw,
+  FileText,
+} from 'lucide-react';
+import { capitalizeProperly } from '../utils/textFormatting';
+import { getDisplayTestName } from '../utils/testDisplay';
+import { parsePatientAgeYears } from '../utils/calculator';
+import { paginateReportResults, shiftTestPageAllocation } from '../utils/reportPagination';
+import {
+  getHematologySubSectionHeading,
+  getPrintFlagSymbol,
+  buildWhatsAppReportText,
+  generateVectorPdfReport,
+  resolveHistoricalReportRange,
+  formatReportPageNumber,
+  resolveBarcodeValue,
+  resolvePdfCssFontStack,
+} from '../utils/pdfReportGenerator';
+import { generateWordReportDocx } from '../utils/wordReportGenerator';
+import { saveDocumentLazilyToArchive } from '../utils/documentArchive';
+import { BarcodeSvg } from './BarcodeSvg';
+
+interface PrintableReportProps {
+  report: PatientLabReport;
+  settings: LabSettings;
+  testMasters: TestParameter[];
+  onBack: () => void;
+  language: 'mr' | 'en';
+  onUpdateReportStatus?: (status: PatientLabReport['reportStatus'], revisionReason?: string) => void;
+  onAuthorizeUnpaidRelease?: (
+    reportId: string,
+    override: NonNullable<PatientLabReport['unpaidReleaseOverride']>
+  ) => void;
+  onUpdatePageShifts?: (shifts: Record<string, number>) => void;
+  previewZoom?: number | 'fit';
+  isCompactSplitPreview?: boolean;
+}
+
+export const PrintableReport: React.FC<PrintableReportProps> = ({
+  report,
+  settings,
+  testMasters,
+  onBack,
+  language,
+  onUpdateReportStatus,
+  onAuthorizeUnpaidRelease,
+  onUpdatePageShifts,
+  previewZoom,
+  isCompactSplitPreview = false,
+}) => {
+  const isMr = language === 'mr';
+  const { patient, results } = report;
+  const useShortNames = settings.useShortTestNames !== false;
+
+  const [pageConfig, setPageConfig] = useState<PrintPageSettings>(() => ({
+    ...getStoredPrintPageSettings(),
+    ...(report.pageSettings || {}),
+  }));
+
+  const [pageShifts, setPageShifts] = useState<Record<string, number>>(() => ({
+    ...(report.pageShifts || {}),
+  }));
+
+  useEffect(() => {
+    setPageShifts({ ...(report.pageShifts || {}) });
+  }, [report.id, report.pageShifts]);
+
+  const [showSettingsDrawer, setShowSettingsDrawer] = useState(false);
+  const [showPageShiftDrawer, setShowPageShiftDrawer] = useState(false);
+  const [activePreviewPage, setActivePreviewPage] = useState<number>(1);
+  const [printTarget, setPrintTarget] = useState<'all' | 'current'>('all');
+
+  const storedSignatories = useMemo(() => getStoredSignatories().filter((s) => s.active), [report.id, settings]);
+  const [selectedSignatoryIds, setSelectedSignatoryIds] = useState<string[]>(() => {
+    if (report.selectedSignatoryIds && report.selectedSignatoryIds.length > 0) {
+      return report.selectedSignatoryIds;
+    }
+    return storedSignatories.filter((s) => s.defaultSelected !== false).map((s) => s.id);
+  });
+
+  const [leaveBlankSignature, setLeaveBlankSignature] = useState<boolean>(
+    Boolean(report.leaveBlankSignatureSpace ?? settings.leaveBlankSignatureSpace ?? false)
+  );
+  const [technicianName] = useState(report.technicianName || settings.technicianName || 'Pravin Pawar (DMLT)');
+  const [pathologistName] = useState(report.pathologistName || settings.pathologistName || 'Dr. S. M. Kulkarni');
+  const [pathologistDegree] = useState(settings.pathologistDegree || 'M.B.B.S., M.D. (Pathology)');
+
+  const [localUnpaidOverride, setLocalUnpaidOverride] = useState<
+    PatientLabReport['unpaidReleaseOverride'] | undefined
+  >(report.unpaidReleaseOverride);
+  const [showUnpaidGateModal, setShowUnpaidGateModal] = useState(false);
+  const [pendingPrintMode, setPendingPrintMode] = useState<'all' | 'current'>('all');
+  const [releaseAuthBy, setReleaseAuthBy] = useState(settings.currentUser || 'Pravin Pawar (Owner)');
+  const [releaseReason, setReleaseReason] = useState('');
+
+  const [reportStatus, setReportStatus] = useState<PatientLabReport['reportStatus']>(
+    report.reportStatus || (report.status === 'Completed' ? 'Approved' : 'Draft')
+  );
+  const [isDuplicateCopy, setIsDuplicateCopy] = useState<boolean>(
+    Boolean(report.isDuplicateCopy || pageConfig.showDuplicateBadge || report.reportStatus === 'Printed')
+  );
+
+  useEffect(() => {
+    const nextCfg: PrintPageSettings = {
+      ...getStoredPrintPageSettings(),
+      ...(report.pageSettings || {}),
+    };
+    setPageConfig(nextCfg);
+    setLeaveBlankSignature(Boolean(report.leaveBlankSignatureSpace ?? settings.leaveBlankSignatureSpace ?? false));
+    setLocalUnpaidOverride(report.unpaidReleaseOverride);
+    const nextStatus = report.reportStatus || (report.status === 'Completed' ? 'Approved' : 'Draft');
+    setReportStatus(nextStatus);
+    setIsDuplicateCopy(Boolean(report.isDuplicateCopy || nextCfg.showDuplicateBadge || report.reportStatus === 'Printed'));
+    if (report.selectedSignatoryIds && report.selectedSignatoryIds.length > 0) {
+      setSelectedSignatoryIds(report.selectedSignatoryIds);
+    } else {
+      setSelectedSignatoryIds(storedSignatories.filter((s) => s.defaultSelected !== false).map((s) => s.id));
+    }
+  }, [
+    report.id,
+    report.pageSettings,
+    report.leaveBlankSignatureSpace,
+    report.unpaidReleaseOverride,
+    report.reportStatus,
+    report.status,
+    report.isDuplicateCopy,
+    report.selectedSignatoryIds,
+    settings.leaveBlankSignatureSpace,
+    storedSignatories,
+  ]);
+
+  const [showRevisionModal, setShowRevisionModal] = useState(false);
+  const [revisionReason, setRevisionReason] = useState('');
+  const [showCancelReportModal, setShowCancelReportModal] = useState(false);
+  const [cancelReportReason, setCancelReportReason] = useState('');
+
+  const [waShareLink, setWaShareLink] = useState<string | null>(null);
+  const [waShareMessage, setWaShareMessage] = useState<string>('');
+  const [deliveryToast, setDeliveryToast] = useState<string | null>(null);
+  const [showPrintResetBat, setShowPrintResetBat] = useState(false);
+  const [isExportingPdf, setIsExportingPdf] = useState(false);
+  const [isExportingDocx, setIsExportingDocx] = useState(false);
+  const patientAgeYears = useMemo(
+    () => parsePatientAgeYears(patient.age, patient.ageUnit),
+    [patient.age, patient.ageUnit]
+  );
+
+  const filledResults = useMemo(
+    () =>
+      results.filter((r) => {
+        if (r.printIncluded === false) return false;
+        const val = r.result === undefined || r.result === null ? '' : r.result.trim();
+        return val !== '' && val !== '-' && val !== '—';
+      }),
+    [results]
+  );
+
+  const activeResults = filledResults;
+
+  const profileGroups = useMemo(() => {
+    const map = new Map<string, TestResultValue[]>();
+    const order: string[] = [];
+    activeResults.forEach((r) => {
+      const cat = r.category || 'General Clinical Investigations';
+      if (!map.has(cat)) {
+        map.set(cat, []);
+        order.push(cat);
+      }
+      map.get(cat)!.push(r);
+    });
+    return order.map((cat) => ({
+      category: cat,
+      tests: map.get(cat)!,
+    }));
+  }, [activeResults]);
+
+  const pages = useMemo(
+    () => paginateReportResults(profileGroups, pageConfig, pageShifts),
+    [profileGroups, pageConfig, pageShifts]
+  );
+
+  const totalPages = pages.length;
+  const hasPageShifts = Object.keys(pageShifts).length > 0;
+
+  useEffect(() => {
+    if (activePreviewPage > totalPages) {
+      setActivePreviewPage(Math.max(1, totalPages));
+    }
+  }, [activePreviewPage, totalPages]);
+
+  const handleShiftTestPage = (testId: string, direction: 'up' | 'down') => {
+    const next = shiftTestPageAllocation(pages, testId, direction, pageShifts);
+    setPageShifts(next);
+    if (onUpdatePageShifts) {
+      onUpdatePageShifts(next);
+    } else if (report.id) {
+      saveSingleReport({ ...report, pageShifts: next });
+    }
+  };
+
+  const handleResetPageShifts = () => {
+    setPageShifts({});
+    if (onUpdatePageShifts) {
+      onUpdatePageShifts({});
+    } else if (report.id) {
+      saveSingleReport({ ...report, pageShifts: {} });
+    }
+  };
+
+  const updatePageConfig = (next: PrintPageSettings) => {
+    setPageConfig(next);
+    saveStoredPrintPageSettings(next);
+  };
+
+  const isPrintBlockedByDue = useMemo(() => {
+    const requirePayment = settings.requirePaymentBeforePrint !== false;
+    const balance = report.billing?.balanceAmount || 0;
+    const released = Boolean(report.unpaidReleaseOverride || localUnpaidOverride);
+    return requirePayment && balance > 0 && !released;
+  }, [settings.requirePaymentBeforePrint, report.billing?.balanceAmount, report.unpaidReleaseOverride, localUnpaidOverride]);
+
+  const triggerPrintWithGate = (target: 'all' | 'current') => {
+    if (isPrintBlockedByDue) {
+      setPendingPrintMode(target);
+      setShowUnpaidGateModal(true);
+      return;
+    }
+    setPrintTarget(target);
+    setTimeout(() => {
+      window.print();
+    }, 100);
+  };
+
+  const handleResetPrintState = () => {
+    setPrintTarget('all');
+    setShowUnpaidGateModal(false);
+    setShowPrintResetBat(true);
+    setDeliveryToast(
+      isMr
+        ? '✅ प्रिंट स्थिती रिसेट केली! जर Windows प्रिंटर Queue अडकली असेल तर खालील .BAT फाईल डाउनलोड करून Run करा.'
+        : '✅ Print state reset! If Windows print queue is stuck, download & run the Print Queue Reset .bat file below.'
+    );
+  };
+
+  const handleDownloadPrintQueueResetBat = () => {
+    const batBlob = new Blob(
+      [
+        '@echo off\r\n' +
+          'echo Stopping Windows Print Spooler...\r\n' +
+          'net stop spooler\r\n' +
+          'del /Q /F %systemroot%\\System32\\spool\\PRINTERS\\*.*\r\n' +
+          'echo Restarting Windows Print Spooler...\r\n' +
+          'net start spooler\r\n' +
+          'echo Print Queue Cleared Successfully!\r\n' +
+          'pause',
+      ],
+      { type: 'application/x-bat' }
+    );
+    triggerBlobDownload(batBlob, 'Clear_Windows_Print_Queue.bat');
+  };
+
+  const handleConfirmUnpaidRelease = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!releaseReason.trim() || !releaseAuthBy.trim()) return;
+    const override = {
+      releasedBy: releaseAuthBy.trim(),
+      reason: releaseReason.trim(),
+      releasedAt: new Date().toISOString(),
+    };
+    setLocalUnpaidOverride(override);
+    if (onAuthorizeUnpaidRelease) {
+      onAuthorizeUnpaidRelease(report.id, override);
+    } else {
+      saveSingleReport({ ...report, unpaidReleaseOverride: override });
+    }
+    logAuditEdit({
+      entityType: 'PatientReport',
+      entityId: report.patient.patientId,
+      field: 'Unpaid Report Release (11.8)',
+      oldValue: `Held (Due ₹${report.billing.balanceAmount})`,
+      newValue: `Released by ${override.releasedBy}`,
+      editedBy: override.releasedBy,
+      reason: override.reason,
+    });
+    setShowUnpaidGateModal(false);
+    setReleaseReason('');
+    setPrintTarget(pendingPrintMode);
+    setTimeout(() => window.print(), 120);
+  };
+
+  const handlePrepareWhatsAppReport = () => {
+    if (isPrintBlockedByDue) {
+      setPendingPrintMode('all');
+      setShowUnpaidGateModal(true);
+      return;
+    }
+    const text = buildWhatsAppReportText(report, settings, activeResults, testMasters);
+    const encoded = encodeURIComponent(text);
+    const digits = (patient.contact || '').replace(/\D/g, '');
+    const waUrl =
+      digits.length >= 10
+        ? `https://wa.me/91${digits.slice(-10)}?text=${encoded}`
+        : `https://wa.me/?text=${encoded}`;
+    setWaShareLink(waUrl);
+    setWaShareMessage(text);
+    logAuditEdit({
+      entityType: 'PatientReport',
+      entityId: report.patient.patientId,
+      field: 'WhatsApp Full Report Delivery',
+      oldValue: reportStatus || 'Completed',
+      newValue: `Prepared Full WhatsApp Report (${patient.contact || 'No Mobile'})`,
+      editedBy: settings.currentUser || 'Owner / Staff',
+      reason: 'Full Pathology Report prepared for WhatsApp delivery',
+    });
+    setDeliveryToast(
+      isMr
+        ? '✅ संपूर्ण रिपोर्ट WhatsApp मेसेज तयार आहे! खालील बटणांनी Text किंवा PDF पाठवा.'
+        : '✅ Full WhatsApp report message ready!'
+    );
+  };
+
+  const triggerBlobDownload = (blob: Blob, filename: string) => {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+  };
+
+  const handleDownloadPdf = async () => {
+    if (isPrintBlockedByDue) {
+      setPendingPrintMode('all');
+      setShowUnpaidGateModal(true);
+      return;
+    }
+    try {
+      setIsExportingPdf(true);
+      const desktopBridge = (window as any).patholabDesktop;
+      if (desktopBridge && typeof desktopBridge.printToPdf === 'function') {
+        const cleanName = (patient.fullName || 'Patient').replace(/[^a-zA-Z0-9_-]+/g, '_');
+        const res = await desktopBridge.printToPdf({
+          defaultFilename: `PathoLab_Report_${patient.patientId || '1'}_${cleanName}.pdf`,
+          pageSize: pageConfig.pageSize === 'A5' ? 'A5' : 'A4',
+          landscape: pageConfig.orientation === 'Landscape',
+        });
+        if (res?.filePath && !res?.canceled && !res?.error) {
+          setDeliveryToast(
+            isMr ? `✅ Selectable Vector PDF रिपोर्ट सेव्ह झाला: ${res.filePath}` : `✅ PDF report saved: ${res.filePath}`
+          );
+          return;
+        }
+        if (res?.canceled) {
+          return;
+        }
+      }
+
+      const { blob, bytes, filename } = await generateVectorPdfReport({
+        report,
+        settings,
+        testMasters,
+        pages,
+        pageConfig,
+        reportStatus: reportStatus || 'Approved',
+        isDuplicateCopy,
+        storedSignatories,
+        selectedSignatoryIds,
+        leaveBlankSignature,
+        technicianName,
+        pathologistName,
+        pathologistDegree,
+      });
+      triggerBlobDownload(blob, filename);
+      const arc = await saveDocumentLazilyToArchive({
+        settings,
+        dateStr: patient.reportDate || patient.sampleCollectionDate,
+        filename,
+        bytes,
+        kind: 'report-pdf',
+      });
+      setDeliveryToast(
+        arc.ok
+          ? isMr
+            ? `✅ PDF रिपोर्ट डाउनलोड व ऑटो-फोल्डरमध्ये सेव्ह झाला (${arc.relativePath})`
+            : `✅ PDF downloaded & archived to ${arc.relativePath}`
+          : isMr
+          ? `✅ PDF रिपोर्ट डाउनलोड झाला: ${filename}`
+          : `✅ PDF report downloaded: ${filename}`
+      );
+    } catch (err) {
+      console.error('PDF generation failed:', err);
+      setDeliveryToast(isMr ? '❌ PDF तयार करताना तांत्रिक अडचण आली.' : '❌ Failed to generate PDF.');
+    } finally {
+      setIsExportingPdf(false);
+    }
+  };
+
+  const handleDownloadWordDocx = async () => {
+    if (isPrintBlockedByDue) {
+      setPendingPrintMode('all');
+      setShowUnpaidGateModal(true);
+      return;
+    }
+    try {
+      setIsExportingDocx(true);
+      const { blob, bytes, filename } = await generateWordReportDocx({
+        report,
+        settings,
+        testMasters,
+        pages,
+        pageConfig,
+        reportStatus: reportStatus || 'Approved',
+        isDuplicateCopy,
+        storedSignatories,
+        selectedSignatoryIds,
+        leaveBlankSignature,
+        technicianName,
+        pathologistName,
+        pathologistDegree,
+      });
+      triggerBlobDownload(blob, filename);
+      const arc = await saveDocumentLazilyToArchive({
+        settings,
+        dateStr: patient.reportDate || patient.sampleCollectionDate,
+        filename,
+        bytes,
+        kind: 'report-docx',
+      });
+      setDeliveryToast(
+        arc.ok
+          ? isMr
+            ? `✅ Word (.docx) रिपोर्ट डाउनलोड व फोल्डरमध्ये सेव्ह झाला (${arc.relativePath})`
+            : `✅ Word (.docx) downloaded & archived (${arc.relativePath})`
+          : isMr
+          ? `✅ Word (.docx) रिपोर्ट डाउनलोड झाला: ${filename}`
+          : `✅ Word (.docx) downloaded: ${filename}`
+      );
+    } catch (err) {
+      console.error('Word .docx generation failed:', err);
+      setDeliveryToast(isMr ? '❌ Word (.docx) रिपोर्ट तयार करताना अडचण आली.' : '❌ Failed to generate Word (.docx).');
+    } finally {
+      setIsExportingDocx(false);
+    }
+  };
+
+  const handleSharePdfWhatsApp = async () => {
+    if (isPrintBlockedByDue) {
+      setPendingPrintMode('all');
+      setShowUnpaidGateModal(true);
+      return;
+    }
+    try {
+      setIsExportingPdf(true);
+      const text = buildWhatsAppReportText(report, settings, activeResults, testMasters);
+      const { blob, filename } = await generateVectorPdfReport({
+        report,
+        settings,
+        testMasters,
+        pages,
+        pageConfig,
+        reportStatus: reportStatus || 'Approved',
+        isDuplicateCopy,
+        storedSignatories,
+        selectedSignatoryIds,
+        leaveBlankSignature,
+        technicianName,
+        pathologistName,
+        pathologistDegree,
+      });
+
+      const file = new File([blob], filename, { type: 'application/pdf' });
+      const nav = navigator as any;
+      if (nav?.canShare && nav.canShare({ files: [file] }) && typeof nav.share === 'function') {
+        try {
+          await nav.share({
+            files: [file],
+            title: `${capitalizeProperly(patient.fullName || 'Patient')} - Pathology Report`,
+            text,
+          });
+          setDeliveryToast(isMr ? '✅ PDF रिपोर्ट Share केला!' : '✅ PDF report shared!');
+          return;
+        } catch {}
+      }
+
+      triggerBlobDownload(blob, filename);
+      try {
+        navigator.clipboard?.writeText(text);
+      } catch {}
+
+      const digits = (patient.contact || '').replace(/\D/g, '');
+      const waUrl =
+        digits.length >= 10
+          ? `https://wa.me/91${digits.slice(-10)}?text=${encodeURIComponent(text)}`
+          : `https://wa.me/?text=${encodeURIComponent(text)}`;
+      setWaShareLink(waUrl);
+      setWaShareMessage(text);
+      setDeliveryToast(
+        isMr
+          ? `✅ "${filename}" PDF डाउनलोड झाला! आता "Open WhatsApp Link" वर क्लिक करून चॅटमध्ये ही PDF फाईल Attach करा.`
+          : `✅ "${filename}" PDF downloaded! Click "Open WhatsApp Link" and attach the downloaded PDF in chat.`
+      );
+    } catch (err) {
+      console.error('WhatsApp PDF error:', err);
+      setDeliveryToast(isMr ? '❌ WhatsApp PDF तयार करताना अडचण आली.' : '❌ Failed to prepare PDF for WhatsApp.');
+    } finally {
+      setIsExportingPdf(false);
+    }
+  };
+
+  const handleStatusChange = (newStatus: PatientLabReport['reportStatus']) => {
+    if (newStatus === 'Cancelled') {
+      setShowCancelReportModal(true);
+      return;
+    }
+    setReportStatus(newStatus);
+    onUpdateReportStatus?.(newStatus);
+  };
+
+  const handleCancelReportSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!cancelReportReason.trim()) return;
+    setReportStatus('Cancelled');
+    logAuditEdit({
+      entityType: 'PatientReport',
+      entityId: report.patient.patientId,
+      field: 'Report Cancelled (PART 6.4)',
+      oldValue: reportStatus || 'Draft',
+      newValue: 'Cancelled',
+      editedBy: settings.currentUser || 'Owner / Pathologist',
+      reason: cancelReportReason.trim(),
+    });
+    onUpdateReportStatus?.('Cancelled', cancelReportReason.trim());
+    setShowCancelReportModal(false);
+    setCancelReportReason('');
+  };
+
+  const handleCreateRevision = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!revisionReason.trim()) return;
+    setReportStatus('Revised');
+    onUpdateReportStatus?.('Revised', revisionReason.trim());
+    setShowRevisionModal(false);
+    setRevisionReason('');
+  };
+
+  const fontSizeNum = Number(
+    pageConfig.fontSizePt ||
+      (pageConfig.fontSize === 'compact'
+        ? 9.5
+        : pageConfig.fontSize === 'small'
+        ? 10
+        : pageConfig.fontSize === 'large'
+        ? 11.5
+        : 10.5)
+  );
+  const printFontSize = `${fontSizeNum}pt`;
+  const printLineSpacing = Number(
+    pageConfig.lineSpacingRatio ||
+      (pageConfig.lineSpacing === 'tight' ? 1.15 : pageConfig.lineSpacing === 'relaxed' ? 1.5 : 1.28)
+  );
+  const printLetterSpacing = Number(pageConfig.letterSpacingPx || 0);
+  const printCssFontFamily = resolvePdfCssFontStack(pageConfig.fontFamily);
+
+  return (
+    <div className="space-y-4">
+      <style>{`
+        @media print {
+          @page {
+            size: ${pageConfig.pageSize === 'A5' ? 'A5' : 'A4'} ${pageConfig.orientation.toLowerCase()};
+            margin: ${pageConfig.marginTopMm}mm ${pageConfig.marginRightMm}mm ${pageConfig.marginBottomMm}mm ${pageConfig.marginLeftMm}mm;
+          }
+          body {
+            background: #ffffff !important;
+            color: #000000 !important;
+            print-color-adjust: exact;
+            -webkit-print-color-adjust: exact;
+          }
+          .report-page-sheet, .report-preview-zoom-wrap {
+            zoom: 1 !important;
+          }
+          .no-print {
+            display: none !important;
+          }
+          ${
+            printTarget === 'current'
+              ? `
+            .report-page-sheet {
+              display: none !important;
+            }
+            #report-page-${activePreviewPage} {
+              display: block !important;
+              page-break-after: avoid !important;
+            }
+          `
+              : `
+            .report-page-sheet {
+              display: block !important;
+              page-break-after: always !important;
+            }
+            .report-page-sheet:last-of-type {
+              page-break-after: auto !important;
+            }
+          `
+          }
+        }
+      `}</style>
+
+      {/* Top Print Control Bar */}
+      <div className="no-print bg-[#17324D] text-white p-4 rounded-2xl shadow-lg border border-[#102438] space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/15 pb-3">
+          <div className="flex items-center flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={onBack}
+              className="min-h-[44px] flex items-center gap-1.5 px-4 py-2 bg-[#B91C1C] hover:bg-red-800 text-white text-sm sm:text-base font-bold rounded-xl shadow-xs transition cursor-pointer"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              <span>{isMr ? 'मुख्य फॉर्म' : 'Back to Editor'}</span>
+            </button>
+
+            <div className="min-h-[42px] flex items-center gap-2 px-3.5 py-1.5 bg-[#102438] text-white border border-white/20 rounded-xl text-sm font-bold">
+              <Layers className="w-4 h-4 text-teal-300" />
+              <span>{isMr ? `एकूण ${totalPages} पेजेस` : `Total ${totalPages} Pages`}</span>
+              <span className="text-sm text-slate-200 font-normal">
+                ({activeResults.length} {isMr ? 'चाचण्या' : 'tests'})
+              </span>
+            </div>
+
+            <div
+              className={`min-h-[42px] px-3 py-1.5 rounded-xl text-sm font-bold flex items-center gap-1.5 border ${
+                reportStatus === 'Approved'
+                  ? 'bg-[#DCFCE7] text-[#166534] border-emerald-400'
+                  : reportStatus === 'Revised'
+                  ? 'bg-[#EFF6FF] text-[#1D4ED8] border-blue-400'
+                  : reportStatus === 'Printed'
+                  ? 'bg-white text-[#17324D] border-[#D4DEE6]'
+                  : 'bg-[#FEF3C7] text-[#92400E] border-amber-400'
+              }`}
+            >
+              {reportStatus === 'Approved' ? (
+                <CheckCircle2 className="w-4 h-4" />
+              ) : (
+                <Clock className="w-4 h-4" />
+              )}
+              <span>{reportStatus}</span>
+            </div>
+
+            {isPrintBlockedByDue && (
+              <div className="min-h-[42px] px-3 py-1.5 rounded-xl text-sm font-bold bg-[#FEE2E2] text-[#B91C1C] border border-red-400 flex items-center gap-1.5">
+                <Lock className="w-4 h-4" />
+                <span>
+                  {isMr
+                    ? `पेमेंट बाकी ₹${report.billing.balanceAmount} (होल्ड)`
+                    : `Hold: Due ₹${report.billing.balanceAmount}`}
+                </span>
+              </div>
+            )}
+          </div>
+
+          <div className="flex items-center flex-wrap gap-2">
+            <select
+              value={reportStatus}
+              onChange={(e) => handleStatusChange(e.target.value as any)}
+              className="min-h-[40px] px-3 py-1.5 bg-[#102438] border border-white/25 rounded-xl text-sm font-bold text-white cursor-pointer"
+            >
+              <option value="Result Pending">Result Pending</option>
+              <option value="Draft">Draft</option>
+              <option value="Verification Pending">Verification Pending</option>
+              <option value="Recheck Required">
+                {isMr ? 'Recheck Required (पुन्हा तपासा)' : 'Recheck Required'}
+              </option>
+              <option value="Approved">{isMr ? 'Approved (मंजूर)' : 'Approved'}</option>
+              <option value="Printed">Printed</option>
+              <option value="Delivered">Delivered</option>
+              <option value="Cancelled">{isMr ? 'Cancelled (रद्द)' : 'Cancelled'}</option>
+            </select>
+
+            <button
+              type="button"
+              onClick={() => setLeaveBlankSignature(!leaveBlankSignature)}
+              className={`min-h-[40px] flex items-center gap-1.5 px-3 py-1.5 text-sm font-bold rounded-xl border transition cursor-pointer ${
+                leaveBlankSignature
+                  ? 'bg-[#DCFCE7] text-[#166534] border-emerald-400'
+                  : 'bg-[#102438] text-white border-white/20 hover:bg-white/15'
+              }`}
+              title={isMr ? 'सहीसाठी कोरी जागा सोडा (मॅन्युअल सही)' : 'Leave blank manual signature space'}
+            >
+              <PenTool className="w-4 h-4" />
+              <span>
+                {isMr
+                  ? leaveBlankSignature
+                    ? '✓ कोरी सही जागा'
+                    : 'कोरी सही'
+                  : leaveBlankSignature
+                  ? '✓ Blank Sign'
+                  : 'Blank Sign'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setIsDuplicateCopy(!isDuplicateCopy)}
+              className={`min-h-[40px] flex items-center gap-1.5 px-3 py-1.5 text-sm font-bold rounded-xl border transition cursor-pointer ${
+                isDuplicateCopy
+                  ? 'bg-[#FEF3C7] text-[#92400E] border-amber-400'
+                  : 'bg-[#102438] text-white border-white/20 hover:bg-white/15'
+              }`}
+              title={
+                isMr
+                  ? 'दुसरी प्रत / DUPLICATE COPY लेबल सुरू/बंद करा'
+                  : 'Toggle DUPLICATE COPY badge'
+              }
+            >
+              <span>{isDuplicateCopy ? '✓ DUPLICATE COPY' : '+ DUPLICATE'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleDownloadPdf}
+              disabled={isExportingPdf}
+              className="min-h-[40px] flex items-center gap-1.5 px-3 py-1.5 bg-[#1D4ED8] hover:bg-blue-800 disabled:opacity-60 text-white text-sm font-bold rounded-xl border border-blue-400/50 transition cursor-pointer"
+              title={isMr ? 'संपूर्ण रिपोर्ट PDF मध्ये डाउनलोड करा' : 'Download Full Report PDF'}
+            >
+              <Download className="w-4 h-4" />
+              <span>{isExportingPdf ? (isMr ? 'PDF तयार...' : 'PDF...') : 'PDF'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleDownloadWordDocx}
+              disabled={isExportingDocx}
+              className="min-h-[40px] flex items-center gap-1.5 px-3 py-1.5 bg-[#0369A1] hover:bg-sky-800 disabled:opacity-60 text-white text-sm font-bold rounded-xl border border-sky-300/40 transition cursor-pointer"
+              title={isMr ? 'संपूर्ण रिपोर्ट Word (.docx) फाईलमध्ये डाउनलोड करा' : 'Download Full Report Word (.docx)'}
+            >
+              <FileText className="w-4 h-4" />
+              <span>{isExportingDocx ? 'Word...' : 'Word (.docx)'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handlePrepareWhatsAppReport}
+              className="min-h-[40px] flex items-center gap-1.5 px-3 py-1.5 bg-[#166534] hover:bg-emerald-800 text-white text-sm font-bold rounded-xl border border-emerald-400/50 transition cursor-pointer"
+              title={isMr ? 'WhatsApp वर संपूर्ण रिपोर्ट पाठवा (Text / PDF)' : 'Share Full Report on WhatsApp'}
+            >
+              <MessageCircle className="w-4 h-4" />
+              <span>WhatsApp</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowRevisionModal(true)}
+              className="min-h-[40px] flex items-center gap-1.5 px-3 py-1.5 bg-[#1D4ED8] hover:bg-blue-800 text-white text-sm font-bold rounded-xl transition cursor-pointer"
+            >
+              <Edit3 className="w-4 h-4" />
+              <span>{isMr ? 'दुरुस्ती (Revise)' : 'Revise'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowSettingsDrawer(!showSettingsDrawer)}
+              className="min-h-[40px] flex items-center gap-1.5 px-3 py-1.5 bg-[#102438] hover:bg-white/15 text-white text-sm font-bold rounded-xl border border-white/25 transition cursor-pointer"
+              title={isMr ? 'हेडर, फुटर, पेज साइज व मार्जिन सेटिंग्ज' : 'Header, Footer & Page Settings'}
+            >
+              <Sliders className="w-4 h-4 text-teal-300" />
+              <span>{isMr ? 'हेडर/फुटर व पेज सेटिंग्ज' : 'Page Setup'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleResetPrintState}
+              className="min-h-[40px] flex items-center gap-1.5 px-3 py-1.5 bg-[#102438] hover:bg-amber-900/60 text-amber-200 text-sm font-bold rounded-xl border border-amber-400/40 transition cursor-pointer"
+              title={isMr ? 'अडकलेली प्रिंट जॉब रिसेट करा' : 'Reset Stuck Print / Clear Windows Queue'}
+            >
+              <RotateCcw className="w-4 h-4" />
+              <span>{isMr ? 'प्रिंट रिसेट' : 'Reset Print'}</span>
+            </button>
+
+            {totalPages > 1 && (
+              <button
+                type="button"
+                onClick={() => triggerPrintWithGate('current')}
+                className="min-h-[40px] flex items-center gap-1.5 px-3 py-1.5 bg-[#FEF3C7] hover:bg-amber-200 text-[#92400E] text-sm font-bold rounded-xl border border-amber-400 transition cursor-pointer"
+                title={isMr ? `फक्त Page ${activePreviewPage} प्रिंट करा` : `Print only Page ${activePreviewPage}`}
+              >
+                <Printer className="w-4 h-4" />
+                <span>{isMr ? `फक्त Page ${activePreviewPage}` : `Print Page ${activePreviewPage}`}</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => triggerPrintWithGate('all')}
+              className="min-h-[42px] flex items-center gap-2 px-4 py-2 bg-[#0F766E] hover:bg-[#115E59] text-white text-sm sm:text-base font-bold rounded-xl shadow-sm border border-teal-400/50 transition cursor-pointer"
+            >
+              <Printer className="w-4 h-4" />
+              <span>{isMr ? 'सर्व पेजेस प्रिंट करा' : 'Print All Pages'}</span>
+            </button>
+          </div>
+        </div>
+
+        {(deliveryToast || waShareLink || showPrintResetBat) && (
+          <div className="bg-[#DCFCE7] border border-emerald-400 text-[#166534] px-4 py-2.5 rounded-xl text-sm font-bold flex flex-wrap items-center justify-between gap-2">
+            <span>{deliveryToast || 'WhatsApp Full Report Ready'}</span>
+            <div className="flex flex-wrap items-center gap-2">
+              {showPrintResetBat && (
+                <button
+                  type="button"
+                  onClick={handleDownloadPrintQueueResetBat}
+                  className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-[#92400E] hover:bg-amber-800 text-white rounded-lg text-sm font-bold cursor-pointer"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>
+                    {isMr
+                      ? 'Clear_Print_Queue.bat डाउनलोड करा'
+                      : 'Download Clear_Windows_Print_Queue.bat'}
+                  </span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleSharePdfWhatsApp}
+                disabled={isExportingPdf}
+                className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-[#1D4ED8] hover:bg-blue-800 text-white rounded-lg text-sm font-bold cursor-pointer"
+              >
+                <MessageCircle className="w-4 h-4" />
+                <span>{isMr ? 'PDF डाउनलोड + WhatsApp वर पाठवा' : 'Send PDF on WhatsApp'}</span>
+              </button>
+              {waShareMessage && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    try {
+                      navigator.clipboard?.writeText(waShareMessage);
+                    } catch {}
+                    setDeliveryToast(isMr ? '✅ संपूर्ण रिपोर्ट मेसेज कॉपी केला!' : '✅ Full report text copied!');
+                  }}
+                  className="min-h-[40px] px-3.5 py-1.5 bg-[#17324D] hover:bg-[#102438] text-white rounded-lg text-sm font-bold cursor-pointer"
+                >
+                  Copy Full Report Text
+                </button>
+              )}
+              {waShareLink && (
+                <a
+                  href={waShareLink}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="min-h-[40px] inline-flex items-center px-4 py-1.5 bg-[#0F766E] hover:bg-[#115E59] text-white rounded-lg text-sm font-bold"
+                >
+                  Open WhatsApp Chat ↗
+                </a>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setWaShareLink(null);
+                  setDeliveryToast(null);
+                  setShowPrintResetBat(false);
+                }}
+                className="min-h-[40px] px-2.5 text-[#166534] hover:text-black font-bold cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+          </div>
+        )}
+
+        {isDuplicateCopy && (settings.reprintFeeAmount || 0) > 0 && (
+          <div className="bg-[#FEF3C7] border border-amber-400 text-[#92400E] px-4 py-2 rounded-xl text-sm font-bold flex items-center justify-between">
+            <span>
+              {isMr
+                ? `रिप्रिंट शुल्क लागू: ₹${settings.reprintFeeAmount} प्रति प्रत`
+                : `Configured Reprint Fee: ₹${settings.reprintFeeAmount} per duplicate copy`}
+            </span>
+          </div>
+        )}
+
+        {/* Page Selector & Print Metadata */}
+        <div className="flex flex-wrap items-center justify-between gap-3 text-sm">
+          <div className="flex items-center gap-2 overflow-x-auto">
+            <span className="text-slate-200 font-semibold">{isMr ? 'पेज निवडा:' : 'Select Page:'}</span>
+            {pages.map((p) => (
+              <button
+                key={p.pageNumber}
+                type="button"
+                onClick={() => {
+                  setActivePreviewPage(p.pageNumber);
+                  const el = document.getElementById(`report-page-${p.pageNumber}`);
+                  el?.scrollIntoView({ behavior: 'smooth' });
+                }}
+                className={`min-h-[40px] px-3.5 py-1.5 rounded-xl font-bold text-sm transition cursor-pointer flex items-center gap-2 ${
+                  activePreviewPage === p.pageNumber
+                    ? 'bg-[#0F766E] text-white ring-2 ring-teal-300'
+                    : 'bg-[#102438] text-slate-200 hover:bg-white/15'
+                }`}
+              >
+                <span>Page {p.pageNumber}</span>
+                <span className="text-sm opacity-90">({p.testCount})</span>
+              </button>
+            ))}
+          </div>
+
+          <div className="flex items-center flex-wrap gap-3 text-sm text-slate-200">
+            <span>
+              {isMr ? 'पेज:' : 'Size:'}{' '}
+              <strong className="text-white">
+                {pageConfig.pageSize} {pageConfig.orientation}
+              </strong>
+            </span>
+            <span>
+              {isMr ? 'फॉन्ट:' : 'Font:'}{' '}
+              <strong className="text-white">
+                {printFontSize} ({printLineSpacing.toFixed(2)}×)
+              </strong>
+            </span>
+            {activeResults.length > 1 && (
+              <button
+                type="button"
+                onClick={() => setShowPageShiftDrawer(!showPageShiftDrawer)}
+                className={`px-2.5 py-1 rounded-lg border text-xs font-bold cursor-pointer transition ${
+                  showPageShiftDrawer
+                    ? 'bg-[#0F766E] border-teal-300 text-white'
+                    : 'bg-[#102438] hover:bg-white/15 border-white/25 text-slate-100'
+                }`}
+              >
+                {isMr ? 'पेज शिफ्ट व्यवस्था' : 'Shift Tests Across Pages'}
+              </button>
+            )}
+            {hasPageShifts && (
+              <button
+                type="button"
+                onClick={handleResetPageShifts}
+                className="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/50 text-amber-200 text-xs font-bold cursor-pointer"
+              >
+                {isMr ? 'पेज शिफ्ट रिसेट' : 'Reset Page Shifts'}
+              </button>
+            )}
+            <span className="text-[#DCFCE7] font-bold">Official Print: English</span>
+          </div>
+        </div>
+      </div>
+
+      {/* Unpaid Hold Gate Modal */}
+      {showUnpaidGateModal && (
+        <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in no-print">
+          <form
+            onSubmit={handleConfirmUnpaidRelease}
+            className="bg-white rounded-2xl max-w-md w-full p-5 space-y-4 text-[#263746] border-2 border-red-300 shadow-2xl"
+          >
+            <div className="flex items-center gap-2 text-[#B91C1C] border-b border-red-100 pb-3">
+              <Lock className="w-5 h-5" />
+              <h3 className="font-bold text-lg">{isMr ? 'बाकी पेमेंट — रिपोर्ट होल्ड' : 'Unpaid Report Hold'}</h3>
+            </div>
+            <div className="bg-[#FEE2E2] border border-red-300 p-3.5 rounded-xl text-[15px] text-[#B91C1C] space-y-1.5">
+              <p className="font-bold">
+                {isMr
+                  ? `या रुग्णाचे ₹${report.billing.balanceAmount} पेमेंट बाकी आहे. बाकी असल्यास रिपोर्ट होल्ड ठेवला जातो.`
+                  : `Patient has ₹${report.billing.balanceAmount} balance due. Reports are held when payment is pending.`}
+              </p>
+              <p className="text-sm text-[#263746]">
+                {isMr
+                  ? 'फक्त Owner / Authorized Admin विशेष कारणासह रिपोर्ट रिलीज करू शकतात.'
+                  : 'Only Owner / Authorized Admin may release under exceptional circumstances with an audit reason.'}
+              </p>
+            </div>
+            <div className="space-y-1.5">
+              <label className="text-[15px] font-bold text-[#263746] block">
+                {isMr ? 'मंजुरी देणारा अधिकृत व्यक्ती (Owner / Admin): *' : 'Authorized By: *'}
+              </label>
+              <input
+                type="text"
+                required
+                value={releaseAuthBy}
+                onChange={(e) => setReleaseAuthBy(e.target.value)}
+                className="w-full min-h-[44px] px-3.5 py-2 bg-white border border-[#CBD5E1] rounded-xl text-base font-bold text-[#263746]"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <label className="text-[15px] font-bold text-[#263746] block">
+                {isMr ? 'विशेष कारण (Mandatory Release Reason): *' : 'Mandatory Release Reason: *'}
+              </label>
+              <textarea
+                rows={3}
+                required
+                value={releaseReason}
+                onChange={(e) => setReleaseReason(e.target.value)}
+                placeholder={isMr ? 'उदा. डॉक्टरांच्या विनंतीवरून तात्पुरती प्रत...' : 'e.g. Emergency physician request...'}
+                className="w-full min-h-[96px] px-3.5 py-2 bg-white border border-[#CBD5E1] rounded-xl text-base text-[#263746]"
+              />
+            </div>
+            <div className="flex justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowUnpaidGateModal(false)}
+                className="min-h-[44px] px-4 py-2 bg-[#F3F6F8] hover:bg-[#E9EEF2] text-[#263746] border border-[#CBD5E1] text-sm sm:text-base font-bold rounded-xl cursor-pointer"
+              >
+                {isMr ? 'रद्द (होल्ड ठेवा)' : 'Cancel (Keep Hold)'}
+              </button>
+              <button
+                type="submit"
+                className="min-h-[46px] px-5 py-2 bg-[#B91C1C] hover:bg-red-800 text-white text-sm sm:text-base font-bold rounded-xl cursor-pointer"
+              >
+                {isMr ? 'मंजुरी देऊन प्रिंट करा' : 'Authorize & Print'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Cancel Report Modal */}
+      {showCancelReportModal && (
+        <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in no-print">
+          <form
+            onSubmit={handleCancelReportSubmit}
+            className="bg-white rounded-2xl max-w-md w-full p-5 space-y-4 text-[#263746] border-2 border-red-300 shadow-2xl"
+          >
+            <h3 className="font-bold text-lg text-[#B91C1C]">
+              {isMr ? 'अहवाल रद्द करा (Cancel Report)' : 'Cancel Pathology Report'}
+            </h3>
+            <p className="text-[15px] text-[#4B5563]">
+              {isMr
+                ? 'अहवाल रद्द केल्यास प्रिंटवर CANCELLED REPORT वॉटरमार्क येईल व ऑडिटमध्ये कारण जतन होईल.'
+                : 'Cancelling marks the sheet as CANCELLED REPORT and records an audit log.'}
+            </p>
+            <textarea
+              rows={3}
+              required
+              value={cancelReportReason}
+              onChange={(e) => setCancelReportReason(e.target.value)}
+              placeholder={isMr ? 'रद्द करण्याचे कारण नोंदवा...' : 'Mandatory cancellation reason...'}
+              className="w-full min-h-[96px] p-3 bg-white border border-[#CBD5E1] rounded-xl text-base text-[#263746]"
+            />
+            <div className="flex justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => setShowCancelReportModal(false)}
+                className="min-h-[44px] px-4 py-2 bg-[#F3F6F8] border border-[#CBD5E1] text-[#263746] rounded-xl text-sm sm:text-base font-bold cursor-pointer"
+              >
+                {isMr ? 'मागे' : 'Back'}
+              </button>
+              <button
+                type="submit"
+                className="min-h-[46px] px-5 py-2 bg-[#B91C1C] hover:bg-red-800 text-white rounded-xl text-sm sm:text-base font-bold cursor-pointer"
+              >
+                {isMr ? 'रद्द निश्चित करा' : 'Confirm Cancel'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Revision Modal */}
+      {showRevisionModal && (
+        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in no-print">
+          <form
+            onSubmit={handleCreateRevision}
+            className="bg-white rounded-2xl max-w-md w-full p-5 space-y-4 text-[#263746] border border-[#D4DEE6] shadow-2xl"
+          >
+            <h3 className="font-bold text-lg text-[#17324D] flex items-center gap-2">
+              <Edit3 className="w-5 h-5 text-[#1D4ED8]" />
+              <span>{isMr ? 'दुरुस्त अहवाल नोंद (Revised Report)' : 'Create Revised Report'}</span>
+            </h3>
+            <p className="text-[15px] text-[#4B5563]">
+              {isMr
+                ? 'हा अहवाल पूर्वी Approved केलेला आहे. बदल करण्याचे अधिकृत कारण नोंदवून नवीन Revised आवृत्ती तयार करा:'
+                : 'This report was previously approved. Please enter the reason for revision:'}
+            </p>
+            <textarea
+              rows={3}
+              value={revisionReason}
+              onChange={(e) => setRevisionReason(e.target.value)}
+              placeholder={isMr ? 'उदा. सॅम्पल रिपीट करून सुधारित रीडिंग...' : 'Reason for revision...'}
+              className="w-full min-h-[96px] p-3 bg-white border border-[#CBD5E1] rounded-xl text-base text-[#263746]"
+              required
+            />
+            <div className="flex justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => setShowRevisionModal(false)}
+                className="min-h-[44px] px-4 py-2 bg-[#F3F6F8] border border-[#CBD5E1] text-[#263746] rounded-xl text-sm sm:text-base font-bold cursor-pointer"
+              >
+                {isMr ? 'रद्द' : 'Cancel'}
+              </button>
+              <button
+                type="submit"
+                className="min-h-[46px] px-5 py-2 bg-[#0F766E] hover:bg-[#115E59] text-white rounded-xl text-sm sm:text-base font-bold cursor-pointer"
+              >
+                {isMr ? 'दुरुस्ती जतन करा' : 'Save Revision'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Page Setup Settings Drawer */}
+      {showSettingsDrawer && (
+        <div className="no-print bg-white p-5 rounded-2xl shadow-md border border-[#D4DEE6] space-y-4 animate-in fade-in text-[#263746]">
+          <div className="flex items-center justify-between border-b border-[#E9EEF2] pb-3">
+            <h3 className="font-bold text-[#17324D] text-base sm:text-lg flex items-center gap-2">
+              <Sliders className="w-5 h-5 text-[#0F766E]" />
+              <span>
+                {isMr
+                  ? 'प्रिंट लेटरहेड, हेडर/फुटर उंची, पेज साइज व मार्जिन कंट्रोल'
+                  : 'Print Paper Size, Fonts, Margins, Letterhead & Signatories'}
+              </span>
+            </h3>
+            <button
+              type="button"
+              onClick={() => setShowSettingsDrawer(false)}
+              className="min-h-[40px] min-w-[40px] flex items-center justify-center text-[#4B5563] hover:text-[#17324D] hover:bg-[#F3F6F8] rounded-xl font-bold cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="space-y-1.5">
+              <label className="text-[15px] font-bold text-[#263746] block">
+                {isMr ? 'पेज आकार (Page Size):' : 'Page Size:'}
+              </label>
+              <select
+                value={pageConfig.pageSize}
+                onChange={(e) => updatePageConfig({ ...pageConfig, pageSize: e.target.value as any })}
+                className="w-full min-h-[44px] px-3 py-2 bg-white border border-[#CBD5E1] rounded-xl text-base font-bold text-[#263746]"
+              >
+                <option value="A4">A4 Standard</option>
+                <option value="A5">A5 Compact</option>
+              </select>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-[15px] font-bold text-[#263746] block">
+                {isMr ? 'दिशानिर्देश (Orientation):' : 'Orientation:'}
+              </label>
+              <select
+                value={pageConfig.orientation}
+                onChange={(e) => updatePageConfig({ ...pageConfig, orientation: e.target.value as any })}
+                className="w-full min-h-[44px] px-3 py-2 bg-white border border-[#CBD5E1] rounded-xl text-base font-bold text-[#263746]"
+              >
+                <option value="Portrait">{isMr ? 'Portrait (उभे)' : 'Portrait'}</option>
+                <option value="Landscape">{isMr ? 'Landscape (आडवे)' : 'Landscape'}</option>
+              </select>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-[15px] font-bold text-[#263746] block">
+                {isMr ? 'प्रोफाईल मांडणी (Layout):' : 'Profile Layout:'}
+              </label>
+              <select
+                value={pageConfig.profileLayoutMode}
+                onChange={(e) => updatePageConfig({ ...pageConfig, profileLayoutMode: e.target.value as any })}
+                className="w-full min-h-[44px] px-3 py-2 bg-white border border-[#CBD5E1] rounded-xl text-base font-bold text-[#263746]"
+              >
+                <option value="multiple-per-page">{isMr ? 'अनेक एकाच पेजवर' : 'Multiple on One Page'}</option>
+                <option value="keep-together">{isMr ? 'संपूर्ण प्रोफाईल एकत्र ठेवा' : 'Keep Profile Together'}</option>
+                <option value="start-new-page">{isMr ? 'प्रत्येक प्रोफाईल नवीन पेजवर' : 'Always Start New Page'}</option>
+                <option value="allow-split">{isMr ? 'मोठा असल्यास स्प्लिट करा' : 'Allow Profile Split'}</option>
+              </select>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-[15px] font-bold text-[#263746] block">
+                {isMr ? 'प्रति पेज चाचण्या (Tests Per Page):' : 'Tests Per Page Limit:'}
+              </label>
+              <select
+                value={pageConfig.testsPerPage ?? 0}
+                onChange={(e) => updatePageConfig({ ...pageConfig, testsPerPage: Number(e.target.value) })}
+                className="w-full min-h-[44px] px-3 py-2 bg-white border border-[#CBD5E1] rounded-xl text-base font-bold text-[#263746]"
+              >
+                <option value={0}>{isMr ? 'Auto (सुटसुटीत ऑटो फिट)' : 'Auto (Smart Fit)'}</option>
+                <option value={14}>14 Tests / Page</option>
+                <option value={16}>16 Tests / Page</option>
+                <option value={18}>18 Tests / Page</option>
+                <option value={20}>20 Tests / Page</option>
+                <option value={22}>22 Tests / Page (CBC Ideal)</option>
+                <option value={24}>24 Tests / Page</option>
+                <option value={28}>28 Tests / Page</option>
+                <option value={32}>32 Tests / Page</option>
+              </select>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-[15px] font-bold text-[#263746] block">
+                {isMr ? 'रुग्ण माहिती दाखवा:' : 'Patient Details on:'}
+              </label>
+              <select
+                value={pageConfig.patientDetailsOn}
+                onChange={(e) => updatePageConfig({ ...pageConfig, patientDetailsOn: e.target.value as any })}
+                className="w-full min-h-[44px] px-3 py-2 bg-white border border-[#CBD5E1] rounded-xl text-base font-bold text-[#263746]"
+              >
+                <option value="first-page">{isMr ? 'फक्त पहिल्या पेजवर' : 'First Page Only'}</option>
+                <option value="every-page">{isMr ? 'प्रत्येक पेजवर' : 'Every Page'}</option>
+              </select>
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-[15px] font-bold text-[#263746]">
+                  {isMr ? 'प्रिंट फॉन्ट आकार (pt):' : 'Print Font Size (pt):'}
+                </label>
+                <span className="font-mono font-bold text-[#0F766E] text-sm">{fontSizeNum.toFixed(1)} pt</span>
+              </div>
+              <div className="min-h-[44px] flex items-center gap-2 px-2 bg-[#F3F6F8] rounded-xl border border-[#D4DEE6]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextPt = Math.max(8.5, Number((fontSizeNum - 0.5).toFixed(1)));
+                    updatePageConfig({
+                      ...pageConfig,
+                      fontSizePt: nextPt,
+                      fontSize: nextPt <= 9.5 ? 'compact' : nextPt <= 10 ? 'small' : nextPt >= 11.5 ? 'large' : 'medium',
+                    });
+                  }}
+                  className="w-7 h-7 rounded-lg bg-white border border-[#CBD5E1] font-bold text-sm cursor-pointer"
+                >
+                  −
+                </button>
+                <input
+                  type="range"
+                  min={8.5}
+                  max={14}
+                  step={0.5}
+                  value={fontSizeNum}
+                  onChange={(e) => {
+                    const nextPt = Number(e.target.value);
+                    updatePageConfig({
+                      ...pageConfig,
+                      fontSizePt: nextPt,
+                      fontSize: nextPt <= 9.5 ? 'compact' : nextPt <= 10 ? 'small' : nextPt >= 11.5 ? 'large' : 'medium',
+                    });
+                  }}
+                  className="flex-1 cursor-pointer accent-[#0F766E]"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextPt = Math.min(14, Number((fontSizeNum + 0.5).toFixed(1)));
+                    updatePageConfig({
+                      ...pageConfig,
+                      fontSizePt: nextPt,
+                      fontSize: nextPt <= 9.5 ? 'compact' : nextPt <= 10 ? 'small' : nextPt >= 11.5 ? 'large' : 'medium',
+                    });
+                  }}
+                  className="w-7 h-7 rounded-lg bg-white border border-[#CBD5E1] font-bold text-sm cursor-pointer"
+                >
+                  +
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-[15px] font-bold text-[#263746]">
+                  {isMr ? 'ओळीतील अंतर (Line Space):' : 'Line Spacing:'}
+                </label>
+                <span className="font-mono font-bold text-[#0F766E] text-sm">
+                  {printLineSpacing.toFixed(2)}×
+                </span>
+              </div>
+              <div className="min-h-[44px] flex items-center gap-2 px-2 bg-[#F3F6F8] rounded-xl border border-[#D4DEE6]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextRatio = Math.max(1.05, Number((printLineSpacing - 0.05).toFixed(2)));
+                    updatePageConfig({
+                      ...pageConfig,
+                      lineSpacingRatio: nextRatio,
+                      lineSpacing: nextRatio <= 1.2 ? 'tight' : nextRatio >= 1.45 ? 'relaxed' : 'normal',
+                    });
+                  }}
+                  className="w-7 h-7 rounded-lg bg-white border border-[#CBD5E1] font-bold text-sm cursor-pointer"
+                >
+                  −
+                </button>
+                <input
+                  type="range"
+                  min={1.05}
+                  max={1.8}
+                  step={0.05}
+                  value={printLineSpacing}
+                  onChange={(e) => {
+                    const nextRatio = Number(e.target.value);
+                    updatePageConfig({
+                      ...pageConfig,
+                      lineSpacingRatio: nextRatio,
+                      lineSpacing: nextRatio <= 1.2 ? 'tight' : nextRatio >= 1.45 ? 'relaxed' : 'normal',
+                    });
+                  }}
+                  className="flex-1 cursor-pointer accent-[#0F766E]"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextRatio = Math.min(1.8, Number((printLineSpacing + 0.05).toFixed(2)));
+                    updatePageConfig({
+                      ...pageConfig,
+                      lineSpacingRatio: nextRatio,
+                      lineSpacing: nextRatio <= 1.2 ? 'tight' : nextRatio >= 1.45 ? 'relaxed' : 'normal',
+                    });
+                  }}
+                  className="w-7 h-7 rounded-lg bg-white border border-[#CBD5E1] font-bold text-sm cursor-pointer"
+                >
+                  +
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-[15px] font-bold text-[#263746] block">
+                {isMr ? 'हेडर उंची (Header Height mm):' : 'Header Height (mm):'}
+              </label>
+              <div className="min-h-[44px] flex items-center gap-2 px-2 bg-[#F3F6F8] rounded-xl border border-[#D4DEE6]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextH = Math.max(8, (pageConfig.headerHeightMm ?? 20) - 2);
+                    updatePageConfig({ ...pageConfig, headerHeightMm: nextH, marginTopMm: Math.min(nextH, 40) });
+                  }}
+                  className="w-7 h-7 rounded-lg bg-white border border-[#CBD5E1] font-bold text-sm cursor-pointer"
+                >
+                  −
+                </button>
+                <input
+                  type="range"
+                  min={8}
+                  max={60}
+                  value={pageConfig.headerHeightMm ?? 20}
+                  onChange={(e) => {
+                    const nextH = Number(e.target.value);
+                    updatePageConfig({ ...pageConfig, headerHeightMm: nextH, marginTopMm: Math.min(nextH, 40) });
+                  }}
+                  className="flex-1 cursor-pointer accent-[#0F766E]"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextH = Math.min(60, (pageConfig.headerHeightMm ?? 20) + 2);
+                    updatePageConfig({ ...pageConfig, headerHeightMm: nextH, marginTopMm: Math.min(nextH, 40) });
+                  }}
+                  className="w-7 h-7 rounded-lg bg-white border border-[#CBD5E1] font-bold text-sm cursor-pointer"
+                >
+                  +
+                </button>
+                <span className="font-mono font-bold text-[#17324D] text-sm w-11 text-right">
+                  {pageConfig.headerHeightMm ?? 20}mm
+                </span>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-[15px] font-bold text-[#263746] block">
+                {isMr ? 'फुटर उंची / सही जागा (Footer Height mm):' : 'Footer Height / Signature Space (mm):'}
+              </label>
+              <div className="min-h-[44px] flex items-center gap-2 px-2 bg-[#F3F6F8] rounded-xl border border-[#D4DEE6]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextF = Math.max(8, (pageConfig.footerHeightMm ?? 16) - 2);
+                    updatePageConfig({ ...pageConfig, footerHeightMm: nextF });
+                  }}
+                  className="w-7 h-7 rounded-lg bg-white border border-[#CBD5E1] font-bold text-sm cursor-pointer"
+                >
+                  −
+                </button>
+                <input
+                  type="range"
+                  min={8}
+                  max={65}
+                  value={pageConfig.footerHeightMm ?? 16}
+                  onChange={(e) => updatePageConfig({ ...pageConfig, footerHeightMm: Number(e.target.value) })}
+                  className="flex-1 cursor-pointer accent-[#0F766E]"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextF = Math.min(65, (pageConfig.footerHeightMm ?? 16) + 2);
+                    updatePageConfig({ ...pageConfig, footerHeightMm: nextF });
+                  }}
+                  className="w-7 h-7 rounded-lg bg-white border border-[#CBD5E1] font-bold text-sm cursor-pointer"
+                >
+                  +
+                </button>
+                <span className="font-mono font-bold text-[#17324D] text-sm w-11 text-right">
+                  {pageConfig.footerHeightMm ?? 16}mm
+                </span>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-[15px] font-bold text-[#263746] block">
+                {isMr ? 'हेडर आकार व बारकोड साईज:' : 'Header Scale & Barcode:'}
+              </label>
+              <div className="flex gap-2">
+                <select
+                  value={pageConfig.headerFontScale || 'normal'}
+                  onChange={(e) => updatePageConfig({ ...pageConfig, headerFontScale: e.target.value as any })}
+                  className="flex-1 min-h-[44px] px-2.5 py-2 bg-white border border-[#CBD5E1] rounded-xl text-sm font-bold text-[#263746]"
+                >
+                  <option value="compact">{isMr ? 'लहान Header' : 'Compact Hdr'}</option>
+                  <option value="normal">{isMr ? 'मध्यम Header' : 'Normal Hdr'}</option>
+                  <option value="large">{isMr ? 'मोठा Header' : 'Large Hdr'}</option>
+                </select>
+                <button
+                  type="button"
+                  onClick={() =>
+                    updatePageConfig({
+                      ...pageConfig,
+                      reportBarcodeScale: (pageConfig.reportBarcodeScale || 'large') === 'large' ? 'standard' : 'large',
+                    })
+                  }
+                  className={`min-h-[44px] px-3 py-2 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                    (pageConfig.reportBarcodeScale || 'large') === 'large'
+                      ? 'bg-[#0F766E] text-white border-[#0F766E]'
+                      : 'bg-[#F3F6F8] text-[#263746] border-[#CBD5E1]'
+                  }`}
+                  title={isMr ? 'बिल सारखा मोठा किंवा मानक बारकोड निवडा' : 'Toggle Large / Standard barcode size'}
+                >
+                  {(pageConfig.reportBarcodeScale || 'large') === 'large' ? 'Barcode: Large' : 'Barcode: Std'}
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-[15px] font-bold text-[#263746]">
+                  {isMr ? 'अक्षरांमधील अंतर (Char Space):' : 'Character Spacing (px):'}
+                </label>
+                <span className="font-mono font-bold text-[#0F766E] text-sm">
+                  {printLetterSpacing >= 0 ? `+${printLetterSpacing.toFixed(1)}` : printLetterSpacing.toFixed(1)} px
+                </span>
+              </div>
+              <div className="min-h-[44px] flex items-center gap-2 px-2 bg-[#F3F6F8] rounded-xl border border-[#D4DEE6]">
+                <button
+                  type="button"
+                  onClick={() =>
+                    updatePageConfig({
+                      ...pageConfig,
+                      letterSpacingPx: Math.max(-0.5, Number((printLetterSpacing - 0.1).toFixed(1))),
+                    })
+                  }
+                  className="w-7 h-7 rounded-lg bg-white border border-[#CBD5E1] font-bold text-sm cursor-pointer"
+                >
+                  −
+                </button>
+                <input
+                  type="range"
+                  min={-0.5}
+                  max={2.0}
+                  step={0.1}
+                  value={printLetterSpacing}
+                  onChange={(e) => updatePageConfig({ ...pageConfig, letterSpacingPx: Number(e.target.value) })}
+                  className="flex-1 cursor-pointer accent-[#0F766E]"
+                />
+                <button
+                  type="button"
+                  onClick={() =>
+                    updatePageConfig({
+                      ...pageConfig,
+                      letterSpacingPx: Math.min(2.0, Number((printLetterSpacing + 0.1).toFixed(1))),
+                    })
+                  }
+                  className="w-7 h-7 rounded-lg bg-white border border-[#CBD5E1] font-bold text-sm cursor-pointer"
+                >
+                  +
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-[15px] font-bold text-[#263746] block">
+                {isMr ? 'फॉन्ट प्रकार (Font Family):' : 'Font Family:'}
+              </label>
+              <select
+                value={pageConfig.fontFamily || 'Arial'}
+                onChange={(e) => updatePageConfig({ ...pageConfig, fontFamily: e.target.value as any })}
+                className="w-full min-h-[44px] px-3 py-2 bg-white border border-[#CBD5E1] rounded-xl text-base font-bold text-[#263746]"
+              >
+                <option value="Arial">Arial (Clean Clinical Default)</option>
+                <option value="Noto Sans Devanagari">Noto Sans Devanagari (Marathi + Eng)</option>
+                <option value="Calibri">Calibri (Modern Document)</option>
+                <option value="Georgia">Georgia (Classic Serif)</option>
+                <option value="Times New Roman">Times New Roman</option>
+              </select>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-[15px] font-bold text-[#263746] block">
+                {isMr ? 'पेज नंबर फॉरमॅट व जागा:' : 'Page Number Format & Position:'}
+              </label>
+              <div className="flex gap-2">
+                <select
+                  value={pageConfig.pageNumberFormat || 'Page X of Y'}
+                  onChange={(e) => updatePageConfig({ ...pageConfig, pageNumberFormat: e.target.value as any })}
+                  className="flex-1 min-h-[44px] px-2.5 py-2 bg-white border border-[#CBD5E1] rounded-xl text-sm font-bold text-[#263746]"
+                >
+                  <option value="Page X of Y">Page 1 of N</option>
+                  <option value="X / Y">1 / N</option>
+                  <option value="Page X">Page 1</option>
+                </select>
+                <select
+                  value={pageConfig.pageNumberPosition || 'bottom-center'}
+                  onChange={(e) => updatePageConfig({ ...pageConfig, pageNumberPosition: e.target.value as any })}
+                  className="flex-1 min-h-[44px] px-2.5 py-2 bg-white border border-[#CBD5E1] rounded-xl text-sm font-bold text-[#263746]"
+                >
+                  <option value="bottom-center">{isMr ? 'तळाशी मध्य' : 'Bottom Center'}</option>
+                  <option value="bottom-right">{isMr ? 'तळाशी उजवीकडे' : 'Bottom Right'}</option>
+                  <option value="top-right">{isMr ? 'वर उजवीकडे' : 'Top Right'}</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-[15px] font-bold text-[#263746] block">
+                {isMr ? 'बारकोड डेटा व लेबल:' : 'Barcode Source & Label:'}
+              </label>
+              <div className="flex gap-2">
+                <select
+                  value={pageConfig.barcodeValueSource || 'pid'}
+                  onChange={(e) => updatePageConfig({ ...pageConfig, barcodeValueSource: e.target.value as any })}
+                  className="flex-1 min-h-[44px] px-2.5 py-2 bg-white border border-[#CBD5E1] rounded-xl text-sm font-bold text-[#263746]"
+                >
+                  <option value="pid">Patient ID (PID)</option>
+                  <option value="bill">Bill Number</option>
+                  <option value="sample">Sample ID (SMP)</option>
+                </select>
+                <label className="min-h-[44px] px-3 bg-[#F3F6F8] border border-[#CBD5E1] rounded-xl inline-flex items-center gap-1.5 text-xs font-bold cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={pageConfig.showBarcodeLabel !== false}
+                    onChange={(e) => updatePageConfig({ ...pageConfig, showBarcodeLabel: e.target.checked })}
+                    className="w-4 h-4 accent-[#0F766E]"
+                  />
+                  <span>{isMr ? 'लेबल' : 'Label'}</span>
+                </label>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-[15px] font-bold text-[#263746] block">
+                {isMr ? 'लॅब हेडर (Lab Letterhead):' : 'Lab Header:'}
+              </label>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => updatePageConfig({ ...pageConfig, showLabHeader: true })}
+                  className={`flex-1 min-h-[44px] py-2 px-2 rounded-xl text-sm font-bold border transition cursor-pointer ${
+                    pageConfig.showLabHeader
+                      ? 'bg-[#0F766E] text-white border-[#0F766E]'
+                      : 'bg-[#F3F6F8] text-[#263746] border-[#CBD5E1]'
+                  }`}
+                >
+                  {isMr ? 'हेडर दाखवा' : 'Plain Paper'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => updatePageConfig({ ...pageConfig, showLabHeader: false })}
+                  className={`flex-1 min-h-[44px] py-2 px-2 rounded-xl text-sm font-bold border transition cursor-pointer ${
+                    pageConfig.showLabHeader
+                      ? 'bg-[#F3F6F8] text-[#263746] border-[#CBD5E1]'
+                      : 'bg-[#0F766E] text-white border-[#0F766E]'
+                  }`}
+                >
+                  {isMr ? 'लेटरहेड (रिकामे)' : 'Pre-printed'}
+                </button>
+              </div>
+            </div>
+
+            <div className="sm:col-span-2 space-y-1.5">
+              <label className="text-[15px] font-bold text-[#263746] block">
+                {isMr ? 'हेडर / फुटर घटक नियंत्रण:' : 'Header / Footer Controls:'}
+              </label>
+              <div className="min-h-[44px] flex flex-wrap items-center gap-3.5 px-3 py-1.5 bg-[#F3F6F8] rounded-xl border border-[#D4DEE6] text-sm font-semibold">
+                <label className="flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={pageConfig.showPathologist}
+                    onChange={(e) => updatePageConfig({ ...pageConfig, showPathologist: e.target.checked })}
+                    className="w-4 h-4 rounded accent-[#0F766E]"
+                  />
+                  <span>{isMr ? 'पॅथॉलॉजिस्ट' : 'Pathologist'}</span>
+                </label>
+                <label className="flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={pageConfig.showTechnician}
+                    onChange={(e) => updatePageConfig({ ...pageConfig, showTechnician: e.target.checked })}
+                    className="w-4 h-4 rounded accent-[#0F766E]"
+                  />
+                  <span>{isMr ? 'तंत्रज्ञ' : 'Technician'}</span>
+                </label>
+                <label className="flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={pageConfig.showQRCode}
+                    onChange={(e) => updatePageConfig({ ...pageConfig, showQRCode: e.target.checked })}
+                    className="w-4 h-4 rounded accent-[#0F766E]"
+                  />
+                  <span>Barcode</span>
+                </label>
+                <label className="flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={pageConfig.showHeaderDivider !== false}
+                    onChange={(e) => updatePageConfig({ ...pageConfig, showHeaderDivider: e.target.checked })}
+                    className="w-4 h-4 rounded accent-[#0F766E]"
+                  />
+                  <span>{isMr ? 'हेडर लाईन' : 'Header Line'}</span>
+                </label>
+                <label className="flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={pageConfig.showFooterDivider !== false}
+                    onChange={(e) => updatePageConfig({ ...pageConfig, showFooterDivider: e.target.checked })}
+                    className="w-4 h-4 rounded accent-[#0F766E]"
+                  />
+                  <span>{isMr ? 'फुटर लाईन' : 'Footer Line'}</span>
+                </label>
+                <label className="flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={pageConfig.showPageNumbers !== false}
+                    onChange={(e) => updatePageConfig({ ...pageConfig, showPageNumbers: e.target.checked })}
+                    className="w-4 h-4 rounded accent-[#0F766E]"
+                  />
+                  <span>{isMr ? 'पेज नं.' : 'Page No.'}</span>
+                </label>
+                <label className="flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={pageConfig.showDisclaimer}
+                    onChange={(e) => updatePageConfig({ ...pageConfig, showDisclaimer: e.target.checked })}
+                    className="w-4 h-4 rounded accent-[#0F766E]"
+                  />
+                  <span>{isMr ? 'फुटर सूचना' : 'Disclaimer'}</span>
+                </label>
+                <label className="flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={pageConfig.subGroupHematology !== false}
+                    onChange={(e) => updatePageConfig({ ...pageConfig, subGroupHematology: e.target.checked })}
+                    className="w-4 h-4 rounded accent-[#0F766E]"
+                  />
+                  <span>{isMr ? 'CBC उप-शीर्षके (Sub-Groups)' : 'CBC Sub-Groups'}</span>
+                </label>
+                <label className="flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(pageConfig.showTestNotes)}
+                    onChange={(e) => updatePageConfig({ ...pageConfig, showTestNotes: e.target.checked })}
+                    className="w-4 h-4 rounded accent-[#0F766E]"
+                  />
+                  <span>{isMr ? 'चाचणी नोट्स दाखवा' : 'Show Test Notes'}</span>
+                </label>
+                <label className="flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={pageConfig.markAddedProfileTests !== false}
+                    onChange={(e) => updatePageConfig({ ...pageConfig, markAddedProfileTests: e.target.checked })}
+                    className="w-4 h-4 rounded accent-[#0F766E]"
+                  />
+                  <span>{isMr ? 'जादा चाचणी (*) चिन्ह' : 'Mark Extra Tests (*)'}</span>
+                </label>
+              </div>
+            </div>
+
+            {pageConfig.showDisclaimer && (
+              <div className="sm:col-span-2 space-y-1.5">
+                <label className="text-[15px] font-bold text-[#263746] block">
+                  {isMr ? 'फुटर तळटीप मजकूर (Footer Disclaimer Text):' : 'Custom Footer Disclaimer:'}
+                </label>
+                <input
+                  type="text"
+                  value={pageConfig.disclaimerText || ''}
+                  onChange={(e) => updatePageConfig({ ...pageConfig, disclaimerText: e.target.value })}
+                  placeholder="Laboratory results should be correlated clinically..."
+                  className="w-full min-h-[44px] px-3 py-2 bg-white border border-[#CBD5E1] rounded-xl text-sm font-medium text-[#263746]"
+                />
+              </div>
+            )}
+
+            {storedSignatories.length > 0 && (
+              <div className="sm:col-span-2 lg:col-span-4 pt-3 border-t border-[#E9EEF2] flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <span className="text-sm font-bold text-[#17324D]">
+                    {isMr ? 'सहीदार निवडा:' : 'Active Signatories:'}
+                  </span>
+                  {storedSignatories.map((sig) => {
+                    const checked = selectedSignatoryIds.includes(sig.id);
+                    return (
+                      <label
+                        key={sig.id}
+                        className="min-h-[42px] inline-flex items-center gap-2 bg-[#F3F6F8] px-3 py-1.5 rounded-xl border border-[#CBD5E1] cursor-pointer"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={(e) => {
+                            setSelectedSignatoryIds((prev) =>
+                              e.target.checked ? [...prev, sig.id] : prev.filter((x) => x !== sig.id)
+                            );
+                          }}
+                          className="w-5 h-5 rounded accent-[#0F766E]"
+                        />
+                        <span className="font-semibold text-sm text-[#263746]">
+                          {sig.name} ({sig.role})
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+                <label className="min-h-[42px] inline-flex items-center gap-2 bg-[#FEF3C7] px-3.5 py-1.5 rounded-xl border border-amber-300 cursor-pointer font-bold text-sm text-[#92400E]">
+                  <input
+                    type="checkbox"
+                    checked={leaveBlankSignature}
+                    onChange={(e) => setLeaveBlankSignature(e.target.checked)}
+                    className="w-5 h-5 rounded accent-[#0F766E]"
+                  />
+                  <span>{isMr ? 'सहीसाठी मोकळी जागा ठेवा' : 'Leave Blank Signature Space'}</span>
+                </label>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Shift Tests Across Print Pages Drawer */}
+      {showPageShiftDrawer && (
+        <div className="no-print bg-white p-4 rounded-2xl shadow-md border border-[#D4DEE6] space-y-3 animate-in fade-in text-[#263746]">
+          <div className="flex items-center justify-between gap-2 border-b border-[#E9EEF2] pb-2.5">
+            <div className="flex items-center gap-2">
+              <Layers className="w-4 h-4 text-[#0F766E]" />
+              <h4 className="font-bold text-sm sm:text-base text-[#17324D]">
+                {isMr
+                  ? 'टेस्टनुसार पेज मांडणी बदला (कोणतीही चाचणी मागील / पुढील पेजवर हलवा)'
+                  : 'Arrange Tests Across Print Pages'}
+              </h4>
+            </div>
+            <div className="flex items-center gap-2">
+              {hasPageShifts && (
+                <button
+                  type="button"
+                  onClick={handleResetPageShifts}
+                  className="px-2.5 py-1 bg-amber-50 hover:bg-amber-100 text-[#92400E] border border-amber-300 rounded-lg text-xs font-bold cursor-pointer"
+                >
+                  {isMr ? 'रिसेट करा' : 'Reset Shifts'}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowPageShiftDrawer(false)}
+                className="min-h-[34px] min-w-[34px] flex items-center justify-center text-[#4B5563] hover:text-[#17324D] hover:bg-[#F3F6F8] rounded-lg cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 max-h-[280px] overflow-y-auto pr-1">
+            {pages.map((p) => (
+              <div key={p.pageNumber} className="bg-[#F8FAFC] border border-[#D4DEE6] rounded-xl p-2.5 space-y-1.5">
+                <div className="text-xs font-black text-[#17324D] border-b border-[#E2E8F0] pb-1 flex items-center justify-between">
+                  <span>Page {p.pageNumber}</span>
+                  <span className="text-[#0F766E]">
+                    {p.testCount} {isMr ? 'चाचण्या' : 'tests'}
+                  </span>
+                </div>
+                <div className="space-y-1">
+                  {p.profiles
+                    .flatMap((grp) => grp.tests)
+                    .map((t) => (
+                      <div
+                        key={t.testId}
+                        className="flex items-center justify-between gap-2 text-xs bg-white px-2.5 py-1.5 rounded-lg border border-[#E2E8F0]"
+                      >
+                        <span className="font-semibold text-[#263746] truncate">
+                          {capitalizeProperly(getDisplayTestName(t.testId, t.testName, useShortNames))}
+                        </span>
+                        <div className="flex items-center gap-1 shrink-0">
+                          {p.pageNumber > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => handleShiftTestPage(t.testId, 'up')}
+                              className="px-2 py-0.5 rounded bg-[#E0F2FE] hover:bg-[#0284C7] hover:text-white text-[#0369A1] border border-[#7DD3FC] font-bold cursor-pointer"
+                            >
+                              {isMr ? 'मागील पेज' : 'Prev Page'}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => handleShiftTestPage(t.testId, 'down')}
+                            className="px-2 py-0.5 rounded bg-[#FEF3C7] hover:bg-[#D97706] hover:text-white text-[#92400E] border border-[#FCD34D] font-bold cursor-pointer"
+                          >
+                            {isMr ? 'पुढील पेज' : 'Next Page'}
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* A4 / A5 Print Preview Sheets */}
+      <div
+        className="report-preview-zoom-wrap space-y-6 w-full overflow-x-hidden"
+        style={
+          previewZoom && previewZoom !== 100
+            ? { zoom: previewZoom === 'fit' ? (isCompactSplitPreview ? 0.62 : 0.78) : previewZoom / 100 }
+            : undefined
+        }
+      >
+        {pages.map((page) => {
+          const isFirstPage = page.pageNumber === 1;
+          const isLastPage = page.pageNumber === totalPages;
+          const showPatientHeader = pageConfig.patientDetailsOn === 'every-page' || isFirstPage;
+          const catsLower = page.profiles.map((grp) => String(grp.category || '').toLowerCase());
+          const reportHeading =
+            catsLower.length > 0 &&
+            catsLower.every(
+              (c) =>
+                c.includes('cbc') ||
+                c.includes('haematology') ||
+                c.includes('hematology') ||
+                c.includes('blood count')
+            )
+              ? 'HAEMATOLOGY REPORT'
+              : 'CLINICAL PATHOLOGY REPORT';
+
+          return (
+            <div
+              key={page.pageNumber}
+              id={`report-page-${page.pageNumber}`}
+              className={`report-page-sheet mx-auto bg-white text-black shadow-md print:shadow-none print:m-0 print:border-none relative flex flex-col overflow-hidden print:overflow-visible ${
+                pageConfig.pageSize === 'A5'
+                  ? pageConfig.orientation === 'Landscape'
+                    ? 'w-full max-w-[190mm] min-h-[140mm] p-5'
+                    : 'w-full max-w-[144mm] min-h-[200mm] p-5'
+                  : pageConfig.orientation === 'Landscape'
+                  ? 'w-full max-w-[275mm] min-h-[195mm] p-6'
+                  : 'w-full max-w-[192mm] min-h-[275mm] p-6 sm:p-7'
+              } ${activePreviewPage === page.pageNumber ? 'ring-2 ring-[#0F766E]' : ''}`}
+              style={{
+                backgroundColor: '#FFFFFF',
+                color: '#000000',
+                fontSize: printFontSize,
+                lineHeight: printLineSpacing,
+                letterSpacing: printLetterSpacing ? `${printLetterSpacing}px` : undefined,
+                fontFamily: printCssFontFamily,
+              }}
+            >
+              {/* Top-Right Print Page Number when selected */}
+              {pageConfig.showPageNumbers !== false && pageConfig.pageNumberPosition === 'top-right' && (
+                <div className="text-right text-[9.5pt] font-mono font-bold text-[#111827] mb-1">
+                  {formatReportPageNumber(page.pageNumber, totalPages, pageConfig.pageNumberFormat)}
+                </div>
+              )}
+
+              {/* Page Preview Top Ribbon (Hidden on Print) */}
+              <div className="no-print -mx-6 sm:-mx-7 -mt-6 sm:-mt-7 mb-3 bg-[#F3F6F8] border-b border-[#D4DEE6] px-4 py-1.5 flex flex-wrap items-center justify-between gap-2 text-sm text-[#263746]">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="font-bold text-[#17324D] shrink-0">
+                    {formatReportPageNumber(page.pageNumber, totalPages, pageConfig.pageNumberFormat)}
+                  </span>
+                  <span className="text-xs text-[#4B5563] font-mono truncate">
+                    ({page.profiles.map((grp) => grp.category).join(', ')})
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <span className="text-xs font-bold text-[#0F766E]">
+                    {page.testCount} {isMr ? 'चाचण्या' : 'tests'}
+                  </span>
+                </div>
+              </div>
+
+              {/* Lab Letterhead Header */}
+              {pageConfig.showLabHeader ? (
+                <div
+                  className={`${
+                    pageConfig.showHeaderDivider === false ? '' : 'border-b-2 border-black'
+                  } pb-1.5 mb-2 flex flex-col justify-center`}
+                  style={{ minHeight: `${Math.max(8, pageConfig.headerHeightMm ?? 20)}mm` }}
+                >
+                  <div className="flex justify-between items-start gap-4">
+                    <div>
+                      <h1
+                        className={`font-black text-black uppercase tracking-tight leading-tight ${
+                          pageConfig.headerFontScale === 'compact'
+                            ? 'text-[15pt]'
+                            : pageConfig.headerFontScale === 'large'
+                            ? 'text-[21pt]'
+                            : 'text-[18pt]'
+                        }`}
+                      >
+                        {settings.labName}
+                      </h1>
+                      {settings.tagline && (
+                        <p className="text-[9.5pt] font-semibold text-[#111827] mt-0.5">{settings.tagline}</p>
+                      )}
+                      <p className="text-[9pt] text-[#111827] mt-0.5 leading-snug">
+                        {settings.address} • Contact: {settings.phone}
+                      </p>
+                      <p className="text-[8.5pt] text-[#111827] mt-0.5">
+                        Reg: {settings.regNumber} {settings.gstin ? `| GSTIN: ${settings.gstin}` : ''} | Email:{' '}
+                        {settings.email}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div
+                  style={{
+                    height: `${Math.max(8, (pageConfig.headerHeightMm ?? pageConfig.marginTopMm) ?? 16)}mm`,
+                  }}
+                />
+              )}
+
+              {/* Status Watermark Badges */}
+              {(reportStatus === 'Cancelled' ||
+                reportStatus === 'Recheck Required' ||
+                reportStatus === 'Revised' ||
+                isDuplicateCopy) && (
+                <div className="flex items-center justify-between mb-1.5">
+                  {reportStatus === 'Cancelled' ? (
+                    <div className="border-2 border-black bg-white text-black px-3 py-0.5 text-[9.5pt] font-black uppercase tracking-wider">
+                      CANCELLED REPORT
+                    </div>
+                  ) : reportStatus === 'Recheck Required' ? (
+                    <div className="border border-black bg-white text-black px-2.5 py-0.5 text-[9.5pt] font-black uppercase tracking-wider">
+                      RECHECK UNDER REVIEW
+                    </div>
+                  ) : reportStatus === 'Revised' ? (
+                    <div className="border border-black bg-white text-black px-2.5 py-0.5 text-[9.5pt] font-black uppercase tracking-wider">
+                      REVISED REPORT
+                    </div>
+                  ) : (
+                    <div />
+                  )}
+                  {isDuplicateCopy && (
+                    <div className="border border-black bg-white px-3 py-0.5 text-[9.5pt] font-black tracking-widest text-black uppercase">
+                      DUPLICATE COPY
+                      {(settings.reprintFeeAmount || 0) > 0 ? ` • REPRINT FEE: Rs.${settings.reprintFeeAmount}` : ''}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Patient Demographic Block */}
+              {showPatientHeader && (
+                <div className="py-1.5 mb-1.5 text-[10pt] leading-snug text-black break-inside-avoid grid grid-cols-[minmax(0,1fr)_auto] gap-x-6 items-start">
+                  <div className="space-y-1 min-w-0">
+                    <div className="break-words">
+                      <span className="text-[#111827] font-semibold">Patient Name: </span>
+                      <span className="font-bold text-black">{capitalizeProperly(patient.fullName || '-')}</span>
+                    </div>
+                    <div className="break-words">
+                      <span className="text-[#111827] font-semibold">Ref. Doctor: </span>
+                      <span className="font-bold text-black">
+                        {capitalizeProperly((patient.referringDoctor || 'Self').replace('/ स्वतः', '').trim() || 'Self')}
+                      </span>
+                    </div>
+                    {pageConfig.showQRCode !== false && (() => {
+                      const bc = resolveBarcodeValue(patient, report.billing?.billNumber, pageConfig.barcodeValueSource || 'pid');
+                      return (
+                        <div className="pt-0.5">
+                          <BarcodeSvg
+                            value={bc.value}
+                            label={pageConfig.showBarcodeLabel === false ? undefined : bc.labelPrefix}
+                            size={pageConfig.reportBarcodeScale || 'large'}
+                          />
+                        </div>
+                      );
+                    })()}
+                  </div>
+
+                  <div className="space-y-1 text-left whitespace-nowrap">
+                    <div>
+                      <span className="text-[#111827] font-semibold">Patient ID: </span>
+                      <span className="font-bold text-black">#{patient.patientId}</span>
+                    </div>
+                    <div>
+                      <span className="text-[#111827] font-semibold">Date: </span>
+                      <span className="font-bold text-black">{patient.reportDate || patient.sampleCollectionDate}</span>
+                    </div>
+                    <div>
+                      <span className="text-[#111827] font-semibold">Age / Sex: </span>
+                      <span className="font-bold text-black">
+                        {patient.age} {patient.ageUnit === 'years' ? 'Yrs' : patient.ageUnit} / {patient.gender}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* 4-Column Results Table + Inline Per-Row ↑ / ↓ Page Shift Buttons */}
+              {(() => {
+                const wName = pageConfig.testNameColWidthPct || 42;
+                const wRes = pageConfig.resultColWidthPct || 16;
+                const wUnit = pageConfig.unitColWidthPct || 15;
+                const wRange = pageConfig.rangeColWidthPct || 27;
+                const wSum = Math.max(1, wName + wRes + wUnit + wRange);
+                const pctName = Math.round((wName / wSum) * 100);
+                const pctRes = Math.round((wRes / wSum) * 100);
+                const pctUnit = Math.round((wUnit / wSum) * 100);
+                const pctRange = Math.max(12, 100 - pctName - pctRes - pctUnit);
+
+                return (
+                  <div className="mb-3">
+                    <table
+                      className="w-full text-left border-collapse table-fixed"
+                      style={{ fontSize: printFontSize }}
+                    >
+                      <thead>
+                        <tr className="border-y border-black text-black font-bold text-[10pt]">
+                          <th style={{ width: `${pctName}%` }} className="py-1.5 px-1">
+                            Test Description
+                          </th>
+                          <th style={{ width: `${pctRes}%` }} className="py-1.5 px-1 text-left">
+                            Result
+                          </th>
+                          <th style={{ width: `${pctUnit}%` }} className="py-1.5 px-1">
+                            Unit
+                          </th>
+                          <th style={{ width: `${pctRange}%` }} className="py-1.5 px-1">
+                            Biological Reference Range
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr>
+                          <td colSpan={4} className="pt-2 pb-1 text-center">
+                            <span className="font-bold uppercase tracking-wide text-[11pt] underline underline-offset-2 text-black">
+                              {reportHeading}
+                            </span>
+                          </td>
+                        </tr>
+
+                        {page.profiles.length === 0 && (
+                          <tr>
+                            <td colSpan={4} className="py-8 text-center text-sm font-semibold text-slate-500">
+                              {isMr
+                                ? 'प्रिंट करण्यासाठी कोणताही भरलेला व निवडलेला चाचणी निकाल नाही.'
+                                : 'No filled & print-enabled test results available.'}
+                            </td>
+                          </tr>
+                        )}
+
+                        {page.profiles.map((grp, gIdx) => {
+                          let prevSubHeading: string | null = null;
+                          const cleanCatTitle = String(grp.category || '')
+                            .replace(/\s*\(CBC\)\s*/i, '')
+                            .trim()
+                            .toUpperCase();
+
+                          return (
+                            <React.Fragment key={gIdx}>
+                              <tr>
+                                <td colSpan={4} className="pt-2 pb-0.5 px-1">
+                                  <span className="font-bold uppercase text-[10pt] underline underline-offset-2 text-black">
+                                    {cleanCatTitle}
+                                  </span>
+                                </td>
+                              </tr>
+
+                              {grp.tests.map((test, tIdx) => {
+                                const flagSymbol = getPrintFlagSymbol(test, testMasters);
+                                const isAbnormal = flagSymbol !== null;
+                                const master = testMasters.find((m) => m.id === test.testId);
+                                const displayRange = resolveHistoricalReportRange(
+                                  test,
+                                  patient.gender,
+                                  patientAgeYears,
+                                  master
+                                );
+
+                                const subHeading =
+                                  pageConfig.subGroupHematology === false
+                                    ? null
+                                    : getHematologySubSectionHeading(test.testId, test.testName, grp.category);
+                                const showSubHeading = Boolean(subHeading && subHeading !== prevSubHeading);
+                                if (subHeading) prevSubHeading = subHeading;
+
+                                const cleanNote =
+                                  pageConfig.showTestNotes &&
+                                  test.customNote &&
+                                  test.customNote.trim() &&
+                                  !test.customNote.includes('ऑटो-कॅल्क्युलेटेड') &&
+                                  !/[\u0900-\u097F]/.test(test.customNote)
+                                    ? capitalizeProperly(test.customNote.trim())
+                                    : '';
+
+                                const isAddedMark = Boolean(
+                                  test.addedInsideProfile && pageConfig.markAddedProfileTests !== false
+                                );
+
+                                return (
+                                  <React.Fragment key={`${test.testId}-${tIdx}`}>
+                                    {showSubHeading && (
+                                      <tr>
+                                        <td colSpan={4} className="pt-1.5 pb-0.5 px-1">
+                                          <span className="font-bold uppercase text-[9.5pt] underline underline-offset-2 text-black">
+                                            {subHeading}
+                                          </span>
+                                        </td>
+                                      </tr>
+                                    )}
+                                    <tr className="group break-inside-avoid hover:bg-[#F0FDFA]/70 print:hover:bg-transparent">
+                                      <td
+                                        className={`${
+                                          page.isTightened ? 'py-[1px]' : 'py-0.5'
+                                        } px-1 align-top text-black break-words ${
+                                          isAddedMark ? 'font-bold' : 'font-semibold'
+                                        }`}
+                                      >
+                                        <span>
+                                          {capitalizeProperly(
+                                            getDisplayTestName(test.testId, test.testName, useShortNames)
+                                          )}
+                                        </span>
+                                        {isAddedMark && <span className="ml-1 font-bold text-black">*</span>}
+                                        {test.isOutsourced && (
+                                          <span className="ml-1.5 text-[8.5pt] font-semibold uppercase text-[#111827]">
+                                            (Outsourced)
+                                          </span>
+                                        )}
+                                        {cleanNote && (
+                                          <div className="text-[9pt] font-normal text-[#111827] leading-tight mt-0.5">
+                                            Note: {cleanNote}
+                                          </div>
+                                        )}
+                                      </td>
+
+                                      <td
+                                        className={`${
+                                          page.isTightened ? 'py-[1px]' : 'py-0.5'
+                                        } px-1 align-top text-left ${
+                                          isAbnormal ? 'font-black text-black' : 'font-normal text-[#111827]'
+                                        }`}
+                                        style={
+                                          isAbnormal
+                                            ? { fontWeight: 900, color: '#000000' }
+                                            : { fontWeight: 400, color: '#111827' }
+                                        }
+                                      >
+                                        <span>{test.result || '-'}</span>
+                                        {flagSymbol && (
+                                          <span
+                                            className="ml-1.5 font-black text-black"
+                                            style={{ fontWeight: 900, color: '#000000' }}
+                                          >
+                                            {flagSymbol}
+                                          </span>
+                                        )}
+                                      </td>
+
+                                      <td
+                                        className={`${
+                                          page.isTightened ? 'py-[1px]' : 'py-0.5'
+                                        } px-1 align-top font-normal text-[#111827] break-words`}
+                                      >
+                                        {test.unit && test.unit !== '-'
+                                          ? test.unit
+                                          : test.testId.startsWith('cbc-pbs')
+                                          ? ''
+                                          : '-'}
+                                      </td>
+
+                                      <td
+                                        className={`${
+                                          page.isTightened ? 'py-[1px]' : 'py-0.5'
+                                        } px-1 align-top font-normal text-black break-words`}
+                                      >
+                                        <div className="flex items-start justify-between gap-1">
+                                          <span className="flex-1 min-w-0 break-words">
+                                            {displayRange || '-'}
+                                          </span>
+                                          {activeResults.length > 1 && (
+                                            <span className="no-print print:hidden inline-flex items-center gap-0.5 shrink-0 opacity-75 group-hover:opacity-100">
+                                              {page.pageNumber > 1 && (
+                                                <button
+                                                  type="button"
+                                                  onClick={() => handleShiftTestPage(test.testId, 'up')}
+                                                  title={
+                                                    isMr
+                                                      ? 'ही चाचणी मागील पेजवर न्या (Move to Previous Page)'
+                                                      : 'Move test to previous page'
+                                                  }
+                                                  className="px-1 py-0.5 text-[10px] leading-none rounded bg-[#E0F2FE] hover:bg-[#0284C7] hover:text-white text-[#0369A1] border border-[#7DD3FC] font-bold cursor-pointer"
+                                                >
+                                                  ↑
+                                                </button>
+                                              )}
+                                              <button
+                                                type="button"
+                                                onClick={() => handleShiftTestPage(test.testId, 'down')}
+                                                title={
+                                                  isMr
+                                                    ? 'ही चाचणी पुढील पेजवर न्या (Move to Next Page)'
+                                                    : 'Move test to next page'
+                                                }
+                                                className="px-1 py-0.5 text-[10px] leading-none rounded bg-[#FEF3C7] hover:bg-[#D97706] hover:text-white text-[#92400E] border border-[#FCD34D] font-bold cursor-pointer"
+                                              >
+                                                ↓
+                                              </button>
+                                            </span>
+                                          )}
+                                        </div>
+                                      </td>
+                                    </tr>
+                                  </React.Fragment>
+                                );
+                              })}
+                            </React.Fragment>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                );
+              })()}
+
+              {/* Clinical Notes & Overall Interpretation on Last Page */}
+              {isLastPage &&
+                (patient.clinicalHistory?.trim() || report.overallInterpretation?.trim()) && (
+                  <div className="mt-2.5 p-2.5 bg-white border border-black rounded text-[10pt] text-black space-y-1 break-inside-avoid">
+                    {patient.clinicalHistory?.trim() && (
+                      <div>
+                        <span className="font-black uppercase text-[9.5pt]">
+                          Clinical Notes / Patient History:{' '}
+                        </span>
+                        <span className="font-normal whitespace-pre-wrap">
+                          {capitalizeProperly(patient.clinicalHistory.trim())}
+                        </span>
+                      </div>
+                    )}
+                    {report.overallInterpretation?.trim() && (
+                      <div>
+                        <span className="font-black uppercase text-[9.5pt]">
+                          Interpretation / Remarks:{' '}
+                        </span>
+                        <span className="font-semibold whitespace-pre-wrap">
+                          {capitalizeProperly(report.overallInterpretation.trim())}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+              {/* Footer & Signatories */}
+              <div
+                className={`mt-auto pt-2 ${
+                  pageConfig.showFooterDivider === false ? '' : 'border-t-2 border-black'
+                } text-[10pt] text-black break-inside-avoid flex flex-col justify-end`}
+                style={{ minHeight: `${Math.max(8, pageConfig.footerHeightMm ?? 16)}mm` }}
+              >
+                <div className="flex items-end justify-between gap-4 mb-2">
+                  {storedSignatories.length > 0 ? (
+                    <>
+                      <div className="flex items-end gap-6 flex-wrap">
+                        {storedSignatories
+                          .filter(
+                            (sig) =>
+                              selectedSignatoryIds.includes(sig.id) &&
+                              (sig.role !== 'Pathologist' || pageConfig.showPathologist) &&
+                              (sig.role !== 'Lab Technician' || pageConfig.showTechnician)
+                          )
+                          .slice(0, 1)
+                          .map((sig) => (
+                            <div key={sig.id} className="text-center min-w-[150px]">
+                              <div className="h-9 flex items-center justify-center font-serif italic text-[#111827] text-[10.5pt]">
+                                {leaveBlankSignature ? (
+                                  <span className="text-[9pt] text-[#4B5563] print:text-transparent">
+                                    Authorized Signature
+                                  </span>
+                                ) : (
+                                  `[${sig.signatureText || sig.name}]`
+                                )}
+                              </div>
+                              <div className="border-t border-black pt-0.5 font-black text-black text-[10.5pt]">
+                                {sig.name}
+                              </div>
+                              <div className="text-[9.5pt] text-[#111827]">
+                                {sig.designation} {sig.qualification ? `(${sig.qualification})` : ''}
+                              </div>
+                            </div>
+                          ))}
+                      </div>
+
+                      {pageConfig.showPageNumbers !== false && (pageConfig.pageNumberPosition || 'bottom-center') === 'bottom-center' ? (
+                        <div className="text-center text-[10pt] font-mono font-bold text-[#111827]">
+                          {formatReportPageNumber(page.pageNumber, totalPages, pageConfig.pageNumberFormat)}
+                        </div>
+                      ) : (
+                        <div />
+                      )}
+
+                      <div className="flex items-end gap-6 flex-wrap justify-end">
+                        {storedSignatories
+                          .filter(
+                            (sig) =>
+                              selectedSignatoryIds.includes(sig.id) &&
+                              (sig.role !== 'Pathologist' || pageConfig.showPathologist) &&
+                              (sig.role !== 'Lab Technician' || pageConfig.showTechnician)
+                          )
+                          .slice(1)
+                          .map((sig) => (
+                            <div key={sig.id} className="text-center min-w-[150px]">
+                              <div className="h-9 flex items-center justify-center font-serif italic text-[#111827] text-[10.5pt]">
+                                {leaveBlankSignature ? (
+                                  <span className="text-[9pt] text-[#4B5563] print:text-transparent">
+                                    Authorized Signature
+                                  </span>
+                                ) : (
+                                  `[${sig.signatureText || sig.name}]`
+                                )}
+                              </div>
+                              <div className="border-t border-black pt-0.5 font-black text-black text-[10.5pt]">
+                                {sig.name}
+                              </div>
+                              <div className="text-[9.5pt] text-[#111827]">
+                                {sig.designation} {sig.qualification ? `(${sig.qualification})` : ''}
+                              </div>
+                            </div>
+                          ))}
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      {pageConfig.showTechnician && (
+                        <div className="text-center min-w-[150px]">
+                          <div className="h-9 flex items-center justify-center font-serif italic text-[#111827] text-[10.5pt]">
+                            {leaveBlankSignature ? '' : `[${technicianName}]`}
+                          </div>
+                          <div className="border-t border-black pt-0.5 font-black text-black text-[10.5pt]">
+                            {technicianName}
+                          </div>
+                          <div className="text-[9.5pt] text-[#111827]">Lab Technologist</div>
+                        </div>
+                      )}
+
+                      {pageConfig.showPageNumbers !== false && (pageConfig.pageNumberPosition || 'bottom-center') === 'bottom-center' ? (
+                        <div className="text-center text-[10pt] font-mono font-bold text-[#111827]">
+                          {formatReportPageNumber(page.pageNumber, totalPages, pageConfig.pageNumberFormat)}
+                        </div>
+                      ) : (
+                        <div />
+                      )}
+
+                      {pageConfig.showPathologist && (
+                        <div className="text-center min-w-[150px]">
+                          <div className="h-9 flex items-center justify-center font-serif italic text-[#111827] text-[10.5pt]">
+                            {leaveBlankSignature ? '' : `[${pathologistName}]`}
+                          </div>
+                          <div className="border-t border-black pt-0.5 font-black text-black text-[10.5pt]">
+                            {pathologistName}
+                          </div>
+                          <div className="text-[9.5pt] text-[#111827]">{pathologistDegree}</div>
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+
+                {pageConfig.showPageNumbers !== false && pageConfig.pageNumberPosition === 'bottom-right' && (
+                  <div className="text-right text-[9.5pt] font-mono font-bold text-[#111827] pt-0.5">
+                    {formatReportPageNumber(page.pageNumber, totalPages, pageConfig.pageNumberFormat)}
+                  </div>
+                )}
+
+                {pageConfig.showDisclaimer && (
+                  <div className="text-[9.5pt] text-[#111827] text-center leading-tight pt-1">
+                    {pageConfig.disclaimerText?.trim() && !/[\u0900-\u097F]/.test(pageConfig.disclaimerText)
+                      ? pageConfig.disclaimerText.trim()
+                      : 'Laboratory results should be correlated clinically. Please contact the lab for any clarification. • Authorized Computer Generated Report'}
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Bottom Print Action Bar */}
+      <div className="no-print pt-6 pb-16 flex flex-wrap justify-center items-center gap-3">
+        <button
+          type="button"
+          onClick={onBack}
+          className="min-h-[46px] flex items-center gap-2 px-5 py-2.5 bg-[#B91C1C] hover:bg-red-800 text-white font-bold text-base rounded-xl shadow-sm transition cursor-pointer"
+        >
+          <ArrowLeft className="w-5 h-5" />
+          <span>{isMr ? '← मुख्य फॉर्मकडे परत जा' : '← Back to Editor'}</span>
+        </button>
+
+        {totalPages > 1 && (
+          <button
+            type="button"
+            onClick={() => triggerPrintWithGate('current')}
+            className="min-h-[46px] flex items-center gap-2 px-5 py-2.5 bg-[#17324D] hover:bg-[#102438] text-white font-bold text-base rounded-xl shadow-sm transition cursor-pointer"
+          >
+            <Printer className="w-5 h-5 text-amber-300" />
+            <span>{isMr ? `फक्त Page ${activePreviewPage} प्रिंट करा` : `Print Page ${activePreviewPage}`}</span>
+          </button>
+        )}
+
+        <button
+          type="button"
+          onClick={() => triggerPrintWithGate('all')}
+          className="min-h-[48px] flex items-center gap-2 px-6 py-2.5 bg-[#0F766E] hover:bg-[#115E59] text-white font-bold text-base rounded-xl shadow-md transition cursor-pointer"
+        >
+          <Printer className="w-5 h-5" />
+          <span>{isMr ? 'सर्व पेजेस प्रिंट करा (Ctrl+P)' : 'Print All Pages (Ctrl+P)'}</span>
+        </button>
+      </div>
+    </div>
+  );
+};

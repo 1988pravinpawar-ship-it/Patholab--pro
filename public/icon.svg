@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" style="stop-color:#0284c7;stop-opacity:1" />
+      <stop offset="100%" style="stop-color:#0f172a;stop-opacity:1" />
+    </linearGradient>
+    <linearGradient id="dropGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" style="stop-color:#ef4444;stop-opacity:1" />
+      <stop offset="100%" style="stop-color:#b91c1c;stop-opacity:1" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="100" fill="url(#grad)"/>
+  <!-- Laboratory Microscope / Blood Flask Symbol -->
+  <circle cx="256" cy="256" r="190" fill="none" stroke="#38bdf8" stroke-width="8" opacity="0.25"/>
+  <!-- Blood Drop with Cross -->
+  <path d="M256 110 C256 110, 160 250, 160 320 C160 373.02 202.98 416 256 416 C309.02 416 352 373.02 352 320 C352 250, 256 110, 256 110 Z" fill="url(#dropGrad)"/>
+  <!-- White medical plus inside blood drop -->
+  <rect x="238" y="270" width="36" height="90" rx="8" fill="#ffffff"/>
+  <rect x="211" y="297" width="90" height="36" rx="8" fill="#ffffff"/>
+  <!-- Pulse line overlay at bottom -->
+  <path d="M120 440 L210 440 L230 410 L256 470 L282 430 L300 440 L392 440" fill="none" stroke="#38bdf8" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

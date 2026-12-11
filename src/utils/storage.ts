@@ -1,0 +1,4203 @@
+import { 
+  TestParameter, 
+  PatientLabReport, 
+  LabSettings, 
+  DailyBackupSnapshot,
+  ProfilePackage,
+  DoctorProfile,
+  ExpenseEntry,
+  ReagentItem,
+  PrintPageSettings,
+  LabInvoice,
+  PaymentRecord,
+  RefundRecord,
+  DoctorPayment,
+  DoctorLedgerEntry,
+  DoctorStatementPrintRecord,
+  SignatoryMasterItem,
+  UserAccount,
+  DeletedRecordItem,
+  AuditEditHistoryItem,
+  BackupHistoryRecord,
+  AiActivityLogItem,
+  SoftwareVersionRecord,
+  BillCorrectionAudit,
+  DeliveryRecord,
+  ScreenLayoutPreferences
+} from '../types/pathology';
+import { DEFAULT_TESTS, DEFAULT_LAB_SETTINGS } from '../data/defaultTests';
+import { getParameterFieldType, getParameterDropdownOptions } from './fieldTypes';
+import { APP_VERSION } from './appVersion';
+import { computeBilling, calculateDoctorCommissionBase } from './calculator';
+import { sha256HexSync, hashPinSync } from './authCrypto';
+import {
+  TENANT_STORAGE_KEY,
+  STORE_INITIALIZED_KEY,
+  MIGRATION_V340_KEY,
+  MIGRATION_V400_KEY,
+  PRE_V400_SNAPSHOT_KEY,
+  USER_LAYOUT_PREFIX,
+  USER_THEME_PREFIX,
+  USER_FONTSIZE_PREFIX,
+  ACTIVE_DRAFT_KEY,
+  BASE_STORAGE_KEYS,
+  SHADOW_KEYS,
+  getActiveTenantId,
+  setActiveTenantId,
+  resolveTenantStorageKey,
+  openShadowDb,
+  putShadowKey,
+  syncAllToShadowVault,
+  quarantineCorruptKey,
+  getQuarantinedKeys,
+} from './storageKeys';
+import {
+  exportBackupV2,
+  inspectBackupPayloadV2,
+  atomicRestoreFromBackup,
+  recoverInterruptedRestoreIfNeeded,
+} from './backupCrypto';
+
+export {
+  getActiveTenantId,
+  setActiveTenantId,
+  syncAllToShadowVault,
+  quarantineCorruptKey,
+  getQuarantinedKeys,
+  exportBackupV2,
+  inspectBackupPayloadV2,
+  atomicRestoreFromBackup,
+  recoverInterruptedRestoreIfNeeded,
+};
+
+const IDB_STORE = 'kv_store';
+
+const STORAGE_KEYS = new Proxy(BASE_STORAGE_KEYS, {
+  get(target, prop: keyof typeof BASE_STORAGE_KEYS) {
+    const base = target[prop];
+    return resolveTenantStorageKey(base);
+  },
+});
+
+function writeStorageAndShadow(key: string, serialized: string): void {
+  localStorage.setItem(key, serialized);
+  void putShadowKey(key, serialized);
+}
+
+export async function hydrateFromShadowVault(): Promise<{ restoredKeys: string[] }> {
+  const restoredKeys: string[] = [];
+  try {
+    if (typeof localStorage === 'undefined') return { restoredKeys };
+    const db = await openShadowDb();
+    if (!db) return { restoredKeys };
+    const tenant = getActiveTenantId();
+    await new Promise<void>((resolve) => {
+      const store = db.transaction(IDB_STORE, 'readonly').objectStore(IDB_STORE);
+      const keys = SHADOW_KEYS.map((baseKey) => (tenant && tenant !== 'default' ? `${tenant}__${baseKey}` : baseKey));
+      let remaining = keys.length;
+      if (remaining === 0) {
+        db.close();
+        resolve();
+        return;
+      }
+      keys.forEach((key) => {
+        const localVal = localStorage.getItem(key);
+        const req = store.get(key);
+        req.onsuccess = () => {
+          const shadowVal = req.result;
+          if (
+            typeof shadowVal === 'string' &&
+            shadowVal.trim().length > 2 &&
+            (!localVal ||
+              localVal === '[]' ||
+              localVal === '{}' ||
+              (key.endsWith(BASE_STORAGE_KEYS.REPORTS) &&
+                localVal.includes('rep-demo-001') &&
+                !shadowVal.includes('rep-demo-001')))
+          ) {
+            try {
+              localStorage.setItem(key, shadowVal);
+              restoredKeys.push(key);
+            } catch {
+              // ignore
+            }
+          }
+          remaining--;
+          if (remaining === 0) {
+            db.close();
+            resolve();
+          }
+        };
+        req.onerror = () => {
+          remaining--;
+          if (remaining === 0) {
+            db.close();
+            resolve();
+          }
+        };
+      });
+    });
+    if (restoredKeys.length === 0) {
+      await syncAllToShadowVault();
+    }
+  } catch {
+    // ignore
+  }
+  return { restoredKeys };
+}
+
+export function getStoredSettings(): LabSettings {
+  try {
+    const data = localStorage.getItem(STORAGE_KEYS.SETTINGS);
+    if (data !== null) {
+      try {
+        const parsed = JSON.parse(data);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          const migratedAlready = localStorage.getItem(MIGRATION_V340_KEY) === '1';
+          if (!migratedAlready) {
+            if (parsed.defaultExpensePercentage === 15) {
+              parsed.defaultExpensePercentage = 0;
+            }
+            const mergedOnce = { ...DEFAULT_LAB_SETTINGS, ...parsed };
+            localStorage.setItem(MIGRATION_V340_KEY, '1');
+            saveSettings(mergedOnce);
+            return mergedOnce;
+          }
+          return { ...DEFAULT_LAB_SETTINGS, ...parsed };
+        }
+        quarantineCorruptKey(STORAGE_KEYS.SETTINGS, data, 'Invalid settings object structure');
+        return {
+          ...DEFAULT_LAB_SETTINGS,
+          corruptStorageQuarantineNotice: 'सेटिंग्ज डेटा खराब आढळल्यामुळे Quarantine मध्ये सुरक्षित केला आहे.',
+        };
+      } catch (parseErr) {
+        console.error('Corrupt settings JSON quarantined:', parseErr);
+        quarantineCorruptKey(STORAGE_KEYS.SETTINGS, data, String(parseErr));
+        return {
+          ...DEFAULT_LAB_SETTINGS,
+          corruptStorageQuarantineNotice: 'सेटिंग्ज डेटा खराब आढळल्यामुळे Quarantine मध्ये सुरक्षित केला आहे.',
+        };
+      }
+    }
+  } catch (e) {
+    console.error('Failed to load settings:', e);
+  }
+  return DEFAULT_LAB_SETTINGS;
+}
+
+export function saveSettings(settings: LabSettings): void {
+  try {
+    const serialized = JSON.stringify(settings);
+    writeStorageAndShadow(STORAGE_KEYS.SETTINGS, serialized);
+  } catch (e) {
+    console.error('Failed to save settings:', e);
+  }
+}
+
+export function getStoredTests(): TestParameter[] {
+  const enrich = (t: TestParameter): TestParameter => ({
+    ...t,
+    fieldType: t.fieldType || getParameterFieldType(t, t.name, t.category),
+    dropdownOptions: t.dropdownOptions && t.dropdownOptions.length > 0 ? t.dropdownOptions : getParameterDropdownOptions(t, t.name),
+  });
+  try {
+    const data = localStorage.getItem(STORAGE_KEYS.TESTS);
+    const isInit = localStorage.getItem(STORE_INITIALIZED_KEY) === '1';
+    if (data !== null) {
+      try {
+        const parsed = JSON.parse(data);
+        if (Array.isArray(parsed)) {
+          if (parsed.length === 0) {
+            return [];
+          }
+          if (parsed.length > 0) {
+            let working: TestParameter[] = parsed;
+            let changed = false;
+
+            // One-time v4.0.2 cleanup: remove extra unrequested CBC analyzer/legacy defaults & separate ESR from CBC
+            const cbcTestsSyncKey = resolveTenantStorageKey('patholab_cbc_tests_sync_v4_0_2');
+            if (localStorage.getItem(cbcTestsSyncKey) !== '1') {
+              const removedExtraCbcIds = new Set([
+                'cbc-plcc',
+                'cbc-ps',
+                'cbc-3part-lymph',
+                'cbc-3part-mid',
+                'cbc-3part-gran',
+                'cbc-anc',
+                'cbc-alc',
+                'cbc-aec',
+                'cbc-amc',
+                'cbc-abc',
+                'cbc-retic',
+                'cbc-rpi',
+              ]);
+              const beforeLen = working.length;
+              working = working.filter((t: TestParameter) => !removedExtraCbcIds.has(t.id));
+              if (working.length !== beforeLen) {
+                changed = true;
+              }
+              working.forEach((t: TestParameter) => {
+                if (t.id === 'cbc-esr' && t.category === 'Complete Blood Count (CBC)') {
+                  t.category = 'Haematology / ESR';
+                  t.marathiCategory = 'हिमॅटॉलॉजी / ईएसआर';
+                  changed = true;
+                }
+              });
+              try {
+                localStorage.setItem(cbcTestsSyncKey, '1');
+              } catch {
+                // ignore quota errors
+              }
+            }
+
+            const existingIds = new Set(working.map((t: TestParameter) => t.id));
+            DEFAULT_TESTS.forEach((defT) => {
+              if (!existingIds.has(defT.id)) {
+                working.push(defT);
+                changed = true;
+              }
+            });
+            if (changed) {
+              saveTests(working);
+            }
+            return working.map(enrich);
+          }
+        } else {
+          quarantineCorruptKey(STORAGE_KEYS.TESTS, data, 'Tests store is not an array');
+          return DEFAULT_TESTS.map(enrich);
+        }
+      } catch (parseErr) {
+        console.error('Corrupt tests master JSON quarantined:', parseErr);
+        quarantineCorruptKey(STORAGE_KEYS.TESTS, data, String(parseErr));
+        // Do NOT overwrite raw corrupt key on disk
+        return DEFAULT_TESTS.map(enrich);
+      }
+    } else if (isInit) {
+      return [];
+    }
+  } catch (e) {
+    console.error('Failed to load tests master:', e);
+  }
+  const defaultsEnriched = DEFAULT_TESTS.map(enrich);
+  saveTests(defaultsEnriched);
+  return defaultsEnriched;
+}
+
+export function saveTests(tests: TestParameter[]): void {
+  try {
+    writeStorageAndShadow(STORAGE_KEYS.TESTS, JSON.stringify(tests));
+  } catch (e) {
+    console.error('Failed to save tests master:', e);
+  }
+}
+
+export function resetTestsToDefault(): TestParameter[] {
+  saveTests(DEFAULT_TESTS);
+  return DEFAULT_TESTS;
+}
+
+// Initial sample patient report for demonstration
+const SAMPLE_REPORTS: PatientLabReport[] = [
+  {
+    id: 'rep-demo-001',
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    status: 'Completed',
+    technicianName: 'प्रवीण पवार (DMLT)',
+    pathologistName: 'डॉ. सचिन एम. कुलकर्णी (M.D. Path)',
+    overallInterpretation: 'हिमोग्लोबिन थोडे कमी आहे (Mild Anemia). फास्टिंग शुगर व ईएसआर किंचित जास्त. नियमित समुपदेशन व लोहयुक्त आहाराची गरज.',
+    patient: {
+      id: 'pid-001',
+      patientId: '1',
+      fullName: 'गणेश तुकाराम शिंदे',
+      age: 48,
+      ageUnit: 'years',
+      gender: 'Male',
+      contact: '9822011223',
+      address: 'वारजे, पुणे - ४११०५८',
+      referringDoctor: 'डॉ. आनंद जोशी (M.D. Medicine)',
+      sampleCollectionDate: new Date().toISOString().split('T')[0],
+      reportDate: new Date().toISOString().split('T')[0],
+      sampleType: 'Whole Blood (EDTA) & Fluoride Plasma',
+    },
+    results: [
+      {
+        testId: 'cbc-hb',
+        testName: 'Hemoglobin (Hb)',
+        marathiName: 'हिमोग्लोबिन (Hb)',
+        category: 'Complete Blood Count (CBC)',
+        result: '11.8',
+        numericResult: 11.8,
+        unit: 'g/dL',
+        normalRange: '13.0 - 17.0',
+        status: 'low',
+        fee: 150,
+        customNote: 'माईल्ड ॲनिमिया (Mild Anemia) लक्षणे.',
+        indicationsNotes: 'Low indicates iron deficiency anemia or chronic blood loss.',
+      },
+      {
+        testId: 'cbc-wbc',
+        testName: 'Total WBC Count (TLC)',
+        marathiName: 'एकूण पांढऱ्या पेशी (WBC)',
+        category: 'Complete Blood Count (CBC)',
+        result: '8,400',
+        numericResult: 8400,
+        unit: '/cumm',
+        normalRange: '4,000 - 11,000',
+        status: 'normal',
+        fee: 120,
+        indicationsNotes: 'Normal immune response.',
+      },
+      {
+        testId: 'cbc-platelets',
+        testName: 'Platelet Count',
+        marathiName: 'प्लेटलेट्स संख्या (Platelets)',
+        category: 'Complete Blood Count (CBC)',
+        result: '2,65,000',
+        numericResult: 265000,
+        unit: '/cumm',
+        normalRange: '1,50,000 - 4,50,000',
+        status: 'normal',
+        fee: 150,
+      },
+      {
+        testId: 'cbc-esr',
+        testName: 'ESR (Erythrocyte Sedimentation Rate)',
+        marathiName: 'ईएसआर (ESR)',
+        category: 'Haematology / ESR',
+        result: '24',
+        numericResult: 24,
+        unit: 'mm/1st hr',
+        normalRange: '0 - 15',
+        status: 'high',
+        fee: 100,
+        customNote: 'शरीरात सौम्य सूज किंवा इन्फेक्शन.',
+        indicationsNotes: 'High indicates mild inflammatory state.',
+      },
+      {
+        testId: 'diab-fbs',
+        testName: 'Fasting Blood Sugar (FBS)',
+        marathiName: 'फास्टिंग ब्लड शुगर (उपाशीपोटी)',
+        category: 'Diabetes / Glucose',
+        result: '118',
+        numericResult: 118,
+        unit: 'mg/dL',
+        normalRange: '70 - 99',
+        status: 'high',
+        fee: 80,
+        customNote: 'इम्पेअर्ड फास्टिंग ग्लुकोज (Prediabetes).',
+        indicationsNotes: 'Prediabetes stage. Needs lifestyle and diet changes.',
+      },
+      {
+        testId: 'kft-creat',
+        testName: 'Serum Creatinine',
+        marathiName: 'सिरम क्रिएटिनिन (Creatinine)',
+        category: 'Kidney Function Test (KFT)',
+        result: '0.95',
+        numericResult: 0.95,
+        unit: 'mg/dL',
+        normalRange: '0.7 - 1.3',
+        status: 'normal',
+        fee: 150,
+      },
+    ],
+    billing: {
+      grossAmount: 750,
+      expenseName: 'लॅब प्रक्रिया व इतर खर्च',
+      expensePercentage: 0,
+      expenseAmount: 0,
+      expenseType: 'percentage',
+      discountPercentage: 10,
+      discountAmount: 75,
+      discountType: 'percentage',
+      otherCharges: 0,
+      netPatientPayable: 675,
+      netLabIncome: 562.5,
+      paidAmount: 675,
+      balanceAmount: 0,
+      paymentMode: 'UPI ID / QR',
+      paymentStatus: 'Paid',
+      billingInstructions: 'ज्येष्ठ नागरिक / १०% विशेष सवलत लागू केली आहे.',
+    },
+  },
+];
+
+const VALID_REPORT_STATUSES = new Set<PatientLabReport['status']>(['Draft', 'Completed', 'Delivered']);
+
+export function normalizeStoredReport(raw: any, idx = 0): PatientLabReport {
+  const r = raw && typeof raw === 'object' ? raw : {};
+  const rawPatient = r.patient && typeof r.patient === 'object' ? r.patient : {};
+  const rawBilling = r.billing && typeof r.billing === 'object' ? r.billing : {};
+  const rawStatus = r.status;
+
+  let canonicalStatus: PatientLabReport['status'] = 'Completed';
+  let preservedReportStatus = r.reportStatus;
+
+  if (typeof rawStatus === 'string' && VALID_REPORT_STATUSES.has(rawStatus as PatientLabReport['status'])) {
+    canonicalStatus = rawStatus as PatientLabReport['status'];
+  } else if (typeof rawStatus === 'string' && rawStatus.trim() !== '') {
+    const trimmed = rawStatus.trim();
+    if (trimmed === 'Result Pending' || trimmed === 'Verification Pending' || trimmed === 'Recheck Required') {
+      canonicalStatus = 'Draft';
+    } else if (trimmed === 'Printed') {
+      canonicalStatus = 'Completed';
+    } else {
+      canonicalStatus = 'Completed';
+    }
+    if (!preservedReportStatus) {
+      preservedReportStatus = trimmed as PatientLabReport['reportStatus'];
+    }
+  } else if (preservedReportStatus === 'Result Pending' || preservedReportStatus === 'Draft') {
+    canonicalStatus = 'Draft';
+  } else if (preservedReportStatus === 'Delivered') {
+    canonicalStatus = 'Delivered';
+  }
+
+  const todayDate = new Date().toISOString().slice(0, 10);
+  const normalizedPatient = {
+    ...rawPatient,
+    id: rawPatient.id ?? `pid-${idx}`,
+    patientId: rawPatient.patientId ?? `PID-${idx + 100}`,
+    fullName: rawPatient.fullName ?? 'रुग्ण नाव',
+    age: rawPatient.age ?? '',
+    ageUnit: rawPatient.ageUnit ?? 'years',
+    gender: rawPatient.gender ?? 'Male',
+    contact: rawPatient.contact ?? '',
+    address: rawPatient.address ?? '',
+    referringDoctor: rawPatient.referringDoctor ?? 'Self',
+    sampleCollectionDate: rawPatient.sampleCollectionDate ?? todayDate,
+    reportDate: rawPatient.reportDate ?? todayDate,
+    sampleType: rawPatient.sampleType ?? 'Whole Blood',
+  };
+
+  const normalizedBilling = {
+    ...rawBilling,
+    grossAmount: rawBilling.grossAmount ?? 0,
+    expenseName: rawBilling.expenseName ?? 'लॅब प्रक्रिया व इतर खर्च',
+    expensePercentage: rawBilling.expensePercentage ?? 0,
+    expenseAmount: rawBilling.expenseAmount ?? 0,
+    expenseType: rawBilling.expenseType ?? 'percentage',
+    discountPercentage: rawBilling.discountPercentage ?? 0,
+    discountAmount: rawBilling.discountAmount ?? 0,
+    discountType: rawBilling.discountType ?? 'percentage',
+    otherCharges: rawBilling.otherCharges ?? 0,
+    netPatientPayable: rawBilling.netPatientPayable ?? 0,
+    netLabIncome: rawBilling.netLabIncome ?? 0,
+    paidAmount: rawBilling.paidAmount ?? 0,
+    balanceAmount: rawBilling.balanceAmount ?? 0,
+    paymentMode: rawBilling.paymentMode ?? 'Cash',
+    paymentStatus: rawBilling.paymentStatus ?? 'Paid',
+    billingInstructions: rawBilling.billingInstructions ?? '',
+  };
+
+  const normalized: PatientLabReport = {
+    ...r,
+    id: r.id ?? `rep-${idx}-${Date.now()}`,
+    createdAt: r.createdAt ?? new Date().toISOString(),
+    updatedAt: r.updatedAt ?? new Date().toISOString(),
+    status: canonicalStatus,
+    ...(preservedReportStatus !== undefined ? { reportStatus: preservedReportStatus } : {}),
+    technicianName: r.technicianName ?? '',
+    pathologistName: r.pathologistName ?? '',
+    overallInterpretation: r.overallInterpretation ?? '',
+    patient: normalizedPatient,
+    results: Array.isArray(r.results) ? r.results : [],
+    billing: normalizedBilling,
+  };
+
+  return normalized;
+}
+
+export function getStoredReports(): PatientLabReport[] {
+  try {
+    const data = localStorage.getItem(STORAGE_KEYS.REPORTS);
+    const isInit = localStorage.getItem(STORE_INITIALIZED_KEY) === '1';
+    if (data !== null) {
+      try {
+        const parsed = JSON.parse(data);
+        if (Array.isArray(parsed)) {
+          if (parsed.length === 0) return [];
+          return parsed.map((r: any, idx: number) => normalizeStoredReport(r, idx));
+        }
+        quarantineCorruptKey(STORAGE_KEYS.REPORTS, data, 'Reports store is not an array');
+        return [];
+      } catch (parseErr) {
+        console.error('Corrupt reports JSON quarantined:', parseErr);
+        quarantineCorruptKey(STORAGE_KEYS.REPORTS, data, String(parseErr));
+        return [];
+      }
+    }
+    if (isInit) {
+      return [];
+    }
+  } catch (e) {
+    console.error('Failed to load reports:', e);
+    return [];
+  }
+  saveReports(SAMPLE_REPORTS);
+  return SAMPLE_REPORTS;
+}
+
+export function saveReports(reports: PatientLabReport[]): void {
+  try {
+    writeStorageAndShadow(STORAGE_KEYS.REPORTS, JSON.stringify(reports));
+  } catch (e) {
+    console.error('Failed to save reports:', e);
+  }
+}
+
+export function getNextPidOverride(): number | null {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const raw = localStorage.getItem(STORAGE_KEYS.PID_NEXT_OVERRIDE);
+    if (!raw) return null;
+    const val = parseInt(raw, 10);
+    return !isNaN(val) && val >= 1 ? val : null;
+  } catch {
+    return null;
+  }
+}
+
+export function setNextPidOverride(nextPid: number): number {
+  const clean = Math.max(1, Math.floor(Number(nextPid) || 1));
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(STORAGE_KEYS.PID_NEXT_OVERRIDE, String(clean));
+      localStorage.setItem('patholab_last_sequential_pid', String(Math.max(0, clean - 1)));
+    }
+  } catch (e) {
+    console.error('Failed to set patient ID start counter:', e);
+  }
+  return clean;
+}
+
+export function getNextBillOverride(): number | null {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const raw = localStorage.getItem(STORAGE_KEYS.BILL_NEXT_OVERRIDE);
+    if (!raw) return null;
+    const val = parseInt(raw, 10);
+    return !isNaN(val) && val >= 1 ? val : null;
+  } catch {
+    return null;
+  }
+}
+
+export function setNextBillOverride(nextBill: number): number {
+  const clean = Math.max(1, Math.floor(Number(nextBill) || 1));
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(STORAGE_KEYS.BILL_NEXT_OVERRIDE, String(clean));
+    }
+  } catch (e) {
+    console.error('Failed to set bill number start counter:', e);
+  }
+  return clean;
+}
+
+export function getNextSequentialPatientId(reports?: PatientLabReport[]): string {
+  try {
+    const override = getNextPidOverride();
+    if (override !== null) return String(override);
+
+    const list = reports || getStoredReports();
+    let maxId = 0;
+
+    list.forEach((r) => {
+      const pidStr = (r.patient?.patientId || '').trim();
+      const match = pidStr.match(/\d+/g);
+      if (match) {
+        const val = parseInt(match[match.length - 1], 10);
+        if (!isNaN(val) && val > maxId && val < 1000000) {
+          maxId = val;
+        }
+      }
+    });
+
+    if (typeof localStorage !== 'undefined') {
+      const savedSeq = localStorage.getItem('patholab_last_sequential_pid');
+      if (savedSeq) {
+        const seqVal = parseInt(savedSeq, 10);
+        if (!isNaN(seqVal) && seqVal > maxId) {
+          maxId = seqVal;
+        }
+      }
+    }
+
+    return String(maxId + 1);
+  } catch {
+    return '1';
+  }
+}
+
+export function saveSingleReport(
+  report: PatientLabReport,
+  options?: { bypassClosedLock?: boolean }
+): PatientLabReport[] {
+  const reportMonth = (report.patient?.reportDate || new Date().toISOString().slice(0, 10)).slice(0, 7);
+  if (!options?.bypassClosedLock && isAccountMonthClosed(reportMonth)) {
+    throw new Error(`ACCOUNT_MONTH_CLOSED:${reportMonth}`);
+  }
+
+  const all = getStoredReports();
+  const index = all.findIndex((r) => r.id === report.id);
+  const nowIso = new Date().toISOString();
+  const savedReport: PatientLabReport = index >= 0 ? { ...report, updatedAt: nowIso } : report;
+
+  let updated: PatientLabReport[];
+  if (index >= 0) {
+    updated = [...all];
+    updated[index] = savedReport;
+  } else {
+    updated = [savedReport, ...all];
+  }
+  saveReports(updated);
+
+  // Atomically keep linked LabInvoice synchronized with every saved PatientLabReport
+  try {
+    syncInvoiceFromReport(savedReport);
+  } catch (syncErr) {
+    console.error('Invoice sync warning during report save:', syncErr);
+  }
+
+  const numMatch = (report.patient?.patientId || '').match(/\d+/g);
+  if (numMatch && typeof localStorage !== 'undefined') {
+    const val = parseInt(numMatch[numMatch.length - 1], 10);
+    if (!isNaN(val)) {
+      const curr = parseInt(localStorage.getItem('patholab_last_sequential_pid') || '0', 10);
+      if (val > curr) {
+        writeStorageAndShadow('patholab_last_sequential_pid', String(val));
+      }
+      const ovr = getNextPidOverride();
+      if (index < 0 && ovr !== null && val >= ovr) {
+        writeStorageAndShadow(STORAGE_KEYS.PID_NEXT_OVERRIDE, String(val + 1));
+      }
+    }
+  }
+
+  return updated;
+}
+
+export function deleteReport(reportId: string, options?: { bypassClosedLock?: boolean }): PatientLabReport[] {
+  const all = getStoredReports();
+  const target = all.find((r) => r.id === reportId);
+  if (target) {
+    const reportMonth = (target.patient?.reportDate || '').slice(0, 7);
+    if (!options?.bypassClosedLock && reportMonth && isAccountMonthClosed(reportMonth)) {
+      throw new Error(`ACCOUNT_MONTH_CLOSED:${reportMonth}`);
+    }
+    // Section 16.3: Move to Recycle Bin instead of instant permanent loss
+    moveRecordToRecycleBin({
+      recordType: 'PatientReport',
+      title: `${target.patient.fullName} (PID #${target.patient.patientId})`,
+      summary: `Date: ${target.patient.reportDate} | Net: ₹${target.billing.netPatientPayable} | Paid: ₹${target.billing.paidAmount}`,
+      deletedBy: getStoredSettings().currentUser || 'Admin',
+      retentionDays: getStoredSettings().recycleBinRetentionDays || 90,
+      payload: target,
+    });
+  }
+  const filtered = all.filter((r) => r.id !== reportId);
+  saveReports(filtered);
+
+  // Bidirectional consistency: cancel linked invoice so DayBook/revenue does not count deleted report
+  try {
+    const invoices = getStoredInvoices();
+    let changed = false;
+    const now = new Date().toISOString();
+    const updatedInvoices = invoices.map((inv) => {
+      if ((inv.reportId === reportId || inv.id === reportId) && inv.status !== 'Cancelled') {
+        changed = true;
+        return {
+          ...inv,
+          status: 'Cancelled' as const,
+          cancellationReason: 'Linked patient report deleted (Moved to Recycle Bin)',
+          cancelledAt: now,
+        };
+      }
+      return inv;
+    });
+    if (changed) {
+      saveStoredInvoices(updatedInvoices);
+    }
+  } catch (e) {
+    console.error('Failed to cancel linked invoice on report delete:', e);
+  }
+
+  return filtered;
+}
+
+export function getStoredLanguage(): 'mr' | 'en' {
+  try {
+    const lang = localStorage.getItem(STORAGE_KEYS.ACTIVE_LANG);
+    if (lang === 'en' || lang === 'mr') return lang;
+  } catch (e) {
+    console.error('Failed to load language preference:', e);
+  }
+  return 'mr'; // default Marathi as requested
+}
+
+export function saveStoredLanguage(lang: 'mr' | 'en'): void {
+  try {
+    writeStorageAndShadow(STORAGE_KEYS.ACTIVE_LANG, lang);
+  } catch (e) {
+    console.error('Failed to save language:', e);
+  }
+}
+
+export function exportFullBackup(): void {
+  void exportBackupV2().then(({ jsonText }) => {
+    const blob = new Blob([jsonText], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `PathoLab_Backup_v2_${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  });
+}
+
+export function exportPatientsToExcelCSV(): void {
+  const reports = getStoredReports();
+  // Generate UTF-8 BOM so Marathi characters display in Excel without corruption
+  const BOM = '\uFEFF';
+  const headers = [
+    'Patient ID (आयडी)',
+    'Date (तारीख)',
+    'Patient Name (नाव)',
+    'Age (वय)',
+    'Gender (लिंग)',
+    'Contact (मोबाईल)',
+    'Referring Doctor (रेफरिंग डॉ)',
+    'Tests Conducted (केलेल्या चाचण्या)',
+    'Gross Bill (एकूण बिल ₹)',
+    'Discount (सवलत ₹)',
+    'Net Payable (देय रक्कम ₹)',
+    'Paid (जमा रक्कम ₹)',
+    'Balance Due (बाकी रक्कम ₹)',
+    'Expense Deducted (खर्च वजावट ₹)',
+    'Net Lab Profit (निव्वळ नफा ₹)',
+    'Payment Mode (पेमेंट पद्धत)',
+    'Status (स्थिती)',
+  ];
+
+  const rows = reports.map((r) => [
+    `"${r.patient.patientId}"`,
+    `"${r.patient.reportDate}"`,
+    `"${r.patient.fullName.replace(/"/g, '""')}"`,
+    `"${r.patient.age} ${r.patient.ageUnit}"`,
+    `"${r.patient.gender}"`,
+    `"${r.patient.contact}"`,
+    `"${(r.patient.referringDoctor || '').replace(/"/g, '""')}"`,
+    `"${r.results.map((t) => t.testName).join('; ')}"`,
+    r.billing.grossAmount || 0,
+    r.billing.discountAmount || 0,
+    r.billing.netPatientPayable || 0,
+    r.billing.paidAmount || 0,
+    r.billing.balanceAmount || 0,
+    r.billing.expenseAmount || 0,
+    r.billing.netLabIncome || 0,
+    `"${r.billing.paymentMode}"`,
+    `"${r.status}"`,
+  ]);
+
+  const csvContent = BOM + [headers.join(','), ...rows.map((row) => row.join(','))].join('\r\n');
+  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `PathoLab_Patients_Export_${new Date().toISOString().slice(0, 10)}.csv`;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+export function importFullBackup(jsonText: string): boolean {
+  try {
+    const parsed = JSON.parse(jsonText);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return false;
+    }
+
+    // Handle Schema v2.0 plain manifest if passed directly to legacy sync helper
+    if (parsed.schemaVersion === '2.0' && parsed.data && typeof parsed.data === 'object') {
+      const tenant = getActiveTenantId();
+      Object.entries(parsed.data as Record<string, unknown>).forEach(([canonicalKey, val]) => {
+        if (typeof val !== 'string') return;
+        const isBase = (Object.values(BASE_STORAGE_KEYS) as string[]).includes(canonicalKey);
+        const targetKey = isBase ? resolveTenantStorageKey(canonicalKey, tenant) : canonicalKey;
+        writeStorageAndShadow(targetKey, val);
+      });
+      localStorage.setItem(STORE_INITIALIZED_KEY, '1');
+      return true;
+    }
+
+    const hasSettings = parsed.settings && typeof parsed.settings === 'object' && !Array.isArray(parsed.settings);
+    const hasTests = Array.isArray(parsed.tests);
+    const hasReports = Array.isArray(parsed.reports);
+    if (!hasSettings && !hasTests && !hasReports) {
+      return false; // Reject {} or unrelated JSON payloads
+    }
+
+    if (hasSettings) saveSettings(parsed.settings);
+    if (hasTests) saveTests(parsed.tests);
+    if (hasReports) saveReports(parsed.reports.map((r: any, idx: number) => normalizeStoredReport(r, idx)));
+    if (Array.isArray(parsed.invoices)) saveStoredInvoices(parsed.invoices);
+    if (Array.isArray(parsed.inventory)) saveStoredInventory(parsed.inventory);
+    if (Array.isArray(parsed.doctors)) saveStoredDoctorProfiles(parsed.doctors);
+    if (Array.isArray(parsed.doctorPayments)) saveStoredDoctorPayments(parsed.doctorPayments);
+    if (Array.isArray(parsed.profiles)) saveStoredProfiles(parsed.profiles);
+    localStorage.setItem(STORE_INITIALIZED_KEY, '1');
+    return true;
+  } catch (e) {
+    console.error('Invalid backup file:', e);
+    return false;
+  }
+}
+
+// =================== प्रत्येक दिवसाचा ऑटो बॅकअप (DAILY AUTO-BACKUP) ===================
+
+/**
+ * Retrieve stored daily backup snapshots (stores up to last 30 days)
+ */
+export function getDailySnapshots(): DailyBackupSnapshot[] {
+  try {
+    const data = localStorage.getItem(STORAGE_KEYS.DAILY_SNAPSHOTS);
+    if (data) {
+      const parsed = JSON.parse(data);
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch (e) {
+    console.error('Failed to load daily snapshots:', e);
+  }
+  return [];
+}
+
+/**
+ * Save daily backup snapshots (keeps most recent 30 days)
+ */
+export function saveDailySnapshots(snapshots: DailyBackupSnapshot[]): void {
+  try {
+    // Sort descending by date
+    const sorted = [...snapshots].sort((a, b) => b.date.localeCompare(a.date));
+    // Keep max 30 days to optimize localStorage
+    const trimmed = sorted.slice(0, 30);
+    localStorage.setItem(STORAGE_KEYS.DAILY_SNAPSHOTS, JSON.stringify(trimmed));
+  } catch (e) {
+    console.error('Failed to save daily snapshots:', e);
+  }
+}
+
+/**
+ * Triggers a download of a JSON backup file with a specified date or filename
+ */
+export function downloadBackupFile(customName?: string): void {
+  const dateStr = new Date().toISOString().slice(0, 10);
+  const backupData = {
+    appName: 'PathoLab Pro',
+    backupType: 'Daily Auto-Backup',
+    version: '2.7',
+    date: dateStr,
+    timestamp: new Date().toISOString(),
+    settings: getStoredSettings(),
+    tests: getStoredTests(),
+    reports: getStoredReports(),
+  };
+
+  const blob = new Blob([JSON.stringify(backupData, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = customName || `PathoLab_Daily_AutoBackup_${dateStr}.json`;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+/**
+ * Executes a daily backup snapshot right now.
+ * Saves to internal 30-day snapshot archive and optionally downloads a JSON file.
+ */
+export function executeDailyBackup(triggerDownload: boolean = true): {
+  success: boolean;
+  date: string;
+  patientCount: number;
+  testsCount: number;
+} {
+  const todayStr = new Date().toISOString().slice(0, 10);
+  const settings = getStoredSettings();
+  const tests = getStoredTests();
+  const reports = getStoredReports();
+
+  const snapshot: DailyBackupSnapshot = {
+    date: todayStr,
+    timestamp: new Date().toISOString(),
+    patientCount: reports.length,
+    testsCount: tests.length,
+    data: {
+      settings,
+      tests,
+      reports,
+    },
+  };
+
+  // Add/replace today's snapshot in history
+  const existing = getDailySnapshots();
+  const filtered = existing.filter((s) => s.date !== todayStr);
+  const updated = [snapshot, ...filtered];
+  saveDailySnapshots(updated);
+
+  // Update last daily backup marker
+  localStorage.setItem(STORAGE_KEYS.LAST_DAILY_BACKUP, todayStr);
+  const updatedSettings: LabSettings = {
+    ...settings,
+    lastDailyBackupDate: todayStr,
+  };
+  saveSettings(updatedSettings);
+
+  // If auto download requested
+  if (triggerDownload) {
+    downloadBackupFile(`PathoLab_Daily_AutoBackup_${todayStr}.json`);
+  }
+
+  return {
+    success: true,
+    date: todayStr,
+    patientCount: reports.length,
+    testsCount: tests.length,
+  };
+}
+
+/**
+ * Checks if daily backup should run on app startup.
+ * Runs once per calendar day.
+ */
+export function checkAndRunDailyAutoBackup(): {
+  ran: boolean;
+  date?: string;
+  patientCount?: number;
+} {
+  try {
+    const settings = getStoredSettings();
+    if (settings.autoBackupDaily === false) {
+      return { ran: false };
+    }
+
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const lastRun = localStorage.getItem(STORAGE_KEYS.LAST_DAILY_BACKUP);
+
+    if (lastRun !== todayStr) {
+      // Execute auto-backup for today
+      const res = executeDailyBackup(settings.autoDownloadDailyFile ?? false);
+      return {
+        ran: true,
+        date: todayStr,
+        patientCount: res.patientCount,
+      };
+    }
+  } catch (e) {
+    console.error('Error during daily auto backup check:', e);
+  }
+  return { ran: false };
+}
+
+/**
+ * Restores all data from a selected daily snapshot date
+ */
+export function restoreFromDailySnapshot(dateStr: string): boolean {
+  try {
+    const snapshots = getDailySnapshots();
+    const target = snapshots.find((s) => s.date === dateStr);
+    if (!target) return false;
+
+    if (target.data.settings) saveSettings(target.data.settings);
+    if (Array.isArray(target.data.tests)) saveTests(target.data.tests);
+    if (Array.isArray(target.data.reports)) saveReports(target.data.reports);
+    return true;
+  } catch (e) {
+    console.error('Failed to restore daily snapshot:', e);
+    return false;
+  }
+}
+
+/**
+ * Referring Doctors Management (Bidirectionally synced with DOCTOR_PROFILES)
+ */
+export const DEFAULT_DOCTORS: string[] = [
+  'Self / स्वतः',
+  'Dr. आनंद जोशी (M.D. Med)',
+  'Dr. एस. के. कुलकर्णी (M.B.B.S)',
+  'Dr. राहुल पाटील (M.S. Surg)',
+  'Dr. सौ. प्रिया देशमुख (D.G.O.)',
+  'Dr. अमित शिंदे (B.A.M.S.)',
+  'Dr. व्ही. एन. पवार (M.D. Path)',
+  'Dr. महेश कुलकर्णी (M.B.B.S., D.C.H.)',
+];
+
+export function isDoctorNameSelf(name?: string): boolean {
+  const clean = (name || '').toLowerCase().trim();
+  if (!clean) return true;
+  return clean === 'self' || clean.includes('self') || clean.includes('स्वतः');
+}
+
+export function doesDoctorNameMatch(targetDocName: string, candidateDocName?: string): boolean {
+  const targetIsSelf = isDoctorNameSelf(targetDocName);
+  const candidateIsSelf = isDoctorNameSelf(candidateDocName);
+  if (targetIsSelf) return candidateIsSelf;
+  if (candidateIsSelf) return false;
+
+  const normalize = (s: string) => s.toLowerCase().replace(/\s+/g, ' ').trim();
+  const stripParens = (s: string) => normalize(s.replace(/\([^)]*\)/g, ''));
+
+  const a = normalize(targetDocName);
+  const b = normalize(candidateDocName || '');
+  if (!a || !b) return false;
+  if (a === b) return true;
+
+  const sa = stripParens(targetDocName);
+  const sb = stripParens(candidateDocName || '');
+  if (sa.length >= 2 && sb.length >= 2) {
+    if (sa === sb) return true;
+    if (sa.includes(sb) || sb.includes(sa)) return true;
+  }
+  return a.length >= 2 && b.length >= 2 && (a.includes(b) || b.includes(a));
+}
+
+export function getStoredDoctors(): string[] {
+  try {
+    const data = localStorage.getItem(STORAGE_KEYS.DOCTORS);
+    const isInit = localStorage.getItem(STORE_INITIALIZED_KEY) === '1';
+    if (data !== null) {
+      try {
+        const parsed = JSON.parse(data);
+        if (Array.isArray(parsed)) {
+          if (parsed.length === 0) return [];
+          return parsed;
+        }
+        quarantineCorruptKey(STORAGE_KEYS.DOCTORS, data, 'Doctors list is not an array');
+      } catch (e) {
+        quarantineCorruptKey(STORAGE_KEYS.DOCTORS, data, String(e));
+        return [];
+      }
+    } else if (isInit) {
+      return [];
+    }
+  } catch (e) {
+    console.error('Failed to load doctors list:', e);
+  }
+  const initialNames = DEFAULT_DOCTORS;
+  saveStoredDoctors(initialNames);
+  return initialNames;
+}
+
+export function saveStoredDoctors(doctors: string[]): void {
+  try {
+    writeStorageAndShadow(STORAGE_KEYS.DOCTORS, JSON.stringify(doctors));
+  } catch (e) {
+    console.error('Failed to save doctors list:', e);
+  }
+}
+
+export function addStoredDoctor(name: string): string[] {
+  const trimmed = name.trim();
+  if (!trimmed) return getStoredDoctors();
+  const current = getStoredDoctors();
+  const exists = current.some((d) => d.toLowerCase().trim() === trimmed.toLowerCase());
+  const updatedNames = exists ? current : [trimmed, ...current];
+  if (!exists) {
+    saveStoredDoctors(updatedNames);
+  }
+
+  // Bidirectional sync into DOCTOR_PROFILES so new doctor immediately appears in Doctor Ledger & Statements
+  try {
+    const profiles = getStoredDoctorProfiles();
+    const profileExists = profiles.some(
+      (p) => p.name.toLowerCase().trim() === trimmed.toLowerCase() || doesDoctorNameMatch(p.name, trimmed)
+    );
+    if (!profileExists) {
+      const qualMatch = trimmed.match(/\(([^)]+)\)/);
+      const newProfile: DoctorProfile = {
+        id: `doc-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        name: trimmed,
+        qualification: qualMatch ? qualMatch[1].trim() : '',
+        clinicName: '',
+        mobile: '',
+        address: '',
+        notes: 'Added from Doctor Quick List',
+        active: true,
+      };
+      const nextProfiles = isDoctorNameSelf(trimmed)
+        ? profiles
+        : [
+            ...profiles.filter((p) => p.id === 'doc-self'),
+            newProfile,
+            ...profiles.filter((p) => p.id !== 'doc-self'),
+          ];
+      writeStorageAndShadow(STORAGE_KEYS.DOCTOR_PROFILES, JSON.stringify(nextProfiles));
+    }
+  } catch (e) {
+    console.error('Failed to sync added doctor to profiles:', e);
+  }
+
+  return updatedNames;
+}
+
+export function deleteStoredDoctor(name: string): string[] {
+  if (isDoctorNameSelf(name)) {
+    return getStoredDoctors();
+  }
+  const targetLower = name.toLowerCase().trim();
+  const current = getStoredDoctors();
+  const updated = current.filter((d) => d.toLowerCase().trim() !== targetLower);
+  saveStoredDoctors(updated);
+
+  // Bidirectional sync into DOCTOR_PROFILES so deleted doctor does not linger in Doctor Master / Ledger / Dashboard
+  try {
+    const profiles = getStoredDoctorProfiles();
+    const nextProfiles = profiles.filter((p) => {
+      if (p.id === 'doc-self' || isDoctorNameSelf(p.name)) return true;
+      return p.name.toLowerCase().trim() !== targetLower && !doesDoctorNameMatch(p.name, name);
+    });
+    if (nextProfiles.length !== profiles.length) {
+      writeStorageAndShadow(STORAGE_KEYS.DOCTOR_PROFILES, JSON.stringify(nextProfiles));
+    }
+  } catch (e) {
+    console.error('Failed to sync deleted doctor from profiles:', e);
+  }
+
+  return updated;
+}
+
+/**
+ * Word Presets for Test Results (e.g. Negative, Positive, Reactive, Non-Reactive, Nil, etc.)
+ */
+export function getStoredTestPresets(): Record<string, string[]> {
+  try {
+    const data = localStorage.getItem(STORAGE_KEYS.TEST_QUICK_PRESETS);
+    if (data) {
+      const parsed = JSON.parse(data);
+      if (typeof parsed === 'object' && parsed !== null) {
+        return parsed;
+      }
+    }
+  } catch (e) {
+    console.error('Failed to load test quick presets:', e);
+  }
+  return {};
+}
+
+export function saveTestQuickPreset(testKey: string, presetWord: string): Record<string, string[]> {
+  try {
+    const current = getStoredTestPresets();
+    const existing = current[testKey] || [];
+    if (!existing.includes(presetWord.trim())) {
+      const updated = {
+        ...current,
+        [testKey]: [...existing, presetWord.trim()],
+      };
+      writeStorageAndShadow(STORAGE_KEYS.TEST_QUICK_PRESETS, JSON.stringify(updated));
+      return updated;
+    }
+    return current;
+  } catch (e) {
+    console.error('Failed to save test preset word:', e);
+    return {};
+  }
+}
+
+/**
+ * ======================= PROFILE PACKAGES MASTER =======================
+ */
+export const DEFAULT_PROFILES: ProfilePackage[] = [
+  // 1. HAEMATOLOGY PROFILES
+  {
+    id: 'prof-cbc',
+    name: 'Complete Blood Count (CBC)',
+    marathiName: 'पूर्ण रक्त गणना (CBC)',
+    code: 'CBC',
+    department: 'Haematology',
+    active: true,
+    pageLayout: 'keep-together',
+    reportTemplate: 'haematology',
+    packageRate: 350,
+    individualRate: 450,
+    sampleType: 'Whole Blood (EDTA)',
+    description: 'Haemoglobin, RBC Count, HCT, MCV, MCH, MCHC, RDW-CV, Total WBC, DLC (5-Part), Platelet Count, MPV & Peripheral Blood Smear',
+    discount: 100,
+    testIds: [
+      'cbc-hb', 'cbc-rbc',
+      'cbc-pcv', 'cbc-mcv', 'cbc-mch', 'cbc-mchc', 'cbc-rdw-cv',
+      'cbc-wbc',
+      'cbc-neutrophils', 'cbc-lymphocytes', 'cbc-monocytes', 'cbc-eosinophils', 'cbc-basophils',
+      'cbc-platelets', 'cbc-mpv',
+      'cbc-pbs-rbc', 'cbc-pbs-wbc', 'cbc-pbs-platelet'
+    ],
+  },
+  {
+    id: 'prof-cbc-ps',
+    name: 'CBC with Peripheral Blood Smear (PBS)',
+    marathiName: 'सीबीसी व रक्त स्मिअर तपासणी',
+    code: 'CBC-PS',
+    department: 'Haematology',
+    active: true,
+    pageLayout: 'keep-together',
+    reportTemplate: 'haematology',
+    packageRate: 450,
+    individualRate: 600,
+    sampleType: 'Whole Blood (EDTA)',
+    description: 'Complete Blood Count (18 Parameters) with Peripheral Blood Smear Morphology (RBC, WBC & Platelet on Smear)',
+    discount: 150,
+    testIds: [
+      'cbc-hb', 'cbc-rbc',
+      'cbc-pcv', 'cbc-mcv', 'cbc-mch', 'cbc-mchc', 'cbc-rdw-cv',
+      'cbc-wbc',
+      'cbc-neutrophils', 'cbc-lymphocytes', 'cbc-monocytes', 'cbc-eosinophils', 'cbc-basophils',
+      'cbc-platelets', 'cbc-mpv',
+      'cbc-pbs-rbc', 'cbc-pbs-wbc', 'cbc-pbs-platelet'
+    ],
+  },
+  {
+    id: 'prof-coagulation',
+    name: 'Coagulation Profile (BT, CT, PT, INR)',
+    marathiName: 'रक्त गोठणे चाचण्या प्रोफाईल (BT, CT, PT, INR)',
+    code: 'COAG-PANEL',
+    department: 'Haematology',
+    active: true,
+    pageLayout: 'keep-together',
+    reportTemplate: 'haematology',
+    packageRate: 500,
+    individualRate: 700,
+    sampleType: 'Citrated Plasma & Capillary Blood',
+    description: 'Bleeding Time, Clotting Time, Prothrombin Time & INR',
+    discount: 200,
+    testIds: ['coag-bt', 'coag-ct', 'coag-pt', 'coag-inr'],
+  },
+  {
+    id: 'prof-blood-group-esr',
+    name: 'Blood Group & ESR Screen',
+    marathiName: 'रक्तगट व ईएसआर तपासणी',
+    code: 'BG-ESR',
+    department: 'Haematology',
+    active: true,
+    pageLayout: 'keep-together',
+    reportTemplate: 'haematology',
+    packageRate: 180,
+    individualRate: 200,
+    sampleType: 'Whole Blood (EDTA)',
+    description: 'ABO & Rh typing with Erythrocyte Sedimentation Rate',
+    discount: 20,
+    testIds: ['blood-group', 'cbc-esr'],
+  },
+
+  // 2. BIOCHEMISTRY PROFILES
+  {
+    id: 'prof-lft',
+    name: 'Liver Function Test (LFT Complete)',
+    marathiName: 'यकृत कार्यक्षमता तपासणी (LFT)',
+    code: 'LFT',
+    department: 'Biochemistry',
+    active: true,
+    pageLayout: 'keep-together',
+    reportTemplate: 'biochemistry',
+    packageRate: 650,
+    individualRate: 850,
+    sampleType: 'Serum',
+    description: 'Bilirubin (Total/Direct/Indirect), SGPT, SGOT, Alk Phos, Total Protein, Albumin, Globulin, A/G Ratio',
+    discount: 200,
+    testIds: [
+      'lft-tbili', 'lft-sgpt', 'lft-sgot', 'lft-alp', 'lft-protein'
+    ],
+  },
+  {
+    id: 'prof-kft',
+    name: 'Kidney Function Test (KFT / RFT with Electrolytes)',
+    marathiName: 'मूत्रपिंड कार्यक्षमता तपासणी (KFT / RFT)',
+    code: 'KFT-ELEC',
+    department: 'Biochemistry',
+    active: true,
+    pageLayout: 'keep-together',
+    reportTemplate: 'biochemistry',
+    packageRate: 650,
+    individualRate: 880,
+    sampleType: 'Serum',
+    description: 'Blood Urea, Serum Creatinine, Uric Acid, BUN, Sodium, Potassium',
+    discount: 230,
+    testIds: ['kft-urea', 'kft-creat', 'kft-uric', 'kft-sodium', 'kft-potassium'],
+  },
+  {
+    id: 'prof-lipid',
+    name: 'Lipid Profile (Cardiac Risk Screen)',
+    marathiName: 'लिपिड प्रोफाईल (कोलेस्ट्रॉल व हृदय तपासणी)',
+    code: 'LIPID',
+    department: 'Biochemistry',
+    active: true,
+    pageLayout: 'keep-together',
+    reportTemplate: 'biochemistry',
+    packageRate: 550,
+    individualRate: 750,
+    sampleType: 'Serum (Fasting 12 Hrs)',
+    description: 'Total Cholesterol, Triglycerides, HDL, LDL, VLDL, Non-HDL, Chol/HDL Ratio',
+    discount: 200,
+    testIds: ['lip-chol', 'lip-trig', 'lip-hdl', 'lip-ldl', 'lip-vldl'],
+  },
+  {
+    id: 'prof-diabetic',
+    name: 'Diabetic Health Profile (FBS, PPBS, HbA1c)',
+    marathiName: 'मधुमेह संपूर्ण तपासणी प्रोफाईल',
+    code: 'DIAB-PANEL',
+    department: 'Biochemistry',
+    active: true,
+    pageLayout: 'keep-together',
+    reportTemplate: 'biochemistry',
+    packageRate: 600,
+    individualRate: 800,
+    sampleType: 'Fluoride Plasma & Whole Blood',
+    description: 'Fasting Blood Sugar (FBS), Post Meal Sugar (PPBS), HbA1c (eAG)',
+    discount: 200,
+    testIds: ['diab-fbs', 'diab-ppbs', 'diab-hba1c'],
+  },
+  {
+    id: 'prof-electrolytes',
+    name: 'Serum Electrolytes (Sodium, Potassium)',
+    marathiName: 'सिरम इलेक्ट्रोलाइट्स (सोडियम, पोटॅशियम)',
+    code: 'ELECT',
+    department: 'Biochemistry',
+    active: true,
+    pageLayout: 'keep-together',
+    reportTemplate: 'biochemistry',
+    packageRate: 350,
+    individualRate: 360,
+    sampleType: 'Serum',
+    description: 'Serum Sodium (Na+) and Potassium (K+)',
+    discount: 10,
+    testIds: ['kft-sodium', 'kft-potassium'],
+  },
+  {
+    id: 'prof-pancreatic',
+    name: 'Pancreatic Enzyme Profile (Amylase + Lipase)',
+    marathiName: 'स्वादुपिंड तपासणी (Amylase व Lipase)',
+    code: 'PANC-PANEL',
+    department: 'Biochemistry',
+    active: true,
+    pageLayout: 'keep-together',
+    reportTemplate: 'biochemistry',
+    packageRate: 650,
+    individualRate: 750,
+    sampleType: 'Serum',
+    description: 'Serum Amylase & Serum Lipase for Acute Pancreatitis diagnosis',
+    discount: 100,
+    testIds: ['pan-amylase', 'pan-lipase'],
+  },
+  {
+    id: 'prof-cardiac-marker',
+    name: 'Cardiac Risk Marker Profile (Troponin I + CK-MB)',
+    marathiName: 'हार्ट अटॅक व कार्डियाक मार्कर प्रोफाईल',
+    code: 'CARD-PANEL',
+    department: 'Biochemistry',
+    active: true,
+    pageLayout: 'keep-together',
+    reportTemplate: 'biochemistry',
+    packageRate: 950,
+    individualRate: 1050,
+    sampleType: 'Serum / Heparin Plasma',
+    description: 'Troponin I (High Sensitivity) & CK-MB for chest pain and acute coronary syndrome',
+    discount: 100,
+    testIds: ['card-trop-i', 'card-cpk-mb'],
+  },
+
+  // 3. THYROID PROFILES
+  {
+    id: 'prof-thyroid-total',
+    name: 'Thyroid Profile Total (T3, T4, TSH)',
+    marathiName: 'थायरॉईड प्रोफाईल (Total T3, T4, TSH)',
+    code: 'THY-TOTAL',
+    department: 'Thyroid',
+    active: true,
+    pageLayout: 'keep-together',
+    reportTemplate: 'biochemistry',
+    packageRate: 450,
+    individualRate: 600,
+    sampleType: 'Serum',
+    description: 'Total T3, Total T4, Ultrasensitive TSH',
+    discount: 150,
+    testIds: ['thy-t3', 'thy-t4', 'thy-tsh'],
+  },
+  {
+    id: 'prof-thyroid-free',
+    name: 'Thyroid Profile Free (FT3, FT4, TSH)',
+    marathiName: 'फ्री थायरॉईड प्रोफाईल (FT3, FT4, TSH)',
+    code: 'THY-FREE',
+    department: 'Thyroid',
+    active: true,
+    pageLayout: 'keep-together',
+    reportTemplate: 'biochemistry',
+    packageRate: 750,
+    individualRate: 900,
+    sampleType: 'Serum',
+    description: 'Free T3, Free T4, Ultrasensitive TSH',
+    discount: 150,
+    testIds: ['thy-ft3', 'thy-ft4', 'thy-tsh'],
+  },
+  {
+    id: 'prof-thyroid-complete',
+    name: 'Thyroid Autoimmune Profile (T3, T4, TSH + Anti-TPO)',
+    marathiName: 'संपूर्ण थायरॉईड व ऑटो-इम्यून प्रोफाईल',
+    code: 'THY-AUTO',
+    department: 'Thyroid',
+    active: true,
+    pageLayout: 'keep-together',
+    reportTemplate: 'biochemistry',
+    packageRate: 1050,
+    individualRate: 1250,
+    sampleType: 'Serum',
+    description: 'Complete Thyroid profile with Anti-TPO Hashimoto antibodies',
+    discount: 200,
+    testIds: ['thy-t3', 'thy-t4', 'thy-tsh', 'thy-anti-tpo'],
+  },
+
+  // 4. URINE PROFILES
+  {
+    id: 'prof-urine',
+    name: 'Urine Routine & Microscopic Examination (Complete 3-Tier)',
+    marathiName: 'लघवी नियमित व सूक्ष्मदर्शकीय तपासणी',
+    code: 'URINE-RM',
+    department: 'Clinical Pathology',
+    active: true,
+    pageLayout: 'keep-together',
+    reportTemplate: 'urine',
+    packageRate: 150,
+    individualRate: 200,
+    sampleType: 'Clean Catch Midstream Urine',
+    description: 'Physical (Color, Appearance), Chemical (Albumin, Sugar, Bile Salts, Bile Pigments) & Microscopy (Pus, RBC, Epithelial, Casts, Crystals)',
+    discount: 50,
+    testIds: [
+      'urine-color', 'urine-app', 'urine-alb', 'urine-sug',
+      'urine-pus', 'urine-rbc', 'urine-epi', 'urine-casts', 'urine-crystals'
+    ],
+  },
+  {
+    id: 'prof-urine-diabetic',
+    name: 'Diabetic Renal Screen (Urine Routine + Microalbumin)',
+    marathiName: 'डायबिटीस लघवी व मायक्रोअल्ब्युमिन तपासणी',
+    code: 'URINE-MICRO',
+    department: 'Clinical Pathology',
+    active: true,
+    pageLayout: 'keep-together',
+    reportTemplate: 'urine',
+    packageRate: 450,
+    individualRate: 550,
+    sampleType: 'Early Morning Urine',
+    description: 'Complete Urine Routine with Urine Microalbumin for early kidney injury detection',
+    discount: 100,
+    testIds: ['urine-alb', 'urine-sug', 'urine-pus', 'urine-microalbumin'],
+  },
+
+  // 5. SEROLOGY & INFECTIOUS PROFILES
+  {
+    id: 'prof-fever',
+    name: 'Acute Fever Profile (CBC, Widal, MP, Dengue, Urine)',
+    marathiName: 'तीव्र ताप तपासणी प्रोफाईल (Fever Panel)',
+    code: 'FEVER-PANEL',
+    department: 'Serology',
+    active: true,
+    pageLayout: 'allow-split',
+    reportTemplate: 'serology',
+    packageRate: 850,
+    individualRate: 1100,
+    sampleType: 'Whole Blood (EDTA), Serum & Urine',
+    description: 'CBC with Platelets, Typhoid (Widal), Malaria (MP), Dengue NS1 & Urine Routine',
+    discount: 250,
+    testIds: ['cbc-hb', 'cbc-wbc', 'cbc-platelets', 'sero-widal', 'sero-mp', 'sero-dengue', 'urine-pus'],
+  },
+  {
+    id: 'prof-pre-op',
+    name: 'Pre-Operative Surgery Profile (CBC, BG, BT/CT, HIV, HBsAg, HCV, RBS, Urine)',
+    marathiName: 'शस्त्रक्रियेपूर्वी तपासणी प्रोफाईल (Pre-Operative Profile)',
+    code: 'PRE-OP',
+    department: 'Serology',
+    active: true,
+    pageLayout: 'allow-split',
+    reportTemplate: 'general',
+    packageRate: 1150,
+    individualRate: 1600,
+    sampleType: 'EDTA Blood, Serum, Plasma & Urine',
+    description: 'Mandatory pre-surgery clearance panel for OT',
+    discount: 450,
+    testIds: [
+      'cbc-hb', 'cbc-wbc', 'cbc-platelets', 'blood-group', 'coag-bt', 'coag-ct',
+      'sero-hiv', 'sero-hbsag', 'sero-hcv', 'diab-rbs', 'urine-alb', 'urine-sug'
+    ],
+  },
+  {
+    id: 'prof-antenatal',
+    name: 'ANC Antenatal Profile (CBC, BG, HIV, HBsAg, VDRL, RBS, Urine)',
+    marathiName: 'गरोदरपणातील तपासणी प्रोफाईल (ANC Profile)',
+    code: 'ANC-PANEL',
+    department: 'Serology',
+    active: true,
+    pageLayout: 'allow-split',
+    reportTemplate: 'general',
+    packageRate: 950,
+    individualRate: 1300,
+    sampleType: 'Whole Blood (EDTA), Serum & Urine',
+    description: 'Essential 1st Trimester maternal screening panel',
+    discount: 350,
+    testIds: [
+      'cbc-hb', 'blood-group', 'diab-rbs', 'sero-hiv', 'sero-hbsag', 'sero-vdrl', 'urine-alb', 'urine-sug'
+    ],
+  },
+  {
+    id: 'prof-arthritis',
+    name: 'Arthritis & Joint Pain Profile (RA Factor, Uric Acid, CRP, ASO)',
+    marathiName: 'संधिवात व सांधेदुखी प्रोफाईल (Arthritis Panel)',
+    code: 'ARTH-PANEL',
+    department: 'Serology',
+    active: true,
+    pageLayout: 'keep-together',
+    reportTemplate: 'serology',
+    packageRate: 750,
+    individualRate: 950,
+    sampleType: 'Serum',
+    description: 'RA Factor, Serum Uric Acid, C-Reactive Protein (CRP) & ASO Titre',
+    discount: 200,
+    testIds: ['sero-ra', 'kft-uric', 'sero-crp', 'sero-aso'],
+  },
+
+  // 6. SPECIAL PROFILES
+  {
+    id: 'prof-vitamin',
+    name: 'Vitamin Deficiency Profile (Vitamin D + Vitamin B12)',
+    marathiName: 'व्हिटॅमिन तपासणी (Vitamin D + Vitamin B12)',
+    code: 'VIT-PANEL',
+    department: 'Special Chemistry',
+    active: true,
+    pageLayout: 'keep-together',
+    reportTemplate: 'biochemistry',
+    packageRate: 1300,
+    individualRate: 1450,
+    sampleType: 'Serum',
+    description: '25-OH Vitamin D3 & Cyanocobalamin Vitamin B12',
+    discount: 150,
+    testIds: ['sero-vitd', 'sero-vitb12'],
+  },
+  {
+    id: 'prof-iron',
+    name: 'Iron Deficiency Anemia Profile (Iron, TIBC, Ferritin, CBC)',
+    marathiName: 'रक्तक्षय व लोह साठा प्रोफाईल (Iron Profile)',
+    code: 'IRON-PANEL',
+    department: 'Special Chemistry',
+    active: true,
+    pageLayout: 'keep-together',
+    reportTemplate: 'biochemistry',
+    packageRate: 1100,
+    individualRate: 1350,
+    sampleType: 'Serum & EDTA Blood',
+    description: 'Serum Iron, TIBC, Serum Ferritin & CBC Hemogram',
+    discount: 250,
+    testIds: ['cbc-hb', 'cbc-mcv', 'iron-serum', 'iron-tibc', 'iron-ferritin'],
+  },
+  {
+    id: 'prof-stool-sputum',
+    name: 'Microscopy Examination Profile (Stool Routine + Sputum AFB)',
+    marathiName: 'विष्ठा व कफ सूक्ष्मदर्शकीय तपासणी',
+    code: 'MICRO-PANEL',
+    department: 'Microbiology',
+    active: true,
+    pageLayout: 'keep-together',
+    reportTemplate: 'microscopy',
+    packageRate: 280,
+    individualRate: 300,
+    sampleType: 'Stool & Early Morning Sputum',
+    description: 'Stool Routine/Microscopy and Sputum for Acid Fast Bacilli (ZN Stain)',
+    discount: 20,
+    testIds: ['stool-routine', 'sputum-afb'],
+  },
+];
+
+export function getStoredProfiles(): ProfilePackage[] {
+  try {
+    const data = localStorage.getItem(STORAGE_KEYS.PROFILES);
+    const isInit = localStorage.getItem(STORE_INITIALIZED_KEY) === '1';
+    if (data !== null) {
+      try {
+        const parsed = JSON.parse(data);
+        if (Array.isArray(parsed)) {
+          if (parsed.length === 0) return [];
+          if (parsed.length > 0) {
+            const existingIds = new Set(parsed.map((p: ProfilePackage) => p.id));
+            let changed = false;
+            DEFAULT_PROFILES.forEach((defP) => {
+              if (!existingIds.has(defP.id)) {
+                parsed.push(defP);
+                changed = true;
+              }
+            });
+
+            // One-time non-destructive sync for CBC default panels so ONLY exact 18 printed CBC parameters remain
+            const cbcSyncKey = resolveTenantStorageKey('patholab_cbc_profile_sync_v4_0_2');
+            if (localStorage.getItem(cbcSyncKey) !== '1') {
+              const targetCbcIds = new Set(['prof-cbc', 'prof-cbc-ps']);
+              const removedDefaultExtras = new Set([
+                'cbc-plcc',
+                'cbc-esr',
+                'cbc-ps',
+                'cbc-3part-lymph',
+                'cbc-3part-mid',
+                'cbc-3part-gran',
+                'cbc-anc',
+                'cbc-alc',
+                'cbc-aec',
+                'cbc-amc',
+                'cbc-abc',
+                'cbc-retic',
+                'cbc-rpi',
+              ]);
+              parsed.forEach((prof: ProfilePackage) => {
+                if (!targetCbcIds.has(prof.id)) return;
+                const defP = DEFAULT_PROFILES.find((d) => d.id === prof.id);
+                if (!defP) return;
+                const prevIds = Array.isArray(prof.testIds) ? prof.testIds : [];
+                const canonicalSet = new Set(defP.testIds);
+                const customExtras = prevIds.filter(
+                  (tid) => !canonicalSet.has(tid) && !removedDefaultExtras.has(tid)
+                );
+                const mergedIds = [...defP.testIds, ...customExtras];
+                if (
+                  mergedIds.length !== prevIds.length ||
+                  mergedIds.some((tid, idx) => prevIds[idx] !== tid)
+                ) {
+                  prof.testIds = mergedIds;
+                  changed = true;
+                }
+                if (prof.id === 'prof-cbc' && prof.name === 'Complete Blood Count (CBC with ESR)') {
+                  prof.name = defP.name;
+                  prof.marathiName = defP.marathiName;
+                  prof.code = defP.code;
+                  prof.description = defP.description;
+                  changed = true;
+                } else if (
+                  !prof.description ||
+                  prof.description.includes('P-LCC') ||
+                  prof.description.includes('& ESR') ||
+                  prof.description.startsWith('Hb, RBC, PCV, MCV') ||
+                  prof.description.startsWith('Complete Hemogram with Microscopic')
+                ) {
+                  prof.description = defP.description;
+                  changed = true;
+                }
+              });
+              try {
+                localStorage.setItem(cbcSyncKey, '1');
+              } catch {
+                // ignore quota errors for flag
+              }
+            }
+
+            if (changed) {
+              saveStoredProfiles(parsed);
+            }
+            return parsed;
+          }
+        } else {
+          quarantineCorruptKey(STORAGE_KEYS.PROFILES, data, 'Profiles store is not an array');
+          return DEFAULT_PROFILES;
+        }
+      } catch (e) {
+        quarantineCorruptKey(STORAGE_KEYS.PROFILES, data, String(e));
+        return DEFAULT_PROFILES;
+      }
+    } else if (isInit) {
+      return [];
+    }
+  } catch (e) {
+    console.error('Failed to load profiles:', e);
+  }
+  saveStoredProfiles(DEFAULT_PROFILES);
+  return DEFAULT_PROFILES;
+}
+
+export function resetProfilesToDefault(): ProfilePackage[] {
+  saveStoredProfiles(DEFAULT_PROFILES);
+  return DEFAULT_PROFILES;
+}
+
+export function saveStoredProfiles(profiles: ProfilePackage[]): void {
+  try {
+    writeStorageAndShadow(STORAGE_KEYS.PROFILES, JSON.stringify(profiles));
+  } catch (e) {
+    console.error('Failed to save profiles:', e);
+  }
+}
+
+/**
+ * ======================= DOCTOR PROFILES & LEDGER =======================
+ */
+export const DEFAULT_DOCTOR_PROFILES: DoctorProfile[] = [
+  {
+    id: 'doc-self',
+    name: 'Self / स्वतः',
+    qualification: 'Direct Walk-in',
+    clinicName: 'Lab Direct',
+    mobile: '',
+    address: 'Local',
+    notes: 'Direct patient visit',
+    active: true,
+  },
+  {
+    id: 'doc-anand-joshi',
+    name: 'Dr. आनंद जोशी (M.D. Med)',
+    qualification: 'M.D. (Medicine)',
+    clinicName: 'जोशी क्लिनिक व मल्टिस्पेशालिटी',
+    mobile: '9822112233',
+    address: 'स्टेशन रोड',
+    notes: 'General Physician',
+    active: true,
+  },
+  {
+    id: 'doc-sk-kulkarni',
+    name: 'Dr. एस. के. कुलकर्णी (M.B.B.S)',
+    qualification: 'M.B.B.S.',
+    clinicName: 'कुलकर्णी फॅमिली क्लिनिक',
+    mobile: '9422001122',
+    address: 'मेन चौक',
+    notes: 'Family Physician',
+    active: true,
+  },
+  {
+    id: 'doc-rahul-patil',
+    name: 'Dr. राहुल पाटील (M.S. Surg)',
+    qualification: 'M.S. (General Surgery)',
+    clinicName: 'पाटील सर्जिकल हॉस्पिटल',
+    mobile: '9823456789',
+    address: 'बायपास रोड',
+    notes: 'Consulting Surgeon',
+    active: true,
+  },
+  {
+    id: 'doc-priya-deshmukh',
+    name: 'Dr. सौ. प्रिया देशमुख (D.G.O.)',
+    qualification: 'M.B.B.S., D.G.O.',
+    clinicName: 'मातृत्व नर्सिंग होम',
+    mobile: '9766554433',
+    address: 'कॉलेज रोड',
+    notes: 'Gynecologist & Obstetrician',
+    active: true,
+  },
+  {
+    id: 'doc-amit-shinde',
+    name: 'Dr. अमित शिंदे (B.A.M.S.)',
+    qualification: 'B.A.M.S.',
+    clinicName: 'धन्वंतरी आयुर्वेद व पंचकर्म',
+    mobile: '9890123456',
+    address: 'बाजार पेठ',
+    notes: 'Ayurvedic Consultant',
+    active: true,
+  },
+  {
+    id: 'doc-vn-pawar',
+    name: 'Dr. व्ही. एन. पवार (M.D. Path)',
+    qualification: 'M.D. (Pathology)',
+    clinicName: 'पवार क्लिनिक व डायग्नोस्टिक्स',
+    mobile: '9822334455',
+    address: 'हॉस्पिटल चौक',
+    notes: 'Consulting Physician',
+    active: true,
+  },
+  {
+    id: 'doc-mahesh-kulkarni',
+    name: 'Dr. महेश कुलकर्णी (M.B.B.S., D.C.H.)',
+    qualification: 'M.B.B.S., D.C.H.',
+    clinicName: 'कुलकर्णी बालरोग क्लिनिक',
+    mobile: '9422556677',
+    address: 'टिळक रोड',
+    notes: 'Pediatrician',
+    active: true,
+  },
+];
+
+export function syncDoctorNamesFromProfiles(profiles: DoctorProfile[]): string[] {
+  const seen = new Set<string>();
+  const names: string[] = [];
+  profiles.forEach((p) => {
+    if (p.active === false) return;
+    const trimmed = (p.name || '').trim();
+    if (!trimmed) return;
+    const key = trimmed.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      names.push(trimmed);
+    }
+  });
+  saveStoredDoctors(names);
+  return names;
+}
+
+export function getStoredDoctorProfiles(): DoctorProfile[] {
+  try {
+    const data = localStorage.getItem(STORAGE_KEYS.DOCTOR_PROFILES);
+    const isInit = localStorage.getItem(STORE_INITIALIZED_KEY) === '1';
+    if (data !== null) {
+      try {
+        const parsed = JSON.parse(data);
+        if (Array.isArray(parsed)) {
+          if (parsed.length === 0) return [];
+          if (parsed.length > 0) return parsed;
+        } else {
+          quarantineCorruptKey(STORAGE_KEYS.DOCTOR_PROFILES, data, 'Doctor profiles is not an array');
+          return [];
+        }
+      } catch (e) {
+        quarantineCorruptKey(STORAGE_KEYS.DOCTOR_PROFILES, data, String(e));
+        return [];
+      }
+    } else if (isInit) {
+      return [];
+    }
+  } catch (e) {
+    console.error('Failed to load doctor profiles:', e);
+  }
+  saveStoredDoctorProfiles(DEFAULT_DOCTOR_PROFILES);
+  return DEFAULT_DOCTOR_PROFILES;
+}
+
+export function saveStoredDoctorProfiles(doctors: DoctorProfile[]): void {
+  try {
+    writeStorageAndShadow(STORAGE_KEYS.DOCTOR_PROFILES, JSON.stringify(doctors));
+    syncDoctorNamesFromProfiles(doctors);
+  } catch (e) {
+    console.error('Failed to save doctor profiles:', e);
+  }
+}
+
+export function addDoctorProfileRecord(profile: Omit<DoctorProfile, 'id'>): DoctorProfile[] {
+  const current = getStoredDoctorProfiles();
+  const trimmedName = profile.name.trim();
+  const existingIdx = current.findIndex(
+    (d) => d.name.toLowerCase().trim() === trimmedName.toLowerCase()
+  );
+  let updated: DoctorProfile[];
+  if (existingIdx >= 0) {
+    updated = current.map((d, i) => (i === existingIdx ? { ...d, ...profile, name: trimmedName } : d));
+  } else {
+    const item: DoctorProfile = {
+      ...profile,
+      name: trimmedName,
+      id: `doc-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    };
+    updated = [
+      ...current.filter((d) => d.id === 'doc-self'),
+      item,
+      ...current.filter((d) => d.id !== 'doc-self'),
+    ];
+  }
+  saveStoredDoctorProfiles(updated);
+  return updated;
+}
+
+export function deleteDoctorProfileRecord(doctorId: string): DoctorProfile[] {
+  const current = getStoredDoctorProfiles();
+  const target = current.find((d) => d.id === doctorId);
+  if (!target || target.id === 'doc-self' || isDoctorNameSelf(target.name)) {
+    return current;
+  }
+  const updated = current.filter((d) => d.id !== doctorId);
+  saveStoredDoctorProfiles(updated);
+  return updated;
+}
+
+/**
+ * ======================= ACCOUNTS & DAILY EXPENSES =======================
+ */
+export const DEFAULT_EXPENSES: ExpenseEntry[] = [
+  {
+    id: 'exp-001',
+    date: new Date().toISOString().slice(0, 10),
+    category: 'Reagent / Kits',
+    description: 'CBC Diluent व Lyse रिएजंट बॉटल खरेदी',
+    amount: 1800,
+    paymentMode: 'UPI',
+    createdAt: new Date().toISOString(),
+  },
+  {
+    id: 'exp-002',
+    date: new Date().toISOString().slice(0, 10),
+    category: 'Consumables',
+    description: 'व्हॅक्युकंटेनर, सिरिंज व कॉटन रोल',
+    amount: 650,
+    paymentMode: 'Cash',
+    createdAt: new Date().toISOString(),
+  },
+];
+
+export function getStoredExpenses(): ExpenseEntry[] {
+  try {
+    const data = localStorage.getItem(STORAGE_KEYS.EXPENSES);
+    const isInit = localStorage.getItem(STORE_INITIALIZED_KEY) === '1';
+    if (data !== null) {
+      try {
+        const parsed = JSON.parse(data);
+        if (Array.isArray(parsed)) return parsed;
+        quarantineCorruptKey(STORAGE_KEYS.EXPENSES, data, 'Expenses is not an array');
+        return [];
+      } catch (e) {
+        quarantineCorruptKey(STORAGE_KEYS.EXPENSES, data, String(e));
+        return [];
+      }
+    } else if (isInit) {
+      return [];
+    }
+  } catch (e) {
+    console.error('Failed to load expenses:', e);
+  }
+  saveStoredExpenses(DEFAULT_EXPENSES);
+  return DEFAULT_EXPENSES;
+}
+
+export function saveStoredExpenses(expenses: ExpenseEntry[]): void {
+  try {
+    writeStorageAndShadow(STORAGE_KEYS.EXPENSES, JSON.stringify(expenses));
+  } catch (e) {
+    console.error('Failed to save expenses:', e);
+  }
+}
+
+export function checkExpenseDoubleDeductionRisk(
+  report: PatientLabReport | undefined,
+  amount: number,
+  deductionMode: ExpenseEntry['deductionMode'],
+  testName?: string
+): { hasRisk: boolean; reasonMr: string; reasonEn: string } {
+  if (!report || deductionMode !== 'commission_base_deduction') {
+    return { hasRisk: false, reasonMr: '', reasonEn: '' };
+  }
+  const extraExp = report.billing.expenseAmount || 0;
+  const otherDirect = report.billing.otherDirectExpenses || 0;
+  const outsourcedSum = (report.results || []).reduce(
+    (sum, r) => sum + (r.isOutsourced ? Number(r.externalLabCharge ?? r.cost ?? 0) : 0),
+    0
+  );
+
+  if (testName) {
+    const matchingOutsourced = (report.results || []).find(
+      (r) =>
+        r.isOutsourced &&
+        (r.testName.toLowerCase().includes(testName.toLowerCase()) ||
+          testName.toLowerCase().includes(r.testName.toLowerCase())) &&
+        Number(r.externalLabCharge ?? r.cost ?? 0) > 0
+    );
+    if (matchingOutsourced) {
+      const charge = matchingOutsourced.externalLabCharge ?? matchingOutsourced.cost;
+      return {
+        hasRisk: true,
+        reasonMr: `या रुग्णाच्या "${matchingOutsourced.testName}" चाचणीचा आउटसोर्स खर्च (₹${charge}) बिलात आधीच वजा झाला आहे. पुन्हा कमीशन बेसमधून वजा केल्यास दुहेरी वजावट होईल!`,
+        reasonEn: `Outsourced cost (₹${charge}) for "${matchingOutsourced.testName}" is already deducted in the bill. Deducting from commission base again would cause double deduction.`,
+      };
+    }
+  }
+
+  if (extraExp > 0 && Math.abs(extraExp - amount) < 0.01) {
+    return {
+      hasRisk: true,
+      reasonMr: `या बिलावर ₹${extraExp} चा प्रक्रिया खर्च (Extra Expense) आधीच वजा आहे. दुहेरी वजावट टाळण्यासाठी कृपया "फक्त लॅब खाते खर्च" निवडा.`,
+      reasonEn: `Extra Expense of ₹${extraExp} is already deducted on this bill. Use "Lab Accounting Only" to avoid double deduction.`,
+    };
+  }
+  if (otherDirect > 0) {
+    return {
+      hasRisk: true,
+      reasonMr: `या बिलावर ₹${otherDirect} इतर थेट खर्च आधीच जोडलेला आहे. कृपया रक्कम दुप्पट होणार नाही याची खात्री करा.`,
+      reasonEn: `Other direct expense (₹${otherDirect}) is already linked to this bill. Verify to prevent double deduction.`,
+    };
+  }
+  if (outsourcedSum > 0 && Math.abs(outsourcedSum - amount) < 0.01) {
+    return {
+      hasRisk: true,
+      reasonMr: `या बिलाचा ₹${outsourcedSum} आउटसोर्स खर्च आधीच वजा आहे. दुहेरी वजावट करू नका.`,
+      reasonEn: `Outsourced cost of ₹${outsourcedSum} is already deducted on this bill.`,
+    };
+  }
+  return { hasRisk: false, reasonMr: '', reasonEn: '' };
+}
+
+export function addStoredExpense(
+  entry: Omit<ExpenseEntry, 'id' | 'createdAt'>,
+  options?: { applyToLinkedReport?: boolean }
+): ExpenseEntry[] {
+  const expMonth = (entry.date || '').slice(0, 7);
+  if (expMonth && isAccountMonthClosed(expMonth)) {
+    throw new Error(`ACCOUNT_MONTH_CLOSED:${expMonth}`);
+  }
+  const current = getStoredExpenses();
+  const syncedToReportBilling = Boolean(
+    options?.applyToLinkedReport &&
+      entry.deductionMode === 'commission_base_deduction' &&
+      entry.reportId
+  );
+  const newItem: ExpenseEntry = {
+    ...entry,
+    deductionMode: entry.deductionMode || 'lab_accounting_only',
+    syncedToReportBilling,
+    id: `exp-${Date.now()}`,
+    createdAt: new Date().toISOString(),
+  };
+
+  if (syncedToReportBilling && entry.reportId) {
+    const reports = getStoredReports();
+    const idx = reports.findIndex((r) => r.id === entry.reportId);
+    if (idx >= 0) {
+      const target = reports[idx];
+      const prevDirect = target.billing.otherDirectExpenses || 0;
+      const nextDirect = Math.round((prevDirect + (entry.amount || 0)) * 100) / 100;
+      const updatedBilling = computeBilling(
+        {
+          ...target.billing,
+          otherDirectExpenses: nextDirect,
+          otherDirectExpensesName:
+            entry.expenseName || entry.description || target.billing.otherDirectExpensesName,
+        },
+        target.billing.grossAmount,
+        target.billing.totalTestCost,
+        target.billing.outsourceCost
+      );
+      reports[idx] = {
+        ...target,
+        billing: updatedBilling,
+        updatedAt: new Date().toISOString(),
+      };
+      saveReports(reports);
+      try {
+        syncInvoiceFromReport(reports[idx]);
+      } catch {
+        // ignore
+      }
+      logAuditEdit({
+        entityType: 'Invoice',
+        entityId: target.patient.patientId || target.id,
+        field: 'Linked Direct Expense Added',
+        oldValue: `Other Direct ₹${prevDirect}`,
+        newValue: `Other Direct ₹${nextDirect} (+₹${entry.amount}: ${entry.expenseName || entry.description})`,
+        editedBy: entry.enteredBy || 'Admin',
+        reason: entry.remarks || 'Linked direct expense applied with audit log',
+      });
+    }
+  }
+
+  const updated = [newItem, ...current];
+  saveStoredExpenses(updated);
+  return updated;
+}
+
+export function deleteStoredExpense(id: string): ExpenseEntry[] {
+  const current = getStoredExpenses();
+  const targetExpense = current.find((e) => e.id === id);
+  if (targetExpense) {
+    const expMonth = (targetExpense.date || '').slice(0, 7);
+    if (expMonth && isAccountMonthClosed(expMonth)) {
+      throw new Error(`ACCOUNT_MONTH_CLOSED:${expMonth}`);
+    }
+  }
+
+  if (targetExpense && targetExpense.syncedToReportBilling && targetExpense.reportId) {
+    const reports = getStoredReports();
+    const idx = reports.findIndex((r) => r.id === targetExpense.reportId);
+    if (idx >= 0) {
+      const target = reports[idx];
+      const prevDirect = target.billing.otherDirectExpenses || 0;
+      const nextDirect = Math.max(
+        0,
+        Math.round((prevDirect - (targetExpense.amount || 0)) * 100) / 100
+      );
+      reports[idx] = {
+        ...target,
+        billing: computeBilling(
+          {
+            ...target.billing,
+            otherDirectExpenses: nextDirect,
+          },
+          target.billing.grossAmount,
+          target.billing.totalTestCost,
+          target.billing.outsourceCost
+        ),
+        updatedAt: new Date().toISOString(),
+      };
+      saveReports(reports);
+      try {
+        syncInvoiceFromReport(reports[idx]);
+      } catch {
+        // ignore
+      }
+      logAuditEdit({
+        entityType: 'Invoice',
+        entityId: target.patient.patientId || target.id,
+        field: 'Linked Direct Expense Removed',
+        oldValue: `Other Direct ₹${prevDirect}`,
+        newValue: `Other Direct ₹${nextDirect}`,
+        editedBy: getStoredSettings().currentUser || 'Admin',
+        reason: `Deleted linked expense: ${targetExpense.expenseName || targetExpense.description}`,
+      });
+    }
+  }
+
+  const updated = current.filter((e) => e.id !== id);
+  saveStoredExpenses(updated);
+  return updated;
+}
+
+/**
+ * ======================= INVENTORY & REAGENT KITS =======================
+ */
+export const DEFAULT_INVENTORY: ReagentItem[] = [
+  {
+    id: 'inv-001',
+    name: 'CBC Diluent & Lyse Pack (Sysmex Compatible)',
+    supplier: 'MedTech Diagnostics Pune',
+    batchNo: 'DL-2026-08',
+    expiryDate: '2026-12-31',
+    quantity: 4,
+    unit: 'Bottles (20L)',
+    minThreshold: 2,
+    purchasePrice: 2200,
+    updatedAt: new Date().toISOString(),
+  },
+  {
+    id: 'inv-002',
+    name: 'Blood Glucose Reagent Kit (GOD-POD 500ml)',
+    supplier: 'Beacon Diagnostics',
+    batchNo: 'GL-8890',
+    expiryDate: '2026-10-15',
+    quantity: 3,
+    unit: 'Kits',
+    minThreshold: 1,
+    purchasePrice: 650,
+    updatedAt: new Date().toISOString(),
+  },
+  {
+    id: 'inv-003',
+    name: 'Serum Creatinine Kit (Modified Jaffe)',
+    supplier: 'Erba Mannheim',
+    batchNo: 'CR-4512',
+    expiryDate: '2026-11-20',
+    quantity: 2,
+    unit: 'Kits',
+    minThreshold: 1,
+    purchasePrice: 780,
+    updatedAt: new Date().toISOString(),
+  },
+  {
+    id: 'inv-004',
+    name: 'SGPT / ALT Liquid Reagent (IFCC)',
+    supplier: 'Coral Clinical Systems',
+    batchNo: 'ALT-9931',
+    expiryDate: '2026-09-30',
+    quantity: 1,
+    unit: 'Kits',
+    minThreshold: 2, // Low stock trigger
+    purchasePrice: 950,
+    updatedAt: new Date().toISOString(),
+  },
+  {
+    id: 'inv-005',
+    name: 'Urine Test Strips 10 Parameter (100 Strips)',
+    supplier: 'Roche Diagnostics',
+    batchNo: 'UR-10P-67',
+    expiryDate: '2027-02-28',
+    quantity: 5,
+    unit: 'Vials',
+    minThreshold: 2,
+    purchasePrice: 850,
+    updatedAt: new Date().toISOString(),
+  },
+];
+
+export function getStoredInventory(): ReagentItem[] {
+  try {
+    const data = localStorage.getItem(STORAGE_KEYS.INVENTORY);
+    const isInit = localStorage.getItem(STORE_INITIALIZED_KEY) === '1';
+    if (data !== null) {
+      try {
+        const parsed = JSON.parse(data);
+        if (Array.isArray(parsed)) {
+          if (parsed.length === 0) return [];
+          if (parsed.length > 0) return parsed;
+        } else {
+          quarantineCorruptKey(STORAGE_KEYS.INVENTORY, data, 'Inventory store is not an array');
+          return [];
+        }
+      } catch (e) {
+        quarantineCorruptKey(STORAGE_KEYS.INVENTORY, data, String(e));
+        return [];
+      }
+    } else if (isInit) {
+      return [];
+    }
+  } catch (e) {
+    console.error('Failed to load inventory:', e);
+  }
+  saveStoredInventory(DEFAULT_INVENTORY);
+  return DEFAULT_INVENTORY;
+}
+
+export function saveStoredInventory(items: ReagentItem[]): void {
+  try {
+    writeStorageAndShadow(STORAGE_KEYS.INVENTORY, JSON.stringify(items));
+  } catch (e) {
+    console.error('Failed to save inventory:', e);
+  }
+}
+
+export function addStoredInventoryItem(item: Omit<ReagentItem, 'id' | 'updatedAt'>): ReagentItem[] {
+  const current = getStoredInventory();
+  const newItem: ReagentItem = {
+    ...item,
+    id: `inv-${Date.now()}`,
+    updatedAt: new Date().toISOString(),
+  };
+  const updated = [newItem, ...current];
+  saveStoredInventory(updated);
+  return updated;
+}
+
+export function updateStoredInventoryItem(item: ReagentItem): ReagentItem[] {
+  const current = getStoredInventory();
+  const updated = current.map((i) => (i.id === item.id ? { ...item, updatedAt: new Date().toISOString() } : i));
+  saveStoredInventory(updated);
+  return updated;
+}
+
+export function deleteStoredInventoryItem(id: string): ReagentItem[] {
+  const current = getStoredInventory();
+  const updated = current.filter((i) => i.id !== id);
+  saveStoredInventory(updated);
+  return updated;
+}
+
+export function isInventoryItemLowOrOut(item: ReagentItem): boolean {
+  const qty = Number(item.quantity ?? 0);
+  const min = Number(item.minThreshold ?? 0);
+  return item.stockStatus === 'Out of Stock' || qty <= min;
+}
+
+/**
+ * ======================= PRINT PAGE CONFIGURATION =======================
+ */
+export const DEFAULT_PRINT_PAGE_SETTINGS: PrintPageSettings = {
+  pageSize: 'A4',
+  orientation: 'Portrait',
+  marginTopMm: 8,
+  marginBottomMm: 8,
+  marginLeftMm: 10,
+  marginRightMm: 10,
+  headerHeightMm: 20,
+  footerHeightMm: 16,
+  headerFontScale: 'normal',
+  showHeaderDivider: true,
+  showFooterDivider: true,
+  showPageNumbers: true,
+  pageNumberPosition: 'bottom-center',
+  pageNumberFormat: 'Page X of Y',
+  fontSize: 'medium',
+  fontSizePt: 10.5,
+  fontFamily: 'Arial',
+  lineSpacing: 'normal',
+  lineSpacingRatio: 1.28,
+  letterSpacingPx: 0,
+  textAlignment: 'left',
+  reportBarcodeScale: 'large',
+  billBarcodeScale: 'standard',
+  barcodeValueSource: 'pid',
+  showBarcodeLabel: true,
+  testNameColWidthPct: 42,
+  resultColWidthPct: 16,
+  unitColWidthPct: 15,
+  rangeColWidthPct: 27,
+  flagColWidthPct: 0,
+  patientDetailsOn: 'first-page',
+  profileLayoutMode: 'multiple-per-page',
+  showLabHeader: false,
+  showPathologist: true,
+  showTechnician: true,
+  showQRCode: true,
+  showDisclaimer: true,
+  disclaimerText:
+    'Laboratory results should be correlated clinically. Please contact the lab for any clarification. • Authorized Computer Generated Report',
+  signatoryPosition: 'right',
+  testsPerPage: 0,
+  showTestNotes: false,
+  showCalculatedBadge: false,
+  subGroupHematology: true,
+  markAddedProfileTests: true,
+};
+
+export function getStoredPrintPageSettings(): PrintPageSettings {
+  try {
+    const data = localStorage.getItem(STORAGE_KEYS.PRINT_PAGE_SETTINGS);
+    if (data) {
+      const parsed = JSON.parse(data);
+      return { ...DEFAULT_PRINT_PAGE_SETTINGS, ...parsed };
+    }
+  } catch (e) {
+    console.error('Failed to load print page settings:', e);
+  }
+  return DEFAULT_PRINT_PAGE_SETTINGS;
+}
+
+export function saveStoredPrintPageSettings(settings: PrintPageSettings): void {
+  try {
+    const serialized = JSON.stringify(settings);
+    localStorage.setItem(STORAGE_KEYS.PRINT_PAGE_SETTINGS, serialized);
+    void putShadowKey(STORAGE_KEYS.PRINT_PAGE_SETTINGS, serialized);
+  } catch (e) {
+    console.error('Failed to save print page settings:', e);
+  }
+}
+
+function formatBillPeriodPrefix(dateStr?: string): { prefix: string; numericYear: number } {
+  const cleanDate = dateStr || new Date().toISOString().slice(0, 10);
+  const parsedYear = parseInt(cleanDate.slice(0, 4), 10);
+  const year = isNaN(parsedYear) ? new Date().getFullYear() : parsedYear;
+  const parsedMonth = parseInt(cleanDate.slice(5, 7), 10);
+  const month = isNaN(parsedMonth) ? new Date().getMonth() + 1 : parsedMonth;
+  const settings = getStoredSettings();
+
+  if (settings.financialYearMode === 'fy-apr-mar') {
+    const startYear = month >= 4 ? year : year - 1;
+    const endShort = String((startYear + 1) % 100).padStart(2, '0');
+    return { prefix: `${startYear}-${endShort}`, numericYear: startYear };
+  }
+  return { prefix: String(year), numericYear: year };
+}
+
+export function getNextBillNumber(existingInvoices?: LabInvoice[], billDateStr?: string): string {
+  try {
+    const { prefix, numericYear } = formatBillPeriodPrefix(billDateStr);
+    const override = getNextBillOverride();
+    if (override !== null) return `${prefix}/${override}`;
+
+    const list = existingInvoices || getStoredInvoices();
+    let maxNum = 0;
+
+    list.forEach((inv) => {
+      const numStr = inv.billNumber || '';
+      const invPrefix = numStr.includes('/') ? numStr.split('/')[0] : String(inv.calendarYear || numericYear);
+      if (invPrefix !== prefix) return;
+      const parts = numStr.split('/');
+      const tail = parts.length > 1 ? parts[parts.length - 1] : numStr;
+      const match = tail.match(/\d+/g);
+      if (match) {
+        const val = parseInt(match[match.length - 1], 10);
+        if (!isNaN(val) && val > maxNum && val < 999999) {
+          maxNum = val;
+        }
+      }
+    });
+    return `${prefix}/${maxNum + 1}`;
+  } catch {
+    return `${new Date().getFullYear()}/1`;
+  }
+}
+
+export function getNextReceiptNumber(): string {
+  try {
+    const year = new Date().getFullYear();
+    const key = `${STORAGE_KEYS.RECEIPT_COUNTER}_${year}`;
+    const curr = parseInt(localStorage.getItem(key) || '0', 10) || 0;
+    const next = curr + 1;
+    writeStorageAndShadow(key, String(next));
+    return `RCPT-${year}-${String(next).padStart(4, '0')}`;
+  } catch {
+    return `RCPT-${new Date().getFullYear()}-${Date.now().toString().slice(-4)}`;
+  }
+}
+
+export function getStoredInvoices(): LabInvoice[] {
+  try {
+    const data = localStorage.getItem(STORAGE_KEYS.INVOICES);
+    if (data !== null) {
+      try {
+        const parsed = JSON.parse(data);
+        if (Array.isArray(parsed)) return parsed;
+        quarantineCorruptKey(STORAGE_KEYS.INVOICES, data, 'Invoices store is not an array');
+      } catch (e) {
+        quarantineCorruptKey(STORAGE_KEYS.INVOICES, data, String(e));
+        return [];
+      }
+    }
+  } catch (e) {
+    console.error('Failed to load invoices:', e);
+  }
+  return [];
+}
+
+export function saveStoredInvoices(invoices: LabInvoice[]): void {
+  try {
+    writeStorageAndShadow(STORAGE_KEYS.INVOICES, JSON.stringify(invoices));
+  } catch (e) {
+    console.error('Failed to save invoices:', e);
+  }
+}
+
+/**
+ * Synchronize LabInvoice from a saved PatientLabReport (Preserves Bill No on correction per 10.4)
+ */
+export function syncInvoiceFromReport(report: PatientLabReport): LabInvoice {
+  const currentInvoices = getStoredInvoices();
+  const existingIdx = currentInvoices.findIndex((inv) => inv.reportId === report.id || inv.id === report.id);
+  const existingInv = existingIdx >= 0 ? currentInvoices[existingIdx] : null;
+  const settings = getStoredSettings();
+
+  const billDate = report.patient.reportDate || new Date().toISOString().slice(0, 10);
+  const calendarYear = parseInt(billDate.slice(0, 4), 10) || new Date().getFullYear();
+  const billOverride = existingInv ? null : getNextBillOverride();
+  const billNo = existingInv ? existingInv.billNumber : getNextBillNumber(currentInvoices, billDate);
+  if (!existingInv && billOverride !== null) {
+    setNextBillOverride(billOverride + 1);
+  }
+  const now = new Date();
+
+  const items = report.results.map((r, idx) => ({
+    srNo: idx + 1,
+    testId: r.testId,
+    name: r.testName,
+    rate: r.fee || 0,
+    quantity: 1,
+    discount: 0,
+    netAmount: r.fee || 0,
+  }));
+
+  const existingPayments = existingInv ? [...(existingInv.paymentHistory || [])] : [];
+  let totalPaidFromHistory = existingPayments.reduce((sum, p) => sum + (p.amount || 0), 0);
+
+  // If initial report has payment and history is empty, record initial payment (supports Split Payments 11.2!)
+  if (existingPayments.length === 0 && report.billing.paidAmount > 0) {
+    if (report.billing.splitPayments && report.billing.splitPayments.length > 0) {
+      report.billing.splitPayments.forEach((sp) => {
+        if (sp.amount > 0) {
+          existingPayments.push({
+            id: `pay-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+            receiptNumber: getNextReceiptNumber(),
+            receiptReprintCount: 0,
+            paymentDate: billDate,
+            amount: sp.amount,
+            paymentMode: sp.mode,
+            transactionId: sp.reference || undefined,
+            receivedBy: report.technicianName || settings.currentUser || 'Admin',
+            notes: 'Split Payment during billing',
+            createdAt: now.toISOString(),
+          });
+        }
+      });
+    } else {
+      existingPayments.push({
+        id: `pay-${Date.now()}`,
+        receiptNumber: getNextReceiptNumber(),
+        receiptReprintCount: 0,
+        paymentDate: billDate,
+        amount: report.billing.paidAmount,
+        paymentMode: (report.billing.paymentMode === 'UPI ID / QR' ? 'UPI QR' : (report.billing.paymentMode as any)) || 'Cash',
+        receivedBy: report.technicianName || settings.currentUser || 'Admin',
+        notes: 'Initial Payment during billing',
+        createdAt: now.toISOString(),
+      });
+    }
+    totalPaidFromHistory = existingPayments.reduce((sum, p) => sum + (p.amount || 0), 0);
+  }
+
+  const netPayable = report.billing.netPatientPayable;
+  const effectivePaid = Math.max(totalPaidFromHistory, report.billing.paidAmount || 0);
+  const balance = Math.max(0, netPayable - effectivePaid);
+  const status: LabInvoice['status'] =
+    existingInv?.status === 'Cancelled'
+      ? 'Cancelled'
+      : balance === 0
+      ? 'Paid'
+      : effectivePaid > 0
+      ? 'Partial'
+      : 'Unpaid';
+
+  // Section 10.4: Track Old vs New values if existing bill was edited
+  const correctionAudit: BillCorrectionAudit[] = existingInv?.correctionAudit ? [...existingInv.correctionAudit] : [];
+  if (
+    existingInv &&
+    (existingInv.totalAmount !== report.billing.grossAmount ||
+      existingInv.discountAmount !== report.billing.discountAmount ||
+      existingInv.netPayable !== netPayable)
+  ) {
+    correctionAudit.unshift({
+      id: `corr-${Date.now()}`,
+      editedAt: now.toISOString(),
+      editedBy: settings.currentUser || 'Admin',
+      reason: 'Updated from Patient/Billing editor',
+      oldTotal: existingInv.totalAmount,
+      newTotal: report.billing.grossAmount,
+      oldDiscount: existingInv.discountAmount,
+      newDiscount: report.billing.discountAmount,
+      oldNetPayable: existingInv.netPayable,
+      newNetPayable: netPayable,
+    });
+  }
+
+  const gstAmount =
+    settings.enableGst && settings.gstRate
+      ? Math.round(((netPayable * settings.gstRate) / 100) * 100) / 100
+      : 0;
+
+  const invoice: LabInvoice = {
+    id: report.id,
+    billNumber: billNo,
+    calendarYear,
+    reportId: report.id,
+    patientId: report.patient.patientId,
+    patientName: report.patient.fullName,
+    patientAge: report.patient.age,
+    patientGender: report.patient.gender,
+    patientContact: report.patient.contact || '',
+    doctorName: report.patient.referringDoctor || 'Self',
+    hideDoctorOnBill: existingInv?.hideDoctorOnBill ?? settings.hideDoctorOnBill ?? false,
+    billDate,
+    billTime: existingInv?.billTime || now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+    items,
+    totalAmount: report.billing.grossAmount,
+    discountAmount: report.billing.discountAmount,
+    concessionAmount: report.billing.concessionAmount || 0,
+    concessionBeneficiary: report.billing.concessionBeneficiary,
+    concessionReason: report.billing.concessionReason,
+    overpaymentRetained:
+      report.billing.overpaymentAction === 'Retained Extra' ? report.billing.overpaymentAmount || 0 : 0,
+    gstAmount,
+    netPayable,
+    paidAmount: effectivePaid,
+    balanceAmount: balance,
+    paymentMode: report.billing.paymentMode,
+    paymentHistory: existingPayments,
+    refundHistory: existingInv?.refundHistory || [],
+    correctionAudit,
+    deliveryHistory: existingInv?.deliveryHistory || [],
+    badDebtAmount: existingInv?.badDebtAmount || report.billing.badDebtWrittenOff || 0,
+    badDebtReason: existingInv?.badDebtReason || report.billing.badDebtReason,
+    badDebtApprovedBy: existingInv?.badDebtApprovedBy || report.billing.badDebtApprovedBy,
+    status,
+    cancellationReason: existingInv?.cancellationReason,
+    cancelledAt: existingInv?.cancelledAt,
+    notes: report.billing.billingInstructions,
+  };
+
+  let updatedList: LabInvoice[];
+  if (existingIdx >= 0) {
+    updatedList = [...currentInvoices];
+    updatedList[existingIdx] = invoice;
+  } else {
+    updatedList = [invoice, ...currentInvoices];
+  }
+
+  saveStoredInvoices(updatedList);
+  return invoice;
+}
+
+/**
+ * Section 10.4: In-place Bill Correction keeping same Bill Number + Full Audit Trail
+ */
+export function correctInvoiceWithAudit(
+  invoiceId: string,
+  updates: {
+    discountAmount: number;
+    concessionAmount?: number;
+    concessionBeneficiary?: 'Staff' | 'Doctor' | 'Special Patient' | 'None';
+    concessionReason?: string;
+    hideDoctorOnBill?: boolean;
+    reason: string;
+    editedBy: string;
+  }
+): LabInvoice | null {
+  const all = getStoredInvoices();
+  const idx = all.findIndex((i) => i.id === invoiceId);
+  if (idx < 0) return null;
+
+  const old = all[idx];
+  const billMonth = (old.billDate || '').slice(0, 7);
+  if (billMonth && isAccountMonthClosed(billMonth)) {
+    throw new Error(`ACCOUNT_MONTH_CLOSED:${billMonth}`);
+  }
+
+  const reports = getStoredReports();
+  const linkedIdx = reports.findIndex((r) => r.id === old.reportId || r.id === invoiceId);
+  const otherCharges = linkedIdx >= 0 ? (reports[linkedIdx].billing.otherCharges || 0) : 0;
+
+  const newNet = Math.max(
+    0,
+    Math.round((old.totalAmount - updates.discountAmount - (updates.concessionAmount || 0) + otherCharges) * 100) / 100
+  );
+  const newBalance = Math.max(0, Math.round((newNet - old.paidAmount) * 100) / 100);
+  const newStatus: LabInvoice['status'] =
+    old.status === 'Cancelled' ? 'Cancelled' : newBalance === 0 ? 'Paid' : old.paidAmount > 0 ? 'Partial' : 'Unpaid';
+
+  const settings = getStoredSettings();
+  const gstAmount =
+    settings.enableGst && settings.gstRate
+      ? Math.round(((newNet * settings.gstRate) / 100) * 100) / 100
+      : 0;
+
+  const auditEntry: BillCorrectionAudit = {
+    id: `corr-${Date.now()}`,
+    editedAt: new Date().toISOString(),
+    editedBy: updates.editedBy,
+    reason: updates.reason,
+    oldTotal: old.totalAmount,
+    newTotal: old.totalAmount,
+    oldDiscount: old.discountAmount,
+    newDiscount: updates.discountAmount,
+    oldNetPayable: old.netPayable,
+    newNetPayable: newNet,
+  };
+
+  const updated: LabInvoice = {
+    ...old,
+    discountAmount: updates.discountAmount,
+    concessionAmount: updates.concessionAmount ?? old.concessionAmount,
+    concessionBeneficiary: updates.concessionBeneficiary ?? old.concessionBeneficiary,
+    concessionReason: updates.concessionReason ?? old.concessionReason,
+    hideDoctorOnBill: updates.hideDoctorOnBill ?? old.hideDoctorOnBill,
+    gstAmount,
+    netPayable: newNet,
+    balanceAmount: newBalance,
+    status: newStatus,
+    correctionAudit: [auditEntry, ...(old.correctionAudit || [])],
+  };
+
+  all[idx] = updated;
+  saveStoredInvoices(all);
+
+  // Sync linked PatientLabReport billing atomically
+  if (linkedIdx >= 0) {
+    const targetRep = reports[linkedIdx];
+    const nextBilling = computeBilling(
+      {
+        ...targetRep.billing,
+        discountType: 'fixed',
+        discountAmount: updates.discountAmount,
+        concessionAmount: updates.concessionAmount ?? targetRep.billing.concessionAmount,
+        concessionBeneficiary: updates.concessionBeneficiary ?? targetRep.billing.concessionBeneficiary,
+        concessionReason: updates.concessionReason ?? targetRep.billing.concessionReason,
+      },
+      old.totalAmount,
+      targetRep.billing.totalTestCost,
+      targetRep.billing.outsourceCost
+    );
+    reports[linkedIdx] = {
+      ...targetRep,
+      billing: nextBilling,
+      updatedAt: new Date().toISOString(),
+    };
+    saveReports(reports);
+  }
+
+  logAuditEdit({
+    entityType: 'Invoice',
+    entityId: old.billNumber,
+    field: 'Bill Correction',
+    oldValue: `Net ₹${old.netPayable} (Dis ₹${old.discountAmount})`,
+    newValue: `Net ₹${newNet} (Dis ₹${updates.discountAmount})`,
+    editedBy: updates.editedBy,
+    reason: updates.reason,
+  });
+
+  return updated;
+}
+
+/**
+ * Register a Partial Payment or Split Payment on a Bill/Invoice (Section 11.3 & 11.4)
+ */
+export function addInvoicePayment(
+  invoiceId: string,
+  payment: Omit<PaymentRecord, 'id' | 'createdAt' | 'receiptNumber'>
+): { updatedInvoice: LabInvoice | null; allInvoices: LabInvoice[]; newReceipt?: PaymentRecord } {
+  const allInvoices = getStoredInvoices();
+  const index = allInvoices.findIndex((inv) => inv.id === invoiceId);
+  if (index < 0) return { updatedInvoice: null, allInvoices };
+
+  const target = allInvoices[index];
+  const targetMonth = (payment.paymentDate || target.billDate || '').slice(0, 7);
+  if (targetMonth && isAccountMonthClosed(targetMonth)) {
+    throw new Error(`ACCOUNT_MONTH_CLOSED:${targetMonth}`);
+  }
+  const newRecord: PaymentRecord = {
+    ...payment,
+    id: `pay-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    receiptNumber: getNextReceiptNumber(),
+    receiptReprintCount: 0,
+    createdAt: new Date().toISOString(),
+  };
+
+  const paymentHistory = [...(target.paymentHistory || []), newRecord];
+  const newTotalPaid = paymentHistory.reduce((sum, p) => sum + (p.amount || 0), 0);
+  const newBalance = Math.max(0, target.netPayable - newTotalPaid);
+  const newStatus: LabInvoice['status'] = newBalance === 0 ? 'Paid' : newTotalPaid > 0 ? 'Partial' : 'Unpaid';
+
+  const updatedInvoice: LabInvoice = {
+    ...target,
+    paidAmount: newTotalPaid,
+    balanceAmount: newBalance,
+    paymentHistory,
+    status: newStatus,
+  };
+
+  allInvoices[index] = updatedInvoice;
+  saveStoredInvoices(allInvoices);
+
+  // Sync corresponding PatientLabReport billing
+  try {
+    const reports = getStoredReports();
+    const repIdx = reports.findIndex((r) => r.id === invoiceId);
+    if (repIdx >= 0) {
+      reports[repIdx].billing.paidAmount = newTotalPaid;
+      reports[repIdx].billing.balanceAmount = newBalance;
+      reports[repIdx].billing.paymentStatus = newStatus;
+      saveReports(reports);
+    }
+  } catch (e) {
+    console.error('Failed to sync payment with report:', e);
+  }
+
+  return { updatedInvoice, allInvoices, newReceipt: newRecord };
+}
+
+/**
+ * Section 11.5: Increment receipt reprint counter (marks DUPLICATE COPY)
+ */
+export function incrementReceiptReprint(invoiceId: string, paymentId: string): LabInvoice | null {
+  const all = getStoredInvoices();
+  const idx = all.findIndex((i) => i.id === invoiceId);
+  if (idx < 0) return null;
+  const inv = all[idx];
+  const updatedHistory = (inv.paymentHistory || []).map((p) =>
+    p.id === paymentId ? { ...p, receiptReprintCount: (p.receiptReprintCount || 0) + 1 } : p
+  );
+  all[idx] = { ...inv, paymentHistory: updatedHistory };
+  saveStoredInvoices(all);
+  return all[idx];
+}
+
+/**
+ * Section 10.9: Record Bill/Report WhatsApp or Print Delivery Confirmation
+ */
+export function addInvoiceDeliveryRecord(
+  invoiceId: string,
+  delivery: Omit<DeliveryRecord, 'id' | 'sentAt'>
+): LabInvoice | null {
+  const all = getStoredInvoices();
+  const idx = all.findIndex((i) => i.id === invoiceId);
+  if (idx < 0) return null;
+  const rec: DeliveryRecord = {
+    ...delivery,
+    id: `del-${Date.now()}`,
+    sentAt: new Date().toISOString(),
+  };
+  all[idx] = {
+    ...all[idx],
+    deliveryHistory: [rec, ...(all[idx].deliveryHistory || [])],
+  };
+  saveStoredInvoices(all);
+  return all[idx];
+}
+
+/**
+ * Section 12.2 & 12.3: Write off Bad Debt with Owner Approval & Audit Trail
+ */
+export function isOwnerAuthorizedForBadDebt(role?: LabSettings['currentRole']): boolean {
+  return role === 'Admin' || role === 'Super Admin' || role === 'Developer';
+}
+
+export function writeOffInvoiceBadDebt(
+  invoiceId: string,
+  reason: string,
+  approvedBy: string,
+  actorRole?: LabSettings['currentRole']
+): LabInvoice | null {
+  const settings = getStoredSettings();
+  const effectiveRole = actorRole || settings.currentRole || 'Super Admin';
+  if (!isOwnerAuthorizedForBadDebt(effectiveRole)) {
+    throw new Error('OWNER_APPROVAL_REQUIRED');
+  }
+  const all = getStoredInvoices();
+  const idx = all.findIndex((i) => i.id === invoiceId);
+  if (idx < 0) return null;
+  const target = all[idx];
+  const billMonth = (target.billDate || '').slice(0, 7);
+  if (billMonth && isAccountMonthClosed(billMonth)) {
+    throw new Error(`ACCOUNT_MONTH_CLOSED:${billMonth}`);
+  }
+  const badDebtAmt = target.balanceAmount;
+
+  const updated: LabInvoice = {
+    ...target,
+    badDebtAmount: badDebtAmt,
+    badDebtReason: reason,
+    badDebtApprovedBy: approvedBy,
+    notes: `${target.notes ? target.notes + ' | ' : ''}Bad Debt Write-off: ₹${badDebtAmt} (${reason})`,
+  };
+  all[idx] = updated;
+  saveStoredInvoices(all);
+
+  logAuditEdit({
+    entityType: 'Invoice',
+    entityId: target.billNumber,
+    field: 'Bad Debt Write-off',
+    oldValue: `Pending ₹${badDebtAmt}`,
+    newValue: `Written off ₹${badDebtAmt} by ${approvedBy}`,
+    editedBy: approvedBy,
+    reason,
+  });
+
+  // Sync with report
+  const reports = getStoredReports();
+  const rIdx = reports.findIndex((r) => r.id === invoiceId);
+  if (rIdx >= 0) {
+    reports[rIdx].billing.badDebtWrittenOff = badDebtAmt;
+    reports[rIdx].billing.badDebtReason = reason;
+    reports[rIdx].billing.badDebtApprovedBy = approvedBy;
+    reports[rIdx].billing.badDebtDate = new Date().toISOString().slice(0, 10);
+    saveReports(reports);
+  }
+
+  return updated;
+}
+
+/**
+ * PART 10.10: Monthly Account Closing & Owner-Approved Reopening
+ */
+export function isAccountMonthClosed(month: string, settings?: LabSettings): boolean {
+  const s = settings || getStoredSettings();
+  return Boolean((s.closedAccountMonths || []).some((m) => m.month === month));
+}
+
+export function closeAccountMonth(month: string, closedBy: string): LabSettings {
+  const settings = getStoredSettings();
+  const existing = settings.closedAccountMonths || [];
+  if (!existing.some((m) => m.month === month)) {
+    const next: LabSettings = {
+      ...settings,
+      closedAccountMonths: [
+        ...existing,
+        {
+          month,
+          closedAt: new Date().toISOString(),
+          closedBy,
+          reopenLog: [],
+        },
+      ],
+    };
+    saveSettings(next);
+    logAuditEdit({
+      entityType: 'Settings',
+      entityId: month,
+      field: 'Monthly Account Close (10.10)',
+      oldValue: 'Open',
+      newValue: `Closed / Locked by ${closedBy}`,
+      editedBy: closedBy,
+      reason: `Monthly account closing for ${month}`,
+    });
+    return next;
+  }
+  return settings;
+}
+
+export function reopenAccountMonthWithApproval(month: string, approvedBy: string, reason: string): LabSettings {
+  const settings = getStoredSettings();
+  const existing = settings.closedAccountMonths || [];
+  const nextList = existing.filter((m) => m.month !== month);
+  const next: LabSettings = {
+    ...settings,
+    closedAccountMonths: nextList,
+  };
+  saveSettings(next);
+  logAuditEdit({
+    entityType: 'Settings',
+    entityId: month,
+    field: 'Monthly Account Reopen (Owner Approval)',
+    oldValue: 'Closed / Locked',
+    newValue: `Reopened by ${approvedBy}`,
+    editedBy: approvedBy,
+    reason,
+  });
+  return next;
+}
+
+/**
+ * Section 11.7 & 12.1: Cancel a Bill / Tests and record Refund with Completed Test Charges, Expenses & Commission Adjustment
+ */
+export function cancelInvoiceWithRefund(
+  invoiceId: string,
+  reason: string,
+  refundAmount?: number,
+  refundMode: 'Cash' | 'Online' = 'Cash',
+  extraDetails?: {
+    completedTestCharges?: number;
+    actualExpensesDeducted?: number;
+    doctorCommissionAdjustment?: number;
+    transactionRef?: string;
+    recipient?: string;
+    processedBy?: string;
+  }
+): { updatedInvoice: LabInvoice | null; allInvoices: LabInvoice[] } {
+  const allInvoices = getStoredInvoices();
+  const index = allInvoices.findIndex((inv) => inv.id === invoiceId);
+  if (index < 0) return { updatedInvoice: null, allInvoices };
+
+  const target = allInvoices[index];
+  const billMonth = (target.billDate || '').slice(0, 7);
+  if (billMonth && isAccountMonthClosed(billMonth)) {
+    throw new Error(`ACCOUNT_MONTH_CLOSED:${billMonth}`);
+  }
+  const now = new Date().toISOString();
+
+  let refundHistory = target.refundHistory || [];
+  if (refundAmount && refundAmount > 0) {
+    refundHistory = [
+      ...refundHistory,
+      {
+        id: `ref-${Date.now()}`,
+        refundReceiptNumber: `RFD-${new Date().getFullYear()}-${String(refundHistory.length + 1).padStart(3, '0')}`,
+        refundDate: now.slice(0, 10),
+        amount: refundAmount,
+        completedTestCharges: extraDetails?.completedTestCharges || 0,
+        actualExpensesDeducted: extraDetails?.actualExpensesDeducted || 0,
+        doctorCommissionAdjustment: extraDetails?.doctorCommissionAdjustment || 0,
+        reason,
+        recipient: extraDetails?.recipient || target.patientName,
+        paymentMode: refundMode,
+        transactionRef: extraDetails?.transactionRef,
+        processedBy: extraDetails?.processedBy || 'Owner / Admin',
+        createdAt: now,
+      },
+    ];
+  }
+
+  const updatedInvoice: LabInvoice = {
+    ...target,
+    status: 'Cancelled',
+    cancellationReason: reason,
+    cancelledAt: now,
+    refundHistory,
+  };
+
+  allInvoices[index] = updatedInvoice;
+  saveStoredInvoices(allInvoices);
+
+  // Bidirectional consistency: synchronize cancellation to linked PatientLabReport
+  try {
+    const reports = getStoredReports();
+    const rIdx = reports.findIndex((r) => r.id === target.reportId || r.id === invoiceId);
+    if (rIdx >= 0) {
+      reports[rIdx] = {
+        ...reports[rIdx],
+        reportStatus: 'Cancelled',
+        cancellationReason: reason,
+        cancelledAt: now,
+        cancelledBy: extraDetails?.processedBy || 'Owner / Admin',
+        updatedAt: now,
+      };
+      saveReports(reports);
+    }
+  } catch (e) {
+    console.error('Failed to sync cancellation to report:', e);
+  }
+
+  return { updatedInvoice, allInvoices };
+}
+
+/**
+ * ======================= DOCTOR PAYMENTS & COMPREHENSIVE LEDGER (SRD 9.13, 12.4, 28) =======================
+ */
+export function getStoredDoctorPayments(): DoctorPayment[] {
+  try {
+    const data = localStorage.getItem(STORAGE_KEYS.DOCTOR_PAYMENTS);
+    if (data !== null) {
+      try {
+        const parsed = JSON.parse(data);
+        if (Array.isArray(parsed)) return parsed;
+        quarantineCorruptKey(STORAGE_KEYS.DOCTOR_PAYMENTS, data, 'Doctor payments is not an array');
+      } catch (e) {
+        quarantineCorruptKey(STORAGE_KEYS.DOCTOR_PAYMENTS, data, String(e));
+        return [];
+      }
+    }
+  } catch (e) {
+    console.error('Failed to load doctor payments:', e);
+  }
+  return [];
+}
+
+export function saveStoredDoctorPayments(payments: DoctorPayment[]): void {
+  try {
+    writeStorageAndShadow(STORAGE_KEYS.DOCTOR_PAYMENTS, JSON.stringify(payments));
+  } catch (e) {
+    console.error('Failed to save doctor payments:', e);
+  }
+}
+
+export function addDoctorPayment(payment: Omit<DoctorPayment, 'id' | 'createdAt'>): DoctorPayment[] {
+  const payMonth = (payment.paymentDate || '').slice(0, 7);
+  if (payMonth && isAccountMonthClosed(payMonth)) {
+    throw new Error(`ACCOUNT_MONTH_CLOSED:${payMonth}`);
+  }
+  const current = getStoredDoctorPayments();
+  const newPayment: DoctorPayment = {
+    ...payment,
+    id: `docpay-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    createdAt: new Date().toISOString(),
+  };
+  const updated = [newPayment, ...current];
+  saveStoredDoctorPayments(updated);
+  return updated;
+}
+
+/**
+ * Section 9.13: Statement Print History Storage
+ */
+export function getStoredStatementHistory(): DoctorStatementPrintRecord[] {
+  try {
+    const data = localStorage.getItem(STORAGE_KEYS.STATEMENT_HISTORY);
+    if (data) {
+      const parsed = JSON.parse(data);
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch (e) {
+    console.error('Failed to load statement print history:', e);
+  }
+  return [];
+}
+
+export function saveStatementPrintRecord(
+  record: Omit<DoctorStatementPrintRecord, 'id' | 'statementNumber' | 'printedAt' | 'versionType' | 'reprintCount' | 'reprintHistory' | 'previousComparison'>
+): { record: DoctorStatementPrintRecord; history: DoctorStatementPrintRecord[] } {
+  const existing = getStoredStatementHistory();
+  const year = new Date().getFullYear();
+  const sameDocMonth = existing.filter((s) => s.doctorId === record.doctorId && s.month === record.month);
+  const previous = sameDocMonth.length > 0 ? sameDocMonth[0] : null;
+
+  const versionType: 'Original' | 'Revised' = previous ? 'Revised' : 'Original';
+  const statementNumber = `STMT-${year}-${String(existing.length + 1).padStart(4, '0')}`;
+
+  const newRecord: DoctorStatementPrintRecord = {
+    ...record,
+    id: `stmt-${Date.now()}`,
+    statementNumber,
+    printedAt: new Date().toISOString(),
+    versionType,
+    reprintCount: 0,
+    reprintHistory: [],
+    previousComparison: previous
+      ? {
+          previousStatementNumber: previous.statementNumber,
+          previousValidCharges: previous.totalValidCharges,
+          previousPaymentsMade: previous.totalPaymentsMade,
+          previousClosingBalance: previous.closingBalance,
+        }
+      : undefined,
+  };
+
+  const updated = [newRecord, ...existing];
+  try {
+    writeStorageAndShadow(STORAGE_KEYS.STATEMENT_HISTORY, JSON.stringify(updated));
+  } catch (e) {
+    console.error('Failed to save statement print history:', e);
+  }
+  return { record: newRecord, history: updated };
+}
+
+export function reprintStatementRecord(statementId: string, reprintedBy: string): DoctorStatementPrintRecord[] {
+  const existing = getStoredStatementHistory();
+  const updated = existing.map((rec) =>
+    rec.id === statementId
+      ? {
+          ...rec,
+          reprintCount: (rec.reprintCount || 0) + 1,
+          reprintHistory: [
+            ...(rec.reprintHistory || []),
+            { reprintedAt: new Date().toISOString(), reprintedBy },
+          ],
+        }
+      : rec
+  );
+  try {
+    writeStorageAndShadow(STORAGE_KEYS.STATEMENT_HISTORY, JSON.stringify(updated));
+  } catch (e) {}
+  return updated;
+}
+
+/**
+ * Computes Doctor Ledger with Opening Balance, Valid Charges (excluding Uncollected Patient Balance per 12.4,
+ * excluding Concessions per 10.6, excluding Overpayments per 10.7), Direct Deductions/Credits & Doctor Collected Money (28).
+ */
+export function computeDoctorMonthlyLedger(
+  doctorName: string,
+  monthStr: string, // YYYY-MM
+  reports: PatientLabReport[],
+  doctorPayments: DoctorPayment[]
+): {
+  openingBalance: number;
+  monthEntries: Array<{
+    date: string;
+    patientName: string;
+    billNumber: string;
+    billAmount: number;
+    validCharge: number;
+    paidToDoctor: number;
+    balance: number;
+  }>;
+  totalValidCharges: number;
+  totalPaymentsMade: number;
+  closingBalance: number;
+} {
+  const cleanDoc = doctorName.toLowerCase().trim();
+
+  // Sort reports chronologically
+  const sortedReports = [...reports].sort((a, b) =>
+    (a.patient.reportDate || a.createdAt).localeCompare(b.patient.reportDate || b.createdAt)
+  );
+
+  let openingBalance = 0;
+  const monthEntries: Array<{
+    date: string;
+    patientName: string;
+    billNumber: string;
+    billAmount: number;
+    validCharge: number;
+    paidToDoctor: number;
+    balance: number;
+  }> = [];
+
+  const isTargetDocSelf = isDoctorNameSelf(cleanDoc);
+  const allDoctorProfiles = getStoredDoctorProfiles();
+  const currentDocProfile = allDoctorProfiles.find((d) => doesDoctorNameMatch(doctorName, d.name));
+  const invoicesByReportId = new Map<string, LabInvoice>();
+  getStoredInvoices().forEach((inv) => {
+    if (inv.reportId) invoicesByReportId.set(inv.reportId, inv);
+    invoicesByReportId.set(inv.id, inv);
+  });
+
+  // Unified single source of truth from calculator.ts (0% default fallback when unconfigured)
+  const calculateReportDoctorCharge = (r: PatientLabReport): number => {
+    if (isTargetDocSelf || r.reportStatus === 'Cancelled') {
+      return 0;
+    }
+    const res = calculateDoctorCommissionBase(r, currentDocProfile, { excludeUncollected: true });
+    if (res.isSelf) return 0;
+    // Net charge = commission earned minus lab receivable when doctor collected money directly
+    return Math.round((res.commissionAmount - res.labReceivableFromDoctor) * 100) / 100;
+  };
+
+  // Prior months reports
+  sortedReports.forEach((r) => {
+    if (doesDoctorNameMatch(doctorName, r.patient.referringDoctor)) {
+      const rDate = r.patient.reportDate || r.createdAt.slice(0, 10);
+      const rMonth = rDate.slice(0, 7);
+      if (rMonth < monthStr) {
+        openingBalance += calculateReportDoctorCharge(r);
+      }
+    }
+  });
+
+  // Prior months payments & adjustments
+  doctorPayments.forEach((p) => {
+    if (doesDoctorNameMatch(doctorName, p.doctorName)) {
+      const pMonth = p.paymentDate.slice(0, 7);
+      if (pMonth < monthStr) {
+        if (p.entryType === 'Direct Credit') {
+          openingBalance += p.amount || 0;
+        } else {
+          // Payment or Direct Deduction reduces payable balance
+          openingBalance -= p.amount || 0;
+        }
+      }
+    }
+  });
+
+  let runningBalance = openingBalance;
+  let totalValidCharges = 0;
+
+  // Entries within selected month
+  sortedReports.forEach((r, idx) => {
+    if (doesDoctorNameMatch(doctorName, r.patient.referringDoctor)) {
+      const rDate = r.patient.reportDate || r.createdAt.slice(0, 10);
+      const rMonth = rDate.slice(0, 7);
+      if (rMonth === monthStr) {
+        const charge = calculateReportDoctorCharge(r);
+        // Section 12.4: If patient balance is completely uncollected (0 charge & balance > 0), omit from Doctor Statement
+        if (charge === 0 && (r.billing.balanceAmount || 0) > 0 && !(r.billing.doctorCollectedAmount && r.billing.doctorCollectedAmount > 0)) {
+          return;
+        }
+        totalValidCharges += charge;
+        runningBalance += charge;
+        const linkedInv = invoicesByReportId.get(r.id);
+
+        monthEntries.push({
+          date: rDate,
+          patientName: r.patient.fullName,
+          billNumber: linkedInv?.billNumber || `${rDate.slice(0, 4)}/${idx + 1}`,
+          billAmount: r.billing.grossAmount || charge,
+          validCharge: charge,
+          paidToDoctor: 0,
+          balance: runningBalance,
+        });
+      }
+    }
+  });
+
+  // Doctor payments, Direct Deductions & Direct Credits within selected month
+  let totalPaymentsMade = 0;
+  doctorPayments.forEach((p) => {
+    if (doesDoctorNameMatch(doctorName, p.doctorName)) {
+      const pMonth = p.paymentDate.slice(0, 7);
+      if (pMonth === monthStr) {
+        if (p.entryType === 'Direct Credit') {
+          totalValidCharges += p.amount || 0;
+          runningBalance += p.amount || 0;
+          monthEntries.push({
+            date: p.paymentDate,
+            patientName: `[Direct Credit: ${p.remarks || 'Adjustment'}]`,
+            billNumber: p.reference || 'CR-ADJ',
+            billAmount: 0,
+            validCharge: p.amount || 0,
+            paidToDoctor: 0,
+            balance: runningBalance,
+          });
+        } else if (p.entryType === 'Direct Deduction') {
+          totalValidCharges -= p.amount || 0;
+          runningBalance -= p.amount || 0;
+          monthEntries.push({
+            date: p.paymentDate,
+            patientName: `[Direct Deduction: ${p.remarks || 'Deduction'}]`,
+            billNumber: p.reference || 'DR-DED',
+            billAmount: 0,
+            validCharge: -(p.amount || 0),
+            paidToDoctor: 0,
+            balance: runningBalance,
+          });
+        } else {
+          totalPaymentsMade += p.amount || 0;
+          runningBalance -= p.amount || 0;
+          monthEntries.push({
+            date: p.paymentDate,
+            patientName: `[Payment: ${p.paymentMode}${p.transactionId ? ` - Txn: ${p.transactionId}` : ''}]`,
+            billNumber: p.reference || 'PAY-REF',
+            billAmount: 0,
+            validCharge: 0,
+            paidToDoctor: p.amount || 0,
+            balance: runningBalance,
+          });
+        }
+      }
+    }
+  });
+
+  // Sort month entries chronologically and recalculate running balance accurately
+  monthEntries.sort((a, b) => a.date.localeCompare(b.date));
+  let recalcBal = openingBalance;
+  monthEntries.forEach((entry) => {
+    recalcBal = recalcBal + entry.validCharge - entry.paidToDoctor;
+    entry.balance = recalcBal;
+  });
+
+  return {
+    openingBalance,
+    monthEntries,
+    totalValidCharges,
+    totalPaymentsMade,
+    closingBalance: recalcBal,
+  };
+}
+
+/**
+ * ======================= SECTION 19: SIGNATORY MASTER =======================
+ */
+export function getStoredSignatories(): SignatoryMasterItem[] {
+  try {
+    const data = localStorage.getItem(STORAGE_KEYS.SIGNATORY_MASTER);
+    if (data !== null) {
+      try {
+        const parsed = JSON.parse(data);
+        if (Array.isArray(parsed)) return parsed;
+        quarantineCorruptKey(STORAGE_KEYS.SIGNATORY_MASTER, data, 'Signatories is not an array');
+      } catch (e) {
+        quarantineCorruptKey(STORAGE_KEYS.SIGNATORY_MASTER, data, String(e));
+        return [];
+      }
+    }
+  } catch (e) {}
+  const settings = getStoredSettings();
+  return [
+    {
+      id: 'sig-tech-1',
+      name: settings.technicianName || 'Pravin Pawar (DMLT, B.Sc.)',
+      role: 'Lab Technician',
+      designation: 'Lab Technologist',
+      qualification: 'DMLT, B.Sc.',
+      signatureText: settings.technicianName || 'Pravin Pawar',
+      active: true,
+      defaultSelected: true,
+    },
+    {
+      id: 'sig-path-1',
+      name: settings.pathologistName || 'Dr. Pravin Pawar / Consultant Pathologist',
+      role: 'Pathologist',
+      designation: 'Consultant Pathologist',
+      qualification: settings.pathologistDegree || 'M.B.B.S., M.D. (Pathology)',
+      signatureText: settings.pathologistName || 'Consultant Pathologist',
+      active: true,
+      defaultSelected: settings.showPathologistOnPrint !== false,
+    },
+  ];
+}
+
+export function saveStoredSignatories(list: SignatoryMasterItem[]): void {
+  try {
+    writeStorageAndShadow(STORAGE_KEYS.SIGNATORY_MASTER, JSON.stringify(list));
+  } catch (e) {}
+}
+
+/**
+ * ======================= SECTION 18: MULTI-USER & PERMISSIONS =======================
+ */
+export function getStoredUsers(): UserAccount[] {
+  try {
+    const data = localStorage.getItem(STORAGE_KEYS.USER_ACCOUNTS);
+    if (data !== null) {
+      try {
+        const parsed = JSON.parse(data);
+        if (Array.isArray(parsed)) return parsed;
+        quarantineCorruptKey(STORAGE_KEYS.USER_ACCOUNTS, data, 'Users store is not an array');
+        return [];
+      } catch (e) {
+        quarantineCorruptKey(STORAGE_KEYS.USER_ACCOUNTS, data, String(e));
+        return [];
+      }
+    }
+  } catch (e) {}
+
+  // First-run seeding: NEVER store plaintext PINs
+  const ownerHash = hashPinSync('1234');
+  const techHash = hashPinSync('0000');
+  const seeded: UserAccount[] = [
+    {
+      id: 'usr-owner',
+      username: 'owner',
+      fullName: 'Pravin Pawar (Lab Owner)',
+      role: 'Super Admin',
+      pinHash: ownerHash.pinHash,
+      pinSalt: ownerHash.pinSalt,
+      failedAttempts: 0,
+      mustChangePin: true,
+      active: true,
+      permissions: {
+        canEditBilling: true,
+        canApproveBadDebt: true,
+        canReleaseUnpaidReport: true,
+        canRestoreBackup: true,
+        canPermanentDelete: true,
+        canEditMasterSettings: true,
+      },
+    },
+    {
+      id: 'usr-tech',
+      username: 'technician',
+      fullName: 'Lab Staff / Technician',
+      role: 'User',
+      pinHash: techHash.pinHash,
+      pinSalt: techHash.pinSalt,
+      failedAttempts: 0,
+      mustChangePin: true,
+      active: true,
+      permissions: {
+        canEditBilling: true,
+        canApproveBadDebt: false,
+        canReleaseUnpaidReport: false,
+        canRestoreBackup: false,
+        canPermanentDelete: false,
+        canEditMasterSettings: false,
+      },
+    },
+  ];
+  saveStoredUsers(seeded);
+  return seeded;
+}
+
+export function saveStoredUsers(users: UserAccount[]): void {
+  try {
+    const sanitized = users.map((u) => {
+      const copy: UserAccount = { ...u };
+      if (typeof copy.pin === 'string' && copy.pin.length > 0 && (!copy.pinHash || !copy.pinSalt)) {
+        const hashed = hashPinSync(copy.pin);
+        copy.pinHash = hashed.pinHash;
+        copy.pinSalt = hashed.pinSalt;
+      }
+      delete copy.pin;
+      return copy;
+    });
+    writeStorageAndShadow(STORAGE_KEYS.USER_ACCOUNTS, JSON.stringify(sanitized));
+  } catch (e) {}
+}
+
+/**
+ * ======================= SECTION 16.3: RECYCLE BIN (90-DAY RETENTION) =======================
+ */
+export function getStoredDeletedRecords(): DeletedRecordItem[] {
+  try {
+    const data = localStorage.getItem(STORAGE_KEYS.RECYCLE_BIN);
+    if (data) {
+      const parsed = JSON.parse(data);
+      if (Array.isArray(parsed)) {
+        const now = Date.now();
+        return parsed.filter((item) => {
+          const days = item.retentionDays || 90;
+          const deletedTime = new Date(item.deletedAt).getTime();
+          return now - deletedTime <= days * 86400000;
+        });
+      }
+    }
+  } catch (e) {}
+  return [];
+}
+
+export function moveRecordToRecycleBin(item: Omit<DeletedRecordItem, 'id' | 'deletedAt'>): DeletedRecordItem[] {
+  const existing = getStoredDeletedRecords();
+  const entry: DeletedRecordItem = {
+    ...item,
+    id: `delrec-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    deletedAt: new Date().toISOString(),
+  };
+  const updated = [entry, ...existing];
+  try {
+    writeStorageAndShadow(STORAGE_KEYS.RECYCLE_BIN, JSON.stringify(updated));
+  } catch (e) {}
+  return updated;
+}
+
+export function restoreFromRecycleBin(deletedId: string): { restored: DeletedRecordItem | null; remaining: DeletedRecordItem[] } {
+  const existing = getStoredDeletedRecords();
+  const target = existing.find((x) => x.id === deletedId) || null;
+  if (target && target.recordType === 'PatientReport' && target.payload) {
+    const currentReports = getStoredReports();
+    if (!currentReports.some((r) => r.id === target.payload.id)) {
+      saveReports([target.payload, ...currentReports]);
+      try {
+        // Reactivate linked invoice if it was auto-cancelled during Recycle Bin move
+        const invoices = getStoredInvoices();
+        const reactivated = invoices.map((inv) => {
+          if (
+            (inv.reportId === target.payload.id || inv.id === target.payload.id) &&
+            inv.status === 'Cancelled' &&
+            inv.cancellationReason === 'Linked patient report deleted (Moved to Recycle Bin)'
+          ) {
+            return {
+              ...inv,
+              status: 'Unpaid' as const,
+              cancellationReason: undefined,
+              cancelledAt: undefined,
+            };
+          }
+          return inv;
+        });
+        saveStoredInvoices(reactivated);
+        syncInvoiceFromReport(target.payload);
+      } catch {
+        // ignore
+      }
+    }
+  }
+  const remaining = existing.filter((x) => x.id !== deletedId);
+  try {
+    writeStorageAndShadow(STORAGE_KEYS.RECYCLE_BIN, JSON.stringify(remaining));
+  } catch (e) {}
+  return { restored: target, remaining };
+}
+
+export function permanentDeleteFromRecycleBin(deletedId: string): DeletedRecordItem[] {
+  const existing = getStoredDeletedRecords();
+  const remaining = existing.filter((x) => x.id !== deletedId);
+  try {
+    writeStorageAndShadow(STORAGE_KEYS.RECYCLE_BIN, JSON.stringify(remaining));
+  } catch (e) {}
+  return remaining;
+}
+
+/**
+ * ======================= SECTION 16.4: EDIT AUDIT TRAIL & UNDO =======================
+ */
+export function getStoredAuditHistory(): AuditEditHistoryItem[] {
+  try {
+    const data = localStorage.getItem(STORAGE_KEYS.AUDIT_EDIT_HISTORY);
+    if (data) {
+      const parsed = JSON.parse(data);
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch (e) {}
+  return [];
+}
+
+function computeAuditEntryHash(item: Omit<AuditEditHistoryItem, 'entryHash' | 'restored'>): string {
+  return sha256HexSync(
+    JSON.stringify({
+      sequenceNo: item.sequenceNo,
+      prevHash: item.prevHash,
+      editedAt: item.editedAt,
+      entityType: item.entityType,
+      entityId: item.entityId,
+      field: item.field,
+      oldValue: item.oldValue,
+      newValue: item.newValue,
+      editedBy: item.editedBy,
+      reason: item.reason,
+    })
+  );
+}
+
+export function logAuditEdit(entry: Omit<AuditEditHistoryItem, 'id' | 'editedAt'>): AuditEditHistoryItem[] {
+  const existing = getStoredAuditHistory();
+  const prev = existing[0];
+  const sequenceNo = (prev?.sequenceNo || existing.length) + 1;
+  const prevHash = prev?.entryHash || 'GENESIS';
+  const editedAt = new Date().toISOString();
+  const baseItem = {
+    ...entry,
+    id: `aud-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    editedAt,
+    sequenceNo,
+    prevHash,
+  };
+  const item: AuditEditHistoryItem = {
+    ...baseItem,
+    entryHash: computeAuditEntryHash(baseItem),
+  };
+  const updated = [item, ...existing].slice(0, 500);
+  try {
+    writeStorageAndShadow(STORAGE_KEYS.AUDIT_EDIT_HISTORY, JSON.stringify(updated));
+  } catch (e) {}
+  return updated;
+}
+
+export function verifyAuditChainIntegrity(): { valid: boolean; total: number; brokenAtId?: string } {
+  const items = getStoredAuditHistory();
+  if (items.length === 0) return { valid: true, total: 0 };
+
+  // Stored newest-first; validate entries that carry entryHash in chronological reverse
+  const chronological = [...items].reverse();
+  let lastValidHash: string | undefined;
+
+  for (const item of chronological) {
+    if (!item.entryHash) continue;
+    const expected = computeAuditEntryHash({
+      id: item.id,
+      editedAt: item.editedAt,
+      entityType: item.entityType,
+      entityId: item.entityId,
+      field: item.field,
+      oldValue: item.oldValue,
+      newValue: item.newValue,
+      editedBy: item.editedBy,
+      reason: item.reason,
+      sequenceNo: item.sequenceNo,
+      prevHash: item.prevHash,
+    });
+    if (item.entryHash !== expected) {
+      return { valid: false, total: items.length, brokenAtId: item.id };
+    }
+    if (lastValidHash !== undefined && item.prevHash && item.prevHash !== lastValidHash) {
+      return { valid: false, total: items.length, brokenAtId: item.id };
+    }
+    lastValidHash = item.entryHash;
+  }
+
+  return { valid: true, total: items.length };
+}
+
+export function markAuditRestored(auditId: string): AuditEditHistoryItem[] {
+  const existing = getStoredAuditHistory();
+  const updated = existing.map((a) => (a.id === auditId ? { ...a, restored: true } : a));
+  try {
+    writeStorageAndShadow(STORAGE_KEYS.AUDIT_EDIT_HISTORY, JSON.stringify(updated));
+  } catch (e) {}
+  return updated;
+}
+
+/**
+ * ======================= SECTION 15: BACKUP VERIFICATION & HISTORY =======================
+ */
+export function computeDataChecksum(str: string): string {
+  return `SHA-256:${sha256HexSync(str)}`;
+}
+
+function fnv1aChecksumLegacy(str: string): string {
+  let hash = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    hash ^= str.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return 'SHA-' + (hash >>> 0).toString(16).toUpperCase().padStart(8, '0');
+}
+
+export function getStoredBackupHistory(): BackupHistoryRecord[] {
+  try {
+    const data = localStorage.getItem(STORAGE_KEYS.BACKUP_HISTORY);
+    if (data) {
+      const parsed = JSON.parse(data);
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch (e) {}
+  return [];
+}
+
+export function saveStoredBackupHistory(history: BackupHistoryRecord[]): void {
+  try {
+    writeStorageAndShadow(STORAGE_KEYS.BACKUP_HISTORY, JSON.stringify(history));
+  } catch (e) {}
+}
+
+export function recordBackupHistory(entry: Omit<BackupHistoryRecord, 'id' | 'timestamp'>): BackupHistoryRecord[] {
+  const existing = getStoredBackupHistory();
+  const rec: BackupHistoryRecord = {
+    ...entry,
+    id: `bkp-${Date.now()}`,
+    timestamp: new Date().toISOString(),
+  };
+  const updated = [rec, ...existing].slice(0, 100);
+  saveStoredBackupHistory(updated);
+  return updated;
+}
+
+export function createEncryptedOrPlainBackupPayload(password?: string): { jsonText: string; checksum: string; sizeBytes: number } {
+  if (password && password.trim().length > 0) {
+    throw new Error('PASSWORD_BACKUP_REQUIRES_ASYNC_AES_GCM');
+  }
+  const rawObj = {
+    appName: 'PathoLab Pro',
+    version: APP_VERSION,
+    exportedAt: new Date().toISOString(),
+    settings: getStoredSettings(),
+    tests: getStoredTests(),
+    reports: getStoredReports(),
+    invoices: getStoredInvoices(),
+    inventory: getStoredInventory(),
+    doctors: getStoredDoctorProfiles(),
+    doctorNames: getStoredDoctors(),
+    doctorPayments: getStoredDoctorPayments(),
+    profiles: getStoredProfiles(),
+  };
+  const rawStr = JSON.stringify(rawObj, null, 2);
+  const checksum = computeDataChecksum(rawStr);
+  return { jsonText: rawStr, checksum, sizeBytes: rawStr.length };
+}
+
+export function decryptBackupPayload(jsonText: string, password?: string): string {
+  const parsed = JSON.parse(jsonText);
+  if (parsed && parsed.encrypted && parsed.payload) {
+    if (!password || !password.trim()) {
+      throw new Error('PASSWORD_REQUIRED');
+    }
+    const keyBytes = new TextEncoder().encode(password.trim());
+    const bin = atob(parsed.payload);
+    const dec = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) {
+      dec[i] = bin.charCodeAt(i) ^ keyBytes[i % keyBytes.length];
+    }
+    const decoded = new TextDecoder().decode(dec);
+    if (parsed.checksum && fnv1aChecksumLegacy(decoded) !== parsed.checksum && computeDataChecksum(decoded) !== parsed.checksum) {
+      throw new Error('INVALID_PASSWORD_OR_CORRUPT');
+    }
+    return decoded;
+  }
+  return jsonText;
+}
+
+/**
+ * ======================= SECTION 17: AI ACTIVITY LOGS =======================
+ */
+export function getStoredAiLogs(): AiActivityLogItem[] {
+  try {
+    const data = localStorage.getItem(STORAGE_KEYS.AI_ACTIVITY_LOGS);
+    if (data) {
+      const parsed = JSON.parse(data);
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch (e) {}
+  return [];
+}
+
+export function addAiActivityLog(entry: Omit<AiActivityLogItem, 'id' | 'timestamp'>): AiActivityLogItem[] {
+  const existing = getStoredAiLogs();
+  const item: AiActivityLogItem = {
+    ...entry,
+    id: `ai-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    timestamp: new Date().toISOString(),
+  };
+  const updated = [item, ...existing].slice(0, 150);
+  try {
+    writeStorageAndShadow(STORAGE_KEYS.AI_ACTIVITY_LOGS, JSON.stringify(updated));
+  } catch (e) {}
+  return updated;
+}
+
+export function updateAiLogStatus(id: string, status: AiActivityLogItem['status']): AiActivityLogItem[] {
+  const existing = getStoredAiLogs();
+  const updated = existing.map((l) => (l.id === id ? { ...l, status } : l));
+  try {
+    writeStorageAndShadow(STORAGE_KEYS.AI_ACTIVITY_LOGS, JSON.stringify(updated));
+  } catch (e) {}
+  return updated;
+}
+
+/**
+ * ======================= SECTION 23: SOFTWARE VERSION CONTROL =======================
+ */
+export function getStoredSoftwareVersions(): SoftwareVersionRecord[] {
+  try {
+    const data = localStorage.getItem(STORAGE_KEYS.SOFTWARE_VERSIONS);
+    if (data) {
+      const parsed = JSON.parse(data);
+      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+    }
+  } catch (e) {}
+  return [
+    {
+      versionId: 'v4.0.0-Pro',
+      label: 'PathoLab Pro v4.0.0 (Word .docx, pdf-lib, Option A Lazy Folders, Page No & Barcode Sync)',
+      releasedAt: new Date().toISOString(),
+      approvedBy: 'Pravin Pawar (Owner / Developer)',
+      notes: 'Offline .docx Reports & Bills, pdf-lib PDF assembly, Font/Line/Char Spacing + Page No & Barcode customization, Option A lazy Year/Month/Date atomic writes, Test Master profile sync with strict historical snapshot immutability.',
+      snapshotCreated: true,
+      status: 'Active',
+    },
+    {
+      versionId: 'v3.4.0-Baseline',
+      label: 'PathoLab Pro v3.4.0 (Preserved Baseline Snapshot)',
+      releasedAt: '2026-12-09T00:00:00.000Z',
+      approvedBy: 'Pravin Pawar (Owner / Developer)',
+      notes: 'Pre-v4.0.0 stable release archived safely with full pre-upgrade data snapshot preserved.',
+      snapshotCreated: true,
+      status: 'Stable',
+    },
+    {
+      versionId: 'v2.9-SRD',
+      label: 'PathoLab Pro v2.9 Master (SRD 9.13–30 Complete)',
+      releasedAt: '2026-11-20T00:00:00.000Z',
+      approvedBy: 'Pravin Pawar (Owner / Developer)',
+      notes: 'Calendar-year billing, Split/Partial receipts, Doctor ledger & math tests 1-6, Inventory 14, Backup encryption & verification.',
+      snapshotCreated: true,
+      status: 'Stable',
+    },
+  ];
+}
+
+export function saveSoftwareVersion(ver: SoftwareVersionRecord): SoftwareVersionRecord[] {
+  const existing = getStoredSoftwareVersions();
+  const updated = [ver, ...existing];
+  try {
+    writeStorageAndShadow(STORAGE_KEYS.SOFTWARE_VERSIONS, JSON.stringify(updated));
+  } catch (e) {}
+  return updated;
+}
+
+export interface PreChangeRestorePoint {
+  id: string;
+  createdAt: string;
+  label: string;
+  actor: string;
+  source: string;
+  checksum: string;
+  appVersion: string;
+  restoredAt?: string;
+  data: {
+    settings: LabSettings;
+    tests: TestParameter[];
+    profiles: ProfilePackage[];
+    doctors: DoctorProfile[];
+    reportsCount: number;
+  };
+}
+
+export function getPreChangeRestorePoints(): PreChangeRestorePoint[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.RESTORE_POINTS);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch {
+    // ignore
+  }
+  return [];
+}
+
+export function createPreChangeRestorePoint(
+  label: string,
+  actor: string,
+  source = 'AI Approved Action'
+): PreChangeRestorePoint {
+  const payload = {
+    settings: getStoredSettings(),
+    tests: getStoredTests(),
+    profiles: getStoredProfiles(),
+    doctors: getStoredDoctorProfiles(),
+    reportsCount: getStoredReports().length,
+  };
+  const checksum = computeDataChecksum(JSON.stringify(payload));
+  const point: PreChangeRestorePoint = {
+    id: `rp-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    createdAt: new Date().toISOString(),
+    label,
+    actor,
+    source,
+    checksum,
+    appVersion: APP_VERSION,
+    data: payload,
+  };
+  const updated = [point, ...getPreChangeRestorePoints()].slice(0, 25);
+  try {
+    const serialized = JSON.stringify(updated);
+    writeStorageAndShadow(STORAGE_KEYS.RESTORE_POINTS, serialized);
+  } catch {
+    // ignore
+  }
+  return point;
+}
+
+export function createPreUpdateAutoSnapshot(fromVer = APP_VERSION, toVer = 'latest'): PreChangeRestorePoint {
+  const pt = createPreChangeRestorePoint(
+    `Pre-Update Auto Snapshot (${fromVer} -> ${toVer})`,
+    getStoredSettings().currentUser || 'Owner',
+    'Pre-Update Auto Snapshot'
+  );
+  void syncAllToShadowVault();
+  return pt;
+}
+
+export function setPendingUpdateNotice(fromVer: string, toVer: string): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(
+      'patholab_pending_update_notice_v1',
+      JSON.stringify({ from: fromVer, to: toVer, at: new Date().toISOString() })
+    );
+  } catch {
+    // ignore
+  }
+}
+
+export function getStorageMetrics(): { usedKB: number; percentUsed: number; itemCount: number } {
+  try {
+    if (typeof localStorage === 'undefined') {
+      return { usedKB: 0, percentUsed: 0, itemCount: 0 };
+    }
+    let totalBytes = 0;
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (key) {
+        totalBytes += (key.length + (localStorage.getItem(key)?.length || 0)) * 2;
+      }
+    }
+    const usedKB = Math.round(totalBytes / 1024);
+    const percentUsed = Math.min(100, Math.round((usedKB / 5120) * 100));
+    return { usedKB, percentUsed, itemCount: localStorage.length };
+  } catch {
+    return { usedKB: 0, percentUsed: 0, itemCount: 0 };
+  }
+}
+
+export function restorePreChangePoint(
+  pointId: string,
+  includeMasters = false
+): { ok: boolean; settings?: LabSettings; point?: PreChangeRestorePoint; points: PreChangeRestorePoint[] } {
+  const points = getPreChangeRestorePoints();
+  const target = points.find((p) => p.id === pointId);
+  if (!target || !target.data?.settings) {
+    return { ok: false, points };
+  }
+  saveSettings(target.data.settings);
+  if (includeMasters) {
+    if (Array.isArray(target.data.tests) && target.data.tests.length > 0) saveTests(target.data.tests);
+    if (Array.isArray(target.data.profiles) && target.data.profiles.length > 0) saveStoredProfiles(target.data.profiles);
+    if (Array.isArray(target.data.doctors)) saveStoredDoctorProfiles(target.data.doctors);
+  }
+  const restoredAt = new Date().toISOString();
+  const updated = points.map((p) => (p.id === pointId ? { ...p, restoredAt } : p));
+  try {
+    writeStorageAndShadow(STORAGE_KEYS.RESTORE_POINTS, JSON.stringify(updated));
+  } catch {
+    // ignore
+  }
+  logAuditEdit({
+    entityType: 'Settings',
+    entityId: pointId,
+    field: includeMasters ? 'Pre-Change Settings & Masters Rollback' : 'Pre-Change Settings Rollback',
+    oldValue: 'Active Settings Before Rollback',
+    newValue: `Restored "${target.label}" (${target.createdAt})`,
+    editedBy: target.actor || 'Owner Rollback',
+    reason: '1-Click Pre-Change Settings Recovery (Patient reports preserved intact)',
+    restored: true,
+  });
+  return { ok: true, settings: target.data.settings, point: target, points: updated };
+}
+
+export const DEFAULT_SCREEN_LAYOUTS: ScreenLayoutPreferences = {
+  registration: 'compact',
+  testSelection: 'dual',
+  resultEntry: 'compact',
+};
+
+export function isAdminRole(role?: LabSettings['currentRole']): boolean {
+  return !role || role === 'Admin' || role === 'Super Admin' || role === 'Developer';
+}
+
+export function getEffectiveTheme(settings: LabSettings): 'light' | 'dark' | 'colorful' {
+  const adminDefault = settings.theme || 'light';
+  if (settings.allowUserThemeOverride === false && !isAdminRole(settings.currentRole)) {
+    return adminDefault;
+  }
+  const userKey = `${USER_THEME_PREFIX}${(settings.currentUser || 'default').toLowerCase().replace(/[^a-z0-9_-]/g, '_')}`;
+  try {
+    const val = localStorage.getItem(userKey);
+    if (val === 'light' || val === 'dark' || val === 'colorful') return val;
+  } catch {
+    // ignore
+  }
+  return adminDefault;
+}
+
+export function saveUserTheme(username: string | undefined, theme: 'light' | 'dark' | 'colorful'): void {
+  const userKey = `${USER_THEME_PREFIX}${(username || 'default').toLowerCase().replace(/[^a-z0-9_-]/g, '_')}`;
+  try {
+    writeStorageAndShadow(userKey, theme);
+  } catch {
+    // ignore
+  }
+}
+
+export function getEffectiveUiFontSize(settings: LabSettings): 'compact-pc' | 'normal' | 'large' | 'xlarge' {
+  const adminDefault = settings.uiFontSize || 'normal';
+  const userKey = `${USER_FONTSIZE_PREFIX}${(settings.currentUser || 'default').toLowerCase().replace(/[^a-z0-9_-]/g, '_')}`;
+  try {
+    const val = localStorage.getItem(userKey);
+    if (val === 'compact-pc' || val === 'normal' || val === 'large' || val === 'xlarge') return val;
+  } catch {
+    // ignore
+  }
+  return adminDefault;
+}
+
+export function saveUserUiFontSize(username: string | undefined, size: 'compact-pc' | 'normal' | 'large' | 'xlarge'): void {
+  const userKey = `${USER_FONTSIZE_PREFIX}${(username || 'default').toLowerCase().replace(/[^a-z0-9_-]/g, '_')}`;
+  try {
+    writeStorageAndShadow(userKey, size);
+  } catch {
+    // ignore
+  }
+}
+
+export function getEffectiveScreenLayouts(settings: LabSettings): ScreenLayoutPreferences {
+  const base: ScreenLayoutPreferences = { ...DEFAULT_SCREEN_LAYOUTS, ...(settings.screenLayouts || {}) };
+  if (settings.allowUserLayoutOverride === false && !isAdminRole(settings.currentRole)) {
+    return base;
+  }
+  const userKey = `${USER_LAYOUT_PREFIX}${(settings.currentUser || 'default').toLowerCase().replace(/[^a-z0-9_-]/g, '_')}`;
+  try {
+    const raw = localStorage.getItem(userKey);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      return { ...base, ...(parsed || {}) };
+    }
+  } catch {
+    // ignore
+  }
+  return base;
+}
+
+export function saveUserScreenLayouts(username: string | undefined, layouts: ScreenLayoutPreferences): void {
+  const userKey = `${USER_LAYOUT_PREFIX}${(username || 'default').toLowerCase().replace(/[^a-z0-9_-]/g, '_')}`;
+  try {
+    writeStorageAndShadow(userKey, JSON.stringify(layouts));
+  } catch {
+    // ignore
+  }
+}
+
+export function saveDraftSession(draft: unknown): void {
+  try {
+    localStorage.setItem(ACTIVE_DRAFT_KEY, JSON.stringify(draft));
+  } catch {
+    // ignore
+  }
+}
+
+export function loadDraftSession<T = Record<string, unknown>>(): T | null {
+  try {
+    const raw = localStorage.getItem(ACTIVE_DRAFT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && parsed.patient) return parsed as T;
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+export function clearDraftSession(): void {
+  try {
+    localStorage.removeItem(ACTIVE_DRAFT_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+export interface PreV400UpgradeSnapshot {
+  capturedAt: string;
+  fromVersion: string;
+  toVersion: string;
+  checksum: string;
+  reportsCount: number;
+  invoicesCount: number;
+  testsCount: number;
+  profilesCount: number;
+  payload: {
+    settings: LabSettings;
+    printPageSettings: PrintPageSettings;
+    tests: TestParameter[];
+    profiles: ProfilePackage[];
+    doctors: DoctorProfile[];
+    reports: PatientLabReport[];
+    invoices: LabInvoice[];
+  };
+}
+
+/**
+ * Non-destructive pre-v4.0.0 data preservation hook:
+ * Runs once per installation without touching or mutating any historical reports/bills.
+ */
+export function ensurePreV400UpgradeSnapshot(): {
+  alreadyCaptured: boolean;
+  snapshot: PreV400UpgradeSnapshot | null;
+} {
+  try {
+    if (typeof localStorage === 'undefined') {
+      return { alreadyCaptured: false, snapshot: null };
+    }
+    const existingRaw = localStorage.getItem(PRE_V400_SNAPSHOT_KEY);
+    if (localStorage.getItem(MIGRATION_V400_KEY) === '1' && existingRaw) {
+      try {
+        return { alreadyCaptured: true, snapshot: JSON.parse(existingRaw) as PreV400UpgradeSnapshot };
+      } catch {
+        // Re-capture safely if snapshot string was corrupted
+      }
+    }
+
+    const settings = getStoredSettings();
+    const printPageSettings = getStoredPrintPageSettings();
+    const tests = getStoredTests();
+    const profiles = getStoredProfiles();
+    const doctors = getStoredDoctorProfiles();
+    const reports = getStoredReports();
+    const invoices = getStoredInvoices();
+
+    const payload = {
+      settings,
+      printPageSettings,
+      tests,
+      profiles,
+      doctors,
+      reports,
+      invoices,
+    };
+
+    const serializedPayload = JSON.stringify(payload);
+    const checksum = computeDataChecksum(serializedPayload);
+    const snapshot: PreV400UpgradeSnapshot = {
+      capturedAt: new Date().toISOString(),
+      fromVersion: '3.4.0',
+      toVersion: APP_VERSION,
+      checksum,
+      reportsCount: reports.length,
+      invoicesCount: invoices.length,
+      testsCount: tests.length,
+      profilesCount: profiles.length,
+      payload,
+    };
+
+    const serializedSnapshot = JSON.stringify(snapshot);
+    writeStorageAndShadow(PRE_V400_SNAPSHOT_KEY, serializedSnapshot);
+    localStorage.setItem(MIGRATION_V400_KEY, '1');
+    void putShadowKey(MIGRATION_V400_KEY, '1');
+
+    // Also record a Pre-Change Restore Point + Software Version Ledger entry if absent
+    createPreChangeRestorePoint(
+      'Pre-v4.0.0 Upgrade Vault (v3.4.0 Data Preserved)',
+      settings.currentUser || 'Owner / System',
+      'v4.0.0 Non-Destructive Upgrade Guard'
+    );
+
+    const existingVers = getStoredSoftwareVersions();
+    if (!existingVers.some((v) => v.versionId === 'v4.0.0-Pro')) {
+      saveSoftwareVersion({
+        versionId: 'v4.0.0-Pro',
+        label: 'PathoLab Pro v4.0.0 (Word .docx, pdf-lib, Lazy Folders & Sync)',
+        releasedAt: new Date().toISOString(),
+        approvedBy: settings.currentUser || 'Owner',
+        notes: `Non-destructive upgrade from v3.4.0. Preserved ${reports.length} reports & ${invoices.length} invoices intact.`,
+        snapshotCreated: true,
+        status: 'Active',
+      });
+    }
+
+    return { alreadyCaptured: false, snapshot };
+  } catch (err) {
+    console.error('Pre-v4.0.0 snapshot capture failed cleanly (original data untouched):', err);
+    return { alreadyCaptured: false, snapshot: null };
+  }
+}
+
+export function getPreV400UpgradeSnapshot(): PreV400UpgradeSnapshot | null {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const raw = localStorage.getItem(PRE_V400_SNAPSHOT_KEY);
+    if (!raw) return null;
+    return JSON.parse(raw) as PreV400UpgradeSnapshot;
+  } catch {
+    return null;
+  }
+}
+
+export function restorePreV400UpgradeSnapshot(actor = 'Owner Rollback'): {
+  ok: boolean;
+  restoredReports: number;
+  restoredInvoices: number;
+  checksum?: string;
+} {
+  const snap = getPreV400UpgradeSnapshot();
+  if (!snap || !snap.payload) {
+    return { ok: false, restoredReports: 0, restoredInvoices: 0 };
+  }
+  const verifyChecksum = computeDataChecksum(JSON.stringify(snap.payload));
+  if (verifyChecksum !== snap.checksum) {
+    return { ok: false, restoredReports: 0, restoredInvoices: 0 };
+  }
+  saveSettings(snap.payload.settings);
+  saveStoredPrintPageSettings(snap.payload.printPageSettings);
+  saveTests(snap.payload.tests);
+  saveStoredProfiles(snap.payload.profiles);
+  saveStoredDoctorProfiles(snap.payload.doctors);
+  saveReports(snap.payload.reports);
+  saveStoredInvoices(snap.payload.invoices);
+  logAuditEdit({
+    entityType: 'Settings',
+    entityId: 'v3.4.0-Snapshot',
+    field: 'Pre-v4.0.0 Baseline Rollback',
+    oldValue: 'v4.0.0 Active State',
+    newValue: `Restored v3.4.0 Vault (${snap.reportsCount} reports, ${snap.invoicesCount} bills)`,
+    editedBy: actor,
+    reason: 'User initiated v3.4.0 Pre-Upgrade Snapshot Rollback',
+    restored: true,
+  });
+  return {
+    ok: true,
+    restoredReports: snap.reportsCount,
+    restoredInvoices: snap.invoicesCount,
+    checksum: snap.checksum,
+  };
+}
+
+
+

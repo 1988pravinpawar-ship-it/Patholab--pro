@@ -1,0 +1,907 @@
+import React, { useState, useEffect, useCallback } from 'react';
+import {
+  Menu,
+  FlaskConical,
+  Edit3,
+  Type,
+  RotateCcw,
+  Minus,
+  Plus,
+  Save,
+  MonitorDown,
+  Minimize2,
+  Maximize2,
+  Settings,
+  Download,
+  ChevronDown,
+  RefreshCw,
+  Languages,
+  X,
+  Check,
+  Lock,
+} from 'lucide-react';
+import { LabSettings } from '../types/pathology';
+import { UserGuideModal } from './UserGuideModal';
+import { WindowsInstallGuide } from './WindowsInstallGuide';
+import { triggerSafeDownload, DownloadExpectedKind } from '../utils/downloadHelper';
+import {
+  exportFullBackup,
+  createPreUpdateAutoSnapshot,
+  setPendingUpdateNotice,
+} from '../utils/storage';
+import { APP_VERSION, resolveOnlineApiBase, UpdateManifest } from '../utils/appVersion';
+
+interface HeaderProps {
+  activeTab: string;
+  setActiveTab: (tab: any) => void;
+  language: 'mr' | 'en';
+  setLanguage: (lang: 'mr' | 'en') => void;
+  settings: LabSettings;
+  onUpdateSettings?: (updated: LabSettings) => void;
+  isSidebarCollapsed?: boolean;
+  onToggleSidebar?: () => void;
+  isDesktopView?: boolean;
+  onToggleDesktopView?: () => void;
+  onLockScreen?: () => void;
+}
+
+export const Header: React.FC<HeaderProps> = ({
+  activeTab,
+  setActiveTab,
+  language,
+  setLanguage,
+  settings,
+  onUpdateSettings,
+  isSidebarCollapsed = true,
+  onToggleSidebar,
+  isDesktopView = true,
+  onToggleDesktopView,
+  onLockScreen,
+}) => {
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [showSetupMenu, setShowSetupMenu] = useState(false);
+  const [showDisplayMenu, setShowDisplayMenu] = useState(false);
+  const [showInstallModal, setShowInstallModal] = useState(false);
+  const [downloadingKey, setDownloadingKey] = useState<string | null>(null);
+  const [downloadBanner, setDownloadBanner] = useState<{ ok: boolean; text: string } | null>(null);
+  const [showEditLabModal, setShowEditLabModal] = useState(false);
+  const [labEditSaved, setLabEditSaved] = useState(false);
+  const [availableUpdate, setAvailableUpdate] = useState<UpdateManifest | null>(null);
+  const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
+
+  const isMr = language === 'mr';
+  const zoomPct = Math.min(135, Math.max(65, Number(settings.uiZoomPct ?? 100)));
+  const fontSizePx = Math.min(22, Math.max(12, Number(settings.uiFontSizePx ?? 15)));
+  const lineHeight = Math.min(1.8, Math.max(1.1, Number(settings.uiLineHeight ?? 1.38)));
+  const useShortTestNames = settings.useShortTestNames !== false;
+
+  const patchDisplay = (patch: Partial<LabSettings>) => {
+    onUpdateSettings?.({ ...settings, ...patch });
+  };
+
+  const checkForUpdate = useCallback(
+    async (manual = false) => {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        if (manual) {
+          setDownloadBanner({
+            ok: false,
+            text: isMr
+              ? '⚠️ इंटरनेट बंद आहे; ऑफलाइन मोडमध्ये ॲप सुरक्षित चालू आहे.'
+              : '⚠️ Offline mode: internet required to check updates.',
+          });
+        }
+        return;
+      }
+      const apiBase = resolveOnlineApiBase(settings.onlineServerUrl);
+      setIsCheckingUpdate(true);
+      try {
+        const res = await fetch(`${apiBase}/api/app-update/manifest.json?t=${Date.now()}`, {
+          cache: 'no-store',
+        });
+        if (!res.ok) {
+          if (manual) {
+            setDownloadBanner({
+              ok: false,
+              text: isMr ? 'अपडेट सर्व्हरशी संपर्क होऊ शकला नाही.' : 'Could not reach update manifest server.',
+            });
+          }
+          return;
+        }
+        const manifest: UpdateManifest = await res.json();
+        if (manifest?.version && manifest.version !== APP_VERSION) {
+          setAvailableUpdate(manifest);
+          if (manual) {
+            setDownloadBanner({
+              ok: true,
+              text: isMr
+                ? `🆕 नवीन व्हर्जन (${manifest.version}) उपलब्ध आहे! वरच्या पिवळ्या पट्टीवरून 1-क्लिक अपडेट करा.`
+                : `🆕 New update (${manifest.version}) available! Click the yellow banner to update safely.`,
+            });
+          }
+        } else {
+          setAvailableUpdate(null);
+          if (manual) {
+            setDownloadBanner({
+              ok: true,
+              text: isMr
+                ? `✅ तुमचे सॉफ्टवेअर पूर्णपणे अद्ययावत आहे (${APP_VERSION})!`
+                : `✅ PathoLab Pro is up to date (${APP_VERSION})!`,
+            });
+            setTimeout(() => setDownloadBanner(null), 4000);
+          }
+        }
+      } catch {
+        if (manual) {
+          setDownloadBanner({
+            ok: false,
+            text: isMr ? 'अपडेट सर्व्हरशी संपर्क होऊ शकला नाही.' : 'Could not reach update manifest server.',
+          });
+        }
+      } finally {
+        setIsCheckingUpdate(false);
+      }
+    },
+    [isMr, settings.onlineServerUrl]
+  );
+
+  useEffect(() => {
+    if (settings.autoCheckUpdates !== true) return;
+    checkForUpdate(false);
+    const onOnline = () => {
+      if (settings.autoCheckUpdates === true) checkForUpdate(false);
+    };
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
+  }, [checkForUpdate, settings.autoCheckUpdates]);
+
+  const handleApplyUpdate = async () => {
+    await createPreUpdateAutoSnapshot();
+    setPendingUpdateNotice(APP_VERSION, availableUpdate?.version || 'latest');
+    if (typeof window !== 'undefined' && window.location.protocol === 'file:') {
+      const apiBase = resolveOnlineApiBase(settings.onlineServerUrl);
+      const bundleUrl =
+        availableUpdate?.offlineBundleUrl || availableUpdate?.offlineHtmlUrl || '/api/app-update/offline-bundle';
+      const result = await triggerSafeDownload(
+        bundleUrl.startsWith('http') ? bundleUrl : `${apiBase}${bundleUrl}`,
+        'PathoLab_Pro_Win7_Offline.html',
+        'html'
+      );
+      if (result.ok) {
+        setDownloadBanner({
+          ok: true,
+          text: isMr
+            ? `✅ नवीन व्हर्जन (${availableUpdate?.version || 'latest'}) डाउनलोड झाले! तुमचा सर्व डेटा IndexedDB Vault मध्ये सुरक्षित आहे — नवीन HTML फाईल उघडा किंवा रिप्लेस करा.`
+            : `✅ Updated bundle (${availableUpdate?.version || 'latest'}) downloaded! All lab data stays safe in IndexedDB — open or replace the offline HTML file.`,
+        });
+      } else {
+        setDownloadBanner({
+          ok: false,
+          text: isMr
+            ? `⚠️ अपडेट डाउनलोड झाले नाही (${result.error || 'Server unreachable'}).`
+            : `⚠️ Could not download update (${result.error || 'Server unreachable'}).`,
+        });
+      }
+    } else {
+      try {
+        if ('caches' in window) {
+          const keys = await caches.keys();
+          await Promise.all(keys.map((k) => caches.delete(k)));
+        }
+      } catch {}
+      window.location.reload();
+    }
+  };
+
+  const handleQuickDownload = async (
+    e: React.MouseEvent,
+    key: string,
+    url: string,
+    filename: string,
+    kind: DownloadExpectedKind
+  ) => {
+    e.stopPropagation();
+    setDownloadingKey(key);
+    setDownloadBanner(null);
+    const res = await triggerSafeDownload(url, filename, kind);
+    setDownloadingKey(null);
+    setShowSetupMenu(false);
+    if (res.ok) {
+      setDownloadBanner({
+        ok: true,
+        text: isMr ? `✅ ${filename} डाऊनलोड झाले!` : `✅ Downloaded ${filename}`,
+      });
+      setTimeout(() => setDownloadBanner(null), 5000);
+    } else {
+      setDownloadBanner({
+        ok: false,
+        text: isMr
+          ? `⚠️ ${res.error || 'डाऊनलोड अडवले'}`
+          : `⚠️ ${res.error || 'Download blocked'}`,
+      });
+      setShowInstallModal(true);
+    }
+  };
+
+  const [labDraft, setLabDraft] = useState({
+    labName: settings.labName || '',
+    labNameMarathi: settings.labNameMarathi || '',
+    technicianName: settings.technicianName || '',
+    pathologistName: settings.pathologistName || '',
+    phone: settings.phone || '',
+    address: settings.address || '',
+    email: settings.email || '',
+  });
+
+  useEffect(() => {
+    setLabDraft({
+      labName: settings.labName || '',
+      labNameMarathi: settings.labNameMarathi || '',
+      technicianName: settings.technicianName || '',
+      pathologistName: settings.pathologistName || '',
+      phone: settings.phone || '',
+      address: settings.address || '',
+      email: settings.email || '',
+    });
+  }, [settings]);
+
+  const handleSaveLabModal = (e: React.FormEvent) => {
+    e.preventDefault();
+    const updated: LabSettings = {
+      ...settings,
+      labName: labDraft.labName.trim() || settings.labName,
+      labNameMarathi: labDraft.labNameMarathi.trim() || labDraft.labName.trim() || settings.labNameMarathi,
+      technicianName: labDraft.technicianName.trim(),
+      pathologistName: labDraft.pathologistName.trim(),
+      phone: labDraft.phone.trim(),
+      address: labDraft.address.trim(),
+      email: labDraft.email.trim(),
+    };
+    onUpdateSettings?.(updated);
+    setLabEditSaved(true);
+    setTimeout(() => {
+      setLabEditSaved(false);
+      setShowEditLabModal(false);
+    }, 1000);
+  };
+
+  const toggleFullscreen = () => {
+    if (document.fullscreenElement) {
+      if (document.exitFullscreen) {
+        document.exitFullscreen().catch(() => {});
+        setIsFullscreen(false);
+      }
+    } else {
+      document.documentElement.requestFullscreen().catch(() => {});
+      setIsFullscreen(true);
+    }
+  };
+
+  useEffect(() => {
+    const onFsChange = () => setIsFullscreen(!!document.fullscreenElement);
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
+  return (
+    <header className="no-print bg-[#17324D] text-white border-b border-[#2B4C6F] shadow-sm sticky top-0 z-40">
+      <div className="w-full px-3 py-1.5 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          {onToggleSidebar && (
+            <button
+              type="button"
+              onClick={onToggleSidebar}
+              className="min-h-[34px] px-2 rounded-lg bg-[#1E3F60] hover:bg-[#264F77] text-white transition cursor-pointer border border-[#35618C] shrink-0 flex items-center justify-center"
+              title={
+                isSidebarCollapsed
+                  ? isMr
+                    ? 'डावा मेनू उघडा'
+                    : 'Expand Menu'
+                  : isMr
+                  ? 'आयकॉन मेनू करा'
+                  : 'Compact Icon Menu'
+              }
+            >
+              <Menu className="w-4 h-4 text-teal-300" />
+            </button>
+          )}
+          <div className="w-8 h-8 rounded-lg bg-[#0F766E] flex items-center justify-center shadow-xs ring-1 ring-white/25 shrink-0">
+            <FlaskConical className="w-4 h-4 text-white" />
+          </div>
+          <div className="flex items-center gap-2 min-w-0">
+            <h1 className="font-extrabold text-sm sm:text-base tracking-tight text-white leading-tight truncate">
+              {(isMr && settings.labNameMarathi) || settings.labName}
+            </h1>
+            <button
+              type="button"
+              onClick={() => setShowEditLabModal(true)}
+              className="min-h-[28px] flex items-center gap-1 px-2 py-0.5 rounded-lg bg-[#1E3F60] hover:bg-[#264F77] text-white text-xs font-bold border border-[#3B6894] transition cursor-pointer whitespace-nowrap shrink-0"
+              title={isMr ? 'लॅबचे नाव व माहिती त्वरित बदला' : 'Edit Lab Name & Info'}
+            >
+              <Edit3 className="w-3 h-3 text-teal-300" />
+              <span className="hidden lg:inline">{isMr ? 'बदला' : 'Edit'}</span>
+            </button>
+            <span className="hidden xl:inline text-xs text-slate-300 truncate max-w-[200px]">
+              · {settings.phone}
+            </span>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          <UserGuideModal language={language} />
+
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setShowDisplayMenu((p) => !p)}
+              className={`min-h-[34px] flex items-center gap-1.5 px-2.5 py-1 text-xs sm:text-sm font-bold rounded-lg border transition cursor-pointer whitespace-nowrap ${
+                showDisplayMenu
+                  ? 'bg-[#0F766E] text-white border-teal-300'
+                  : 'bg-[#1E3F60] hover:bg-[#264F77] text-white border-[#35618C]'
+              }`}
+              title={
+                isMr
+                  ? 'स्क्रीन साईज, अक्षर आकार, लाईन स्पेस व टूल्स'
+                  : 'Screen Size, Font, Line Spacing & Utilities'
+              }
+            >
+              <Type className="w-3.5 h-3.5 text-teal-300" />
+              <span className="hidden sm:inline">{isMr ? 'डिस्प्ले व साईज' : 'Display'}</span>
+              <span className="text-[11px] font-mono bg-[#102438] px-1.5 py-0.5 rounded text-teal-200">
+                {zoomPct}%
+              </span>
+            </button>
+
+            {showDisplayMenu && (
+              <>
+                <div className="fixed inset-0 z-40" onClick={() => setShowDisplayMenu(false)} />
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  className="absolute right-0 mt-2 w-80 sm:w-96 bg-[#17324D] border-2 border-[#0F766E] rounded-2xl shadow-2xl p-4 z-50 space-y-3.5 text-white text-sm"
+                >
+                  <div className="flex items-center justify-between border-b border-white/15 pb-2">
+                    <span className="font-extrabold text-teal-200 flex items-center gap-1.5">
+                      <Type className="w-4 h-4" />
+                      <span>{isMr ? 'स्क्रीन साईज व अक्षर नियंत्रण' : 'Screen Scale & Typography'}</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        patchDisplay({
+                          uiZoomPct: 100,
+                          uiFontSizePx: 15,
+                          uiLineHeight: 1.38,
+                          uiFontSize: 'normal',
+                        })
+                      }
+                      className="text-xs px-2 py-1 rounded bg-[#102438] hover:bg-white/15 text-teal-200 font-bold flex items-center gap-1 cursor-pointer"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>Reset</span>
+                    </button>
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-xs font-bold">
+                      <span>{isMr ? 'स्क्रीन साईज / झूम (65%–135%):' : 'Screen Size / Zoom:'}</span>
+                      <span className="font-mono text-teal-300">{zoomPct}%</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => patchDisplay({ uiZoomPct: Math.max(65, zoomPct - 5) })}
+                        className="p-1.5 rounded-lg bg-[#102438] hover:bg-white/15 cursor-pointer"
+                      >
+                        <Minus className="w-3.5 h-3.5" />
+                      </button>
+                      <input
+                        type="range"
+                        min={65}
+                        max={135}
+                        step={1}
+                        value={zoomPct}
+                        onChange={(e) => patchDisplay({ uiZoomPct: Number(e.target.value) })}
+                        className="flex-1 accent-teal-400 cursor-pointer"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => patchDisplay({ uiZoomPct: Math.min(135, zoomPct + 5) })}
+                        className="p-1.5 rounded-lg bg-[#102438] hover:bg-white/15 cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-xs font-bold">
+                      <span>{isMr ? 'अक्षरांची साईज (12–22px):' : 'Text Font Size (px):'}</span>
+                      <span className="font-mono text-teal-300">{fontSizePx}px</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => patchDisplay({ uiFontSizePx: Math.max(12, fontSizePx - 1) })}
+                        className="p-1.5 rounded-lg bg-[#102438] hover:bg-white/15 cursor-pointer"
+                      >
+                        <Minus className="w-3.5 h-3.5" />
+                      </button>
+                      <input
+                        type="range"
+                        min={12}
+                        max={22}
+                        step={0.5}
+                        value={fontSizePx}
+                        onChange={(e) => patchDisplay({ uiFontSizePx: Number(e.target.value) })}
+                        className="flex-1 accent-teal-400 cursor-pointer"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => patchDisplay({ uiFontSizePx: Math.min(22, fontSizePx + 1) })}
+                        className="p-1.5 rounded-lg bg-[#102438] hover:bg-white/15 cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-xs font-bold">
+                      <span>{isMr ? 'ओळींमधील अंतर (Line Space):' : 'Line Spacing:'}</span>
+                      <span className="font-mono text-teal-300">{lineHeight.toFixed(2)}x</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          patchDisplay({
+                            uiLineHeight: Math.max(1.1, Number((lineHeight - 0.05).toFixed(2))),
+                          })
+                        }
+                        className="p-1.5 rounded-lg bg-[#102438] hover:bg-white/15 cursor-pointer"
+                      >
+                        <Minus className="w-3.5 h-3.5" />
+                      </button>
+                      <input
+                        type="range"
+                        min={1.1}
+                        max={1.8}
+                        step={0.05}
+                        value={lineHeight}
+                        onChange={(e) => patchDisplay({ uiLineHeight: Number(e.target.value) })}
+                        className="flex-1 accent-teal-400 cursor-pointer"
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          patchDisplay({
+                            uiLineHeight: Math.min(1.8, Number((lineHeight + 0.05).toFixed(2))),
+                          })
+                        }
+                        className="p-1.5 rounded-lg bg-[#102438] hover:bg-white/15 cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <label className="flex items-center justify-between gap-2 bg-[#102438] px-3 py-2 rounded-xl border border-white/15 cursor-pointer">
+                    <span className="text-xs font-bold">
+                      {isMr ? 'लहान सुटसुटीत टेस्ट नावे (Hb, RBC, WBC...)' : 'Short Test Names (Hb, RBC, WBC...)'}
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={useShortTestNames}
+                      onChange={(e) => patchDisplay({ useShortTestNames: e.target.checked })}
+                      className="w-4 h-4 accent-teal-400"
+                    />
+                  </label>
+
+                  <div className="pt-2 border-t border-white/15 grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowDisplayMenu(false);
+                        exportFullBackup();
+                      }}
+                      className="min-h-[36px] flex items-center justify-center gap-1.5 px-2.5 py-1.5 bg-[#1E3F60] hover:bg-[#264F77] rounded-xl text-xs font-bold border border-[#35618C] cursor-pointer"
+                    >
+                      <Save className="w-3.5 h-3.5 text-teal-300" />
+                      <span>{isMr ? 'JSON बॅकअप' : 'JSON Backup'}</span>
+                    </button>
+
+                    {onToggleDesktopView && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onToggleDesktopView();
+                          setShowDisplayMenu(false);
+                        }}
+                        className={`min-h-[36px] flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-bold border cursor-pointer ${
+                          isDesktopView ? 'bg-[#0F766E] border-teal-300' : 'bg-[#1E3F60] border-[#35618C]'
+                        }`}
+                      >
+                        <MonitorDown className="w-3.5 h-3.5" />
+                        <span>{isMr ? 'डेस्कटॉप व्ह्यू' : 'Desktop View'}</span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        toggleFullscreen();
+                        setShowDisplayMenu(false);
+                      }}
+                      className="min-h-[36px] flex items-center justify-center gap-1.5 px-2.5 py-1.5 bg-[#1E3F60] hover:bg-[#264F77] rounded-xl text-xs font-bold border border-[#35618C] cursor-pointer"
+                    >
+                      {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+                      <span>{isFullscreen ? 'Exit Full' : 'Fullscreen'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowDisplayMenu(false);
+                        setActiveTab('settings');
+                      }}
+                      className="min-h-[36px] flex items-center justify-center gap-1.5 px-2.5 py-1.5 bg-[#1E3F60] hover:bg-[#264F77] rounded-xl text-xs font-bold border border-[#35618C] cursor-pointer"
+                    >
+                      <Settings className="w-3.5 h-3.5 text-amber-300" />
+                      <span>{isMr ? 'सर्व सेटिंग्ज' : 'All Settings'}</span>
+                    </button>
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
+
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setShowSetupMenu((p) => !p)}
+              className="min-h-[34px] flex items-center gap-1 px-2.5 py-1 bg-[#0F766E] hover:bg-[#115E59] text-white text-xs sm:text-sm font-bold rounded-lg border border-teal-400/50 shadow-xs transition cursor-pointer"
+              title={isMr ? '१-क्लिक Windows Setup.exe डाऊनलोड करा' : 'Download 1-Click Windows Setup.exe'}
+            >
+              <Download className="w-3.5 h-3.5 text-white" />
+              <span className="hidden md:inline">Setup</span>
+              <ChevronDown className="w-3 h-3 text-teal-100" />
+            </button>
+
+            {showSetupMenu && (
+              <>
+                <div className="fixed inset-0 z-40" onClick={() => setShowSetupMenu(false)} />
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  className="absolute right-0 mt-2 w-80 bg-[#17324D] border-2 border-[#0F766E] rounded-2xl shadow-2xl p-2.5 z-50 space-y-2 text-sm text-white"
+                >
+                  <button
+                    type="button"
+                    disabled={downloadingKey !== null}
+                    onClick={(e) =>
+                      handleQuickDownload(e, 'exe', '/PathoLab_Pro_Setup.exe', 'PathoLab_Pro_Setup.exe', 'exe')
+                    }
+                    className="w-full min-h-[50px] text-left flex items-center gap-2.5 p-2.5 rounded-xl bg-[#0F766E] hover:bg-[#115E59] disabled:opacity-60 text-white font-bold transition shadow-xs cursor-pointer"
+                  >
+                    <MonitorDown className="w-5 h-5 shrink-0 text-white" />
+                    <div>
+                      <div className="font-bold flex items-center gap-1.5 text-sm">
+                        <span>
+                          {downloadingKey === 'exe'
+                            ? isMr
+                              ? 'Setup.exe डाऊनलोड होत आहे...'
+                              : 'Downloading Setup.exe...'
+                            : isMr
+                            ? '१-क्लिक Windows Setup.exe'
+                            : '1-Click Windows Setup.exe'}
+                        </span>
+                        <span className="text-xs bg-white/20 text-white px-1.5 py-0.5 rounded font-mono">v4.0</span>
+                      </div>
+                      <div className="text-xs text-teal-100 font-normal">
+                        {isMr ? 'Win 7/8/10/11 • डबल-क्लिक इन्स्टॉल' : 'Win 7-11 • Double-click auto-install'}
+                      </div>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={downloadingKey !== null}
+                    onClick={(e) =>
+                      handleQuickDownload(
+                        e,
+                        'zip',
+                        '/PathoLab_Pro_Windows7_Setup.zip',
+                        'PathoLab_Pro_Windows7_Setup.zip',
+                        'zip'
+                      )
+                    }
+                    className="w-full min-h-[46px] text-left flex items-center gap-2.5 p-2.5 rounded-xl bg-[#1E3F60] hover:bg-[#264F77] disabled:opacity-60 text-white font-semibold transition border border-[#35618C] cursor-pointer"
+                  >
+                    <Download className="w-4 h-4 shrink-0 text-teal-300" />
+                    <div>
+                      <div className="font-bold text-sm">
+                        {downloadingKey === 'zip'
+                          ? isMr
+                            ? 'ZIP डाऊनलोड होत आहे...'
+                            : 'Downloading ZIP...'
+                          : isMr
+                          ? 'Setup.exe ZIP पॅकेज'
+                          : 'Setup.exe ZIP Package'}
+                      </div>
+                      <div className="text-xs text-slate-200 font-normal">
+                        {isMr ? 'Extract करून Setup.exe चालवा' : 'Extract & run PathoLab_Pro_Setup.exe'}
+                      </div>
+                    </div>
+                  </button>
+
+                  <div className="pt-1.5 border-t border-[#2B4C6F] space-y-2">
+                    <button
+                      type="button"
+                      disabled={isCheckingUpdate}
+                      onClick={() => {
+                        setShowSetupMenu(false);
+                        checkForUpdate(true);
+                      }}
+                      className="w-full min-h-[38px] flex items-center justify-center gap-2 px-3 py-1.5 bg-[#1E3F60] hover:bg-[#264F77] text-teal-200 text-xs font-bold rounded-xl border border-[#35618C] cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${isCheckingUpdate ? 'animate-spin' : ''}`} />
+                      <span>{isMr ? 'ऑनलाइन अपडेट तपासा' : 'Check for Online Updates'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowSetupMenu(false);
+                        setShowInstallModal(true);
+                      }}
+                      className="w-full min-h-[38px] flex items-center justify-center gap-2 px-3 py-1.5 bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-bold rounded-xl shadow-sm transition cursor-pointer"
+                    >
+                      <span>{isMr ? 'सेटअप विंडो व गाईड उघडा' : 'Open Setup Download Window'}</span>
+                    </button>
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
+
+          <button
+            onClick={() => setLanguage(language === 'mr' ? 'en' : 'mr')}
+            type="button"
+            title={isMr ? 'इंग्रजी भाषेत बदला' : 'मराठी भाषेत बदला'}
+            className="min-h-[34px] flex items-center gap-1 px-2.5 py-1 bg-[#1E3F60] hover:bg-[#264F77] text-white text-xs font-bold rounded-lg border border-[#35618C] shadow-xs transition cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <Languages className="w-3.5 h-3.5 text-teal-300" />
+            <span>{language === 'mr' ? 'EN' : 'मराठी'}</span>
+          </button>
+
+          {onLockScreen && settings.enableLoginLock && (
+            <button
+              onClick={onLockScreen}
+              type="button"
+              className="min-h-[34px] px-2.5 rounded-lg border border-amber-400/50 bg-[#1E3F60] hover:bg-amber-600 text-amber-200 hover:text-white transition cursor-pointer flex items-center gap-1 text-xs font-bold"
+              title={isMr ? 'स्क्रीन लॉक करा / वापरकर्ता बदला' : 'Lock Screen / Switch User'}
+            >
+              <Lock className="w-3.5 h-3.5" />
+              <span className="hidden lg:inline">{isMr ? 'लॉक' : 'Lock'}</span>
+            </button>
+          )}
+
+          <button
+            onClick={() => setActiveTab('settings')}
+            type="button"
+            className={`min-h-[34px] px-2.5 rounded-lg border transition cursor-pointer flex items-center justify-center ${
+              activeTab === 'settings'
+                ? 'bg-[#0F766E] text-white border-teal-300'
+                : 'bg-[#1E3F60] hover:bg-[#264F77] text-white border-[#35618C]'
+            }`}
+            title={isMr ? 'लॅब व बिलिंग सेटिंग्ज' : 'Lab Settings'}
+          >
+            <Settings className="w-4 h-4" />
+          </button>
+        </div>
+      </div>
+
+      {downloadBanner && (
+        <div
+          className={`px-4 py-1.5 text-xs font-bold flex items-center justify-center gap-2 border-t ${
+            downloadBanner.ok
+              ? 'bg-emerald-950/90 text-emerald-200 border-emerald-700'
+              : 'bg-rose-950/90 text-rose-200 border-rose-700'
+          }`}
+        >
+          <span>{downloadBanner.text}</span>
+          <button
+            type="button"
+            onClick={() => setDownloadBanner(null)}
+            className="px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[10px] cursor-pointer"
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
+      {availableUpdate && (
+        <div className="px-4 py-2 bg-amber-500 text-slate-950 text-xs font-extrabold flex flex-wrap items-center justify-center gap-3 border-t border-amber-600">
+          <span>
+            🆕{' '}
+            {isMr
+              ? `नवीन सॉफ्टवेअर अपडेट (${availableUpdate.version}) उपलब्ध आहे! तुमची जुनी Settings जतन करून अपडेट करा:`
+              : `New Software Update (${availableUpdate.version}) available! Update safely with auto Pre-Update Snapshot:`}
+          </span>
+          <button
+            type="button"
+            onClick={handleApplyUpdate}
+            className="px-3 py-1 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-[11px] font-bold cursor-pointer flex items-center gap-1"
+          >
+            <RefreshCw className="w-3 h-3" />
+            <span>{isMr ? 'Snapshot जतन करून अपडेट करा' : 'Save Snapshot & Update Now'}</span>
+          </button>
+        </div>
+      )}
+
+      <WindowsInstallGuide
+        language={language}
+        externalOpen={showInstallModal}
+        onExternalClose={() => setShowInstallModal(false)}
+        hideTriggerButton
+      />
+
+      {showEditLabModal && (
+        <div
+          onClick={() => setShowEditLabModal(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 backdrop-blur-xs p-4 animate-in fade-in"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white rounded-2xl max-w-xl w-full shadow-2xl border border-[#D4DEE6] overflow-hidden text-[#263746]"
+          >
+            <div className="bg-[#17324D] p-4 sm:p-5 text-white flex items-center justify-between border-b border-[#102438]">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-white/10 flex items-center justify-center shrink-0">
+                  <Edit3 className="w-5 h-5 text-teal-200" />
+                </div>
+                <div>
+                  <h3 className="font-extrabold text-lg sm:text-xl leading-tight">
+                    {isMr ? 'लॅब नाव व संपर्क माहिती बदला' : 'Edit Laboratory Details'}
+                  </h3>
+                  <p className="text-sm text-slate-200">
+                    {isMr ? 'ही माहिती रिपोर्ट व बिलाच्या लेटरहेडवर लगेच लागू होईल' : 'Instantly updates reports and invoices'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowEditLabModal(false)}
+                className="min-h-[42px] px-3 py-2 rounded-xl bg-[#B91C1C] hover:bg-red-700 text-white font-bold text-sm transition cursor-pointer flex items-center gap-1.5"
+              >
+                <X className="w-4 h-4" />
+                <span>{isMr ? 'बंद करा' : 'Close'}</span>
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveLabModal} className="p-5 sm:p-6 space-y-4 text-base">
+              <div>
+                <label className="block font-bold text-[#263746] text-[15px] mb-1.5">
+                  {isMr ? 'लॅबोरेटरीचे नाव (मराठी):' : 'Laboratory Name (Marathi):'}
+                </label>
+                <input
+                  type="text"
+                  value={labDraft.labNameMarathi}
+                  onChange={(e) => setLabDraft({ ...labDraft, labNameMarathi: e.target.value })}
+                  placeholder="उदा. पवार पॅथॉलॉजी लॅबोरेटरी व डायग्नोस्टिक सेंटर"
+                  className="w-full min-h-[44px] px-3.5 py-2 border border-[#CBD5E1] rounded-xl text-base font-semibold text-[#263746] focus:ring-2 focus:ring-[#1D4ED8] focus:outline-none"
+                  required
+                />
+              </div>
+
+              <div>
+                <label className="block font-bold text-[#263746] text-[15px] mb-1.5">
+                  Laboratory Name (English):
+                </label>
+                <input
+                  type="text"
+                  value={labDraft.labName}
+                  onChange={(e) => setLabDraft({ ...labDraft, labName: e.target.value })}
+                  placeholder="e.g. Pawar Pathology Laboratory"
+                  className="w-full min-h-[44px] px-3.5 py-2 border border-[#CBD5E1] rounded-xl text-base font-semibold text-[#263746] focus:ring-2 focus:ring-[#1D4ED8] focus:outline-none"
+                  required
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <label className="block font-bold text-[#263746] text-[15px] mb-1.5">
+                    {isMr ? 'तंत्रज्ञ / ऑपरेटर नाव:' : 'Technician Name:'}
+                  </label>
+                  <input
+                    type="text"
+                    value={labDraft.technicianName}
+                    onChange={(e) => setLabDraft({ ...labDraft, technicianName: e.target.value })}
+                    placeholder="उदा. प्रवीण पवार (DMLT, B.Sc.)"
+                    className="w-full min-h-[44px] px-3.5 py-2 border border-[#CBD5E1] rounded-xl text-base text-[#263746] focus:ring-2 focus:ring-[#1D4ED8] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-[#263746] text-[15px] mb-1.5">
+                    {isMr ? 'पॅथॉलॉजिस्ट / डॉक्टर:' : 'Pathologist / Doctor:'}
+                  </label>
+                  <input
+                    type="text"
+                    value={labDraft.pathologistName}
+                    onChange={(e) => setLabDraft({ ...labDraft, pathologistName: e.target.value })}
+                    placeholder="उदा. डॉ. प्रवीण पवार / कन्सल्टंट"
+                    className="w-full min-h-[44px] px-3.5 py-2 border border-[#CBD5E1] rounded-xl text-base text-[#263746] focus:ring-2 focus:ring-[#1D4ED8] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <label className="block font-bold text-[#263746] text-[15px] mb-1.5">
+                    {isMr ? 'फोन / मोबाईल नंबर:' : 'Phone / Mobile:'}
+                  </label>
+                  <input
+                    type="text"
+                    value={labDraft.phone}
+                    onChange={(e) => setLabDraft({ ...labDraft, phone: e.target.value })}
+                    placeholder="उदा. +91 98765 43210"
+                    className="w-full min-h-[44px] px-3.5 py-2 border border-[#CBD5E1] rounded-xl text-base text-[#263746] focus:ring-2 focus:ring-[#1D4ED8] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-[#263746] text-[15px] mb-1.5">
+                    {isMr ? 'ईमेल पत्ता:' : 'Email Address:'}
+                  </label>
+                  <input
+                    type="email"
+                    value={labDraft.email}
+                    onChange={(e) => setLabDraft({ ...labDraft, email: e.target.value })}
+                    placeholder="1988pravinpawar@gmail.com"
+                    className="w-full min-h-[44px] px-3.5 py-2 border border-[#CBD5E1] rounded-xl text-base text-[#263746] focus:ring-2 focus:ring-[#1D4ED8] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-bold text-[#263746] text-[15px] mb-1.5">
+                  {isMr ? 'लॅबोरेटरीचा पत्ता:' : 'Laboratory Address:'}
+                </label>
+                <input
+                  type="text"
+                  value={labDraft.address}
+                  onChange={(e) => setLabDraft({ ...labDraft, address: e.target.value })}
+                  placeholder="उदा. पवार हॉस्पिटल समोर, मेन रोड, महाराष्ट्र"
+                  className="w-full min-h-[44px] px-3.5 py-2 border border-[#CBD5E1] rounded-xl text-base text-[#263746] focus:ring-2 focus:ring-[#1D4ED8] focus:outline-none"
+                />
+              </div>
+
+              <div className="pt-3 flex items-center justify-end gap-3 border-t border-[#E9EEF2]">
+                <button
+                  type="button"
+                  onClick={() => setShowEditLabModal(false)}
+                  className="min-h-[44px] px-4 py-2 rounded-xl border border-[#CBD5E1] bg-white hover:bg-[#F1F5F9] font-bold text-base text-[#263746] transition cursor-pointer"
+                >
+                  {isMr ? 'रद्द करा' : 'Cancel'}
+                </button>
+                <button
+                  type="submit"
+                  className="min-h-[46px] flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white font-black text-base shadow-md transition cursor-pointer"
+                >
+                  {labEditSaved ? (
+                    <>
+                      <Check className="w-4 h-4 text-white" />
+                      <span>{isMr ? 'जतन झाले!' : 'Saved!'}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Check className="w-4 h-4 text-white" />
+                      <span>{isMr ? 'माहिती सेव्ह करा' : 'Save Details'}</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </header>
+  );
+};

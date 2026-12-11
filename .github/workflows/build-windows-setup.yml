@@ -1,0 +1,49 @@
+name: Build PathoLab Pro Windows Setup.exe (Win 7-11)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+jobs:
+  build-windows-installer:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install Root Dependencies & Build Web App
+        run: |
+          npm install
+          npm run build
+
+      - name: Prepare Electron Renderer Bundle
+        shell: pwsh
+        run: |
+          if (Test-Path "electron/renderer") { Remove-Item "electron/renderer" -Recurse -Force }
+          Copy-Item "dist" "electron/renderer" -Recurse
+          if (Test-Path "public/icon.ico") { Copy-Item "public/icon.ico" "electron/icon.ico" -Force }
+
+      - name: Install Electron v22 LTS Dependencies
+        working-directory: electron
+        run: npm install
+
+      - name: Build Windows 7/8/10/11 Setup.exe & latest.yml
+        working-directory: electron
+        run: npm run dist:win
+
+      - name: Upload Windows Installer Artifact (.exe + latest.yml)
+        uses: actions/upload-artifact@v4
+        with:
+          name: PathoLab-Pro-Windows-Setup
+          path: |
+            electron/dist-installer/*.exe
+            electron/dist-installer/latest.yml
+            electron/dist-installer/*.blockmap

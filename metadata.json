@@ -1,0 +1,6 @@
+{
+  "name": "PathoLab Pro - रक्त तपासणी व बिलिंग सॉफ्टवेअर",
+  "description": "ब्लड टेस्ट नॉर्मल रेंज, रिझल्ट नोंदणी, क्लिनिकल इंडिकेशन्स, १-क्लिक खर्च/डिस्काउंट कॅल्क्युलेशन आणि विंडोज डेस्कटॉप सपोर्टसह संपूर्ण लॅब व्यवस्थापन प्रणाली.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

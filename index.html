@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="mr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+
+    <script>
+      (function() {
+        // 1. Safely stub Vite HMR WebSocket to satisfy the browser client without errors (HMR is disabled in preview)
+        try {
+          if (typeof window !== 'undefined' && 'WebSocket' in window) {
+            var NativeWebSocket = window.WebSocket;
+            window.WebSocket = function(url, protocols) {
+              var isViteHmr = (protocols === 'vite-hmr') ||
+                (typeof url === 'string' && (url.indexOf('vite') !== -1 || url.indexOf('token=') !== -1 || url.indexOf('24678') !== -1));
+
+              if (isViteHmr) {
+                var listeners = {};
+                var fakeWs = {
+                  binaryType: 'blob',
+                  readyState: 1, // OPEN
+                  OPEN: 1,
+                  CONNECTING: 0,
+                  CLOSING: 2,
+                  CLOSED: 3,
+                  bufferedAmount: 0,
+                  extensions: '',
+                  protocol: 'vite-hmr',
+                  url: url,
+                  send: function() {},
+                  close: function() {},
+                  addEventListener: function(type, listener) {
+                    if (!listeners[type]) listeners[type] = [];
+                    listeners[type].push(listener);
+                    if (type === 'open') {
+                      setTimeout(function() {
+                        try { listener({ type: 'open', target: fakeWs }); } catch (err) {}
+                      }, 0);
+                    }
+                  },
+                  removeEventListener: function(type, listener) {
+                    if (listeners[type]) {
+                      listeners[type] = listeners[type].filter(function(l) { return l !== listener; });
+                    }
+                  },
+                  dispatchEvent: function() { return true; }
+                };
+                return fakeWs;
+              }
+              return new NativeWebSocket(url, protocols);
+            };
+            window.WebSocket.prototype = NativeWebSocket.prototype;
+            window.WebSocket.CONNECTING = NativeWebSocket.CONNECTING || 0;
+            window.WebSocket.OPEN = NativeWebSocket.OPEN || 1;
+            window.WebSocket.CLOSING = NativeWebSocket.CLOSING || 2;
+            window.WebSocket.CLOSED = NativeWebSocket.CLOSED || 3;
+          }
+        } catch (e) {}
+
+        // 2. Safe retry helper that NEVER deletes localStorage/IndexedDB patient data
+        function cleanupSwAndCaches() {
+          var jobs = [];
+          try {
+            if ('serviceWorker' in navigator) {
+              jobs.push(
+                navigator.serviceWorker.getRegistrations().then(function(regs) {
+                  return Promise.all(regs.map(function(r) { return r.unregister(); }));
+                }).catch(function() {})
+              );
+            }
+            if ('caches' in window && caches && typeof caches.keys === 'function') {
+              jobs.push(
+                caches.keys().then(function(keys) {
+                  return Promise.all(keys.map(function(k) { return caches.delete(k); }));
+                }).catch(function() {})
+              );
+            }
+          } catch (err) {}
+          return Promise.all(jobs);
+        }
+
+        window.__patholabSafeRetry = function() {
+          try { sessionStorage.removeItem('patholab_script_retry'); } catch (err) {}
+          cleanupSwAndCaches().finally(function() {
+            location.reload();
+          });
+        };
+
+        // Clean up any stale dev Service Worker proactively on Vite dev server loads
+        if (location.protocol === 'http:' || location.protocol === 'https:') {
+          try {
+            if ('serviceWorker' in navigator) {
+              navigator.serviceWorker.getRegistrations().then(function(regs) {
+                regs.forEach(function(r) {
+                  var scriptUrl = (r.active && r.active.scriptURL) || (r.waiting && r.waiting.scriptURL) || (r.installing && r.installing.scriptURL) || '';
+                  if (scriptUrl.indexOf('dev-sw') !== -1 || document.querySelector('script[src*="/src/main.tsx"], script[src*="@vite/client"]')) {
+                    r.unregister();
+                  }
+                });
+              }).catch(function() {});
+            }
+          } catch (err) {}
+        }
+
+        function renderFatalErrorBox(container, titleText) {
+          var safeMsg = String(titleText || 'Unknown error').replace(/[<>&"']/g, function(c) {
+            return ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&#39;' })[c];
+          });
+          container.innerHTML = '<div style="background:#7f1d1d;color:#fee2e2;padding:12px 16px;border-radius:12px;max-width:420px;margin-top:10px;font-size:12px;text-align:left;">' +
+            '<strong>त्रुटी:</strong> ' + safeMsg +
+            '<div style="margin-top:6px;color:#fecaca;font-size:11px;">तुमचा रुग्ण, टेस्ट व बिलाचा डेटा सुरक्षित आहे.</div>' +
+            '<button onclick="window.__patholabSafeRetry()" style="margin-top:10px;padding:7px 14px;background:#0284c7;color:#fff;border:none;border-radius:6px;font-weight:bold;cursor:pointer;">पुन्हा प्रयत्न करा (Safe Reload)</button>' +
+            '</div>';
+        }
+
+        // 3. Catch and ignore any stray Vite HMR WebSocket rejections / errors
+        window.addEventListener('unhandledrejection', function(e) {
+          var msg = (e && e.reason) ? (e.reason.message || String(e.reason)) : '';
+          if (msg.indexOf('WebSocket') !== -1 || msg.indexOf('vite') !== -1 || msg.indexOf('createWebSocketModuleRunnerTransport') !== -1) {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+          }
+        }, true);
+
+        // 4. Global crash handler (ignoring WebSocket, Vite client, and non-fatal resource load events)
+        var scriptRetryCount = 0;
+        window.addEventListener('error', function(e) {
+          if (!e) return;
+
+          var isScriptErrorEvent = (typeof ErrorEvent !== 'undefined' && e instanceof ErrorEvent) || e.target === window;
+          if (!isScriptErrorEvent && e.target && e.target !== window) {
+            var tag = (e.target.tagName || '').toUpperCase();
+            var srcUrl = e.target.src || e.target.href || '';
+            if (
+              srcUrl.indexOf('@vite/client') !== -1 ||
+              srcUrl.indexOf('vite-plugin-pwa') !== -1 ||
+              srcUrl.indexOf('registerSW') !== -1 ||
+              srcUrl.indexOf('dev-sw') !== -1
+            ) {
+              e.preventDefault();
+              e.stopImmediatePropagation();
+              return;
+            }
+            // Ignore non-fatal asset/stylesheet/icon/manifest load failures (e.g. offline Google Fonts or iframe manifest)
+            if (tag !== 'SCRIPT') {
+              return;
+            }
+
+            // Bounded automatic retry for transient dev-server boot / stale SW failures on entry script
+            if (srcUrl.indexOf('/src/main.tsx') !== -1 && scriptRetryCount < 2 && !window.__PATHOLAB_BOOTED__) {
+              scriptRetryCount++;
+              e.preventDefault();
+              e.stopImmediatePropagation();
+              var retryDelay = scriptRetryCount === 1 ? 800 : 1800;
+              cleanupSwAndCaches().finally(function() {
+                setTimeout(function() {
+                  if (window.__PATHOLAB_BOOTED__) return;
+                  var s = document.createElement('script');
+                  s.type = 'module';
+                  s.src = '/src/main.tsx?retry=' + scriptRetryCount + '&t=' + Date.now();
+                  (document.body || document.head).appendChild(s);
+                }, retryDelay);
+              });
+              return;
+            }
+
+            var scriptMsg = 'Failed to load script' + (srcUrl ? ': ' + srcUrl : '');
+            console.error('PathoLab Error:', scriptMsg);
+            var scriptLoader = document.getElementById('initial-loader-msg');
+            if (scriptLoader) {
+              renderFatalErrorBox(scriptLoader, scriptMsg);
+            }
+            return;
+          }
+
+          var msg = (e && e.message) ? String(e.message) : '';
+          var file = (e && e.filename) ? String(e.filename) : '';
+          if (
+            msg.indexOf('WebSocket') !== -1 ||
+            msg.indexOf('vite') !== -1 ||
+            msg.indexOf('createWebSocketModuleRunnerTransport') !== -1 ||
+            file.indexOf('@vite/client') !== -1 ||
+            file.indexOf('vite-plugin-pwa') !== -1
+          ) {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            return;
+          }
+
+          var errDetail = e.error || (msg ? msg + (file ? ' (' + file + (e.lineno ? ':' + e.lineno : '') + ')' : '') : '');
+          if (!errDetail) return;
+
+          console.error('PathoLab Error:', errDetail);
+          var loader = document.getElementById('initial-loader-msg');
+          if (loader) {
+            renderFatalErrorBox(loader, msg || (e.error && e.error.message) || 'Script error');
+          }
+        }, true);
+      })();
+    </script>
+    <title>PathoLab Pro v3.4 - रक्त तपासणी व बिलिंग सॉफ्टवेअर</title>
+    <meta name="description" content="ब्लड टेस्ट नॉर्मल रेंज, रिझल्ट नोंदणी, क्लिनिकल इंडिकेशन्स, १-क्लिक खर्च/डिस्काउंट कॅल्क्युलेशन आणि विंडोज डेस्कटॉप सपोर्टसह संपूर्ण लॅब व्यवस्थापन प्रणाली." />
+    <meta property="og:title" content="PathoLab Pro v3.4 - रक्त तपासणी व बिलिंग सॉफ्टवेअर" />
+    <meta property="og:description" content="ब्लड टेस्ट नॉर्मल रेंज, रिझल्ट नोंदणी, क्लिनिकल इंडिकेशन्स, १-क्लिक खर्च/डिस्काउंट कॅल्क्युलेशन आणि विंडोज डेस्कटॉप सपोर्टसह संपूर्ण लॅब व्यवस्थापन प्रणाली." />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="theme-color" content="#17324D" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="PathoLabPro" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Mukta:wght@400;500;600;700;800&family=Noto+Sans+Devanagari:wght@400;500;600;700;800&family=Noto+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  </head>
+  <body class="bg-[#F3F6F8] text-[#263746] antialiased selection:bg-[#0F766E] selection:text-white">
+    <div id="root">
+      <!-- Visible loading state so the screen is NEVER blank while React mounts -->
+      <div style="min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; background: #17324D; color: #FFFFFF; font-family: 'Noto Sans Devanagari', 'Mukta', 'Noto Sans', system-ui, sans-serif; padding: 24px; text-align: center;">
+        <div style="width: 56px; height: 56px; border-radius: 16px; background: linear-gradient(135deg, #0284c7, #4f46e5); display: flex; align-items: center; justify-content: center; margin-bottom: 16px; box-shadow: 0 10px 25px rgba(2, 132, 199, 0.4); font-size: 28px;">
+          🔬
+        </div>
+        <h2 style="font-size: 20px; font-weight: 800; margin: 0 0 6px 0; letter-spacing: -0.02em;">PathoLab Pro</h2>
+        <p style="font-size: 13px; color: #94a3b8; margin: 0 0 16px 0;">रक्त तपासणी व बिलिंग सॉफ्टवेअर लोड होत आहे...</p>
+        <div id="initial-loader-msg" style="display: flex; flex-direction: column; align-items: center;">
+          <div style="width: 32px; height: 32px; border: 3px solid rgba(255,255,255,0.15); border-top-color: #38bdf8; border-radius: 50%; animation: spin 0.8s linear infinite;"></div>
+        </div>
+        <style>@keyframes spin { to { transform: rotate(360deg); } }</style>
+      </div>
+    </div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

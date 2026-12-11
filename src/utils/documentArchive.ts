@@ -1,0 +1,889 @@
+import {
+  LabInvoice,
+  LabSettings,
+  PatientLabReport,
+  PrintPageSettings,
+  TestParameter,
+} from '../types/pathology';
+import { ARCHIVE_WRITE_LOG_KEY, BASE_STORAGE_KEYS, IDB_NAME, IDB_STORE, resolveTenantStorageKey } from './storageKeys';
+import { getStoredPrintPageSettings, getStoredSignatories, saveSettings, syncInvoiceFromReport } from './storage';
+import { paginateReportResults } from './reportPagination';
+import { generateInvoicePdf, generateVectorPdfReport, mergePdfDocuments } from './pdfReportGenerator';
+import { generateWordBillDocx, generateWordReportDocx } from './wordReportGenerator';
+
+const ARCHIVE_DIR_HANDLE_IDB_KEY = '__patholab_fs_archive_dir_handle_v1';
+const PDF_AUTOSAVE_SIGS_KEY = 'patholab_pdf_autosave_sigs_v1';
+
+export const ARCHIVE_MONTH_FOLDERS = [
+  '01_January',
+  '02_February',
+  '03_March',
+  '04_April',
+  '05_May',
+  '06_June',
+  '07_July',
+  '08_August',
+  '09_September',
+  '10_October',
+  '11_November',
+  '12_December',
+] as const;
+
+export function sanitizeArchiveFilename(filename: string): string {
+  return String(filename || 'PathoLab_Document.bin')
+    .replace(/[<>:"/\\|?*\x00-\x1F]+/g, '_')
+    .replace(/\s+/g, '_')
+    .slice(0, 160);
+}
+
+/**
+ * Option A Lazy Path Resolver:
+ * Computes [Year, MonthFolder, YYYY-MM-DD] WITHOUT pre-creating any folders on disk.
+ * Folders are created ONLY at the moment a real non-empty document is saved.
+ */
+export function buildLazyDateRelativeSegments(dateStr?: string): {
+  year: string;
+  monthFolder: string;
+  dateFolder: string;
+} {
+  const cleanDate = /^\d{4}-\d{2}-\d{2}$/.test(String(dateStr || '').trim())
+    ? String(dateStr).trim()
+    : new Date().toISOString().slice(0, 10);
+  const year = cleanDate.slice(0, 4);
+  const mNum = Math.max(1, Math.min(12, parseInt(cleanDate.slice(5, 7), 10) || 1));
+  const monthFolder = ARCHIVE_MONTH_FOLDERS[mNum - 1];
+  return { year, monthFolder, dateFolder: cleanDate };
+}
+
+export function buildLazyArchiveRelativePath(dateStr: string | undefined, filename: string): string {
+  const { year, monthFolder, dateFolder } = buildLazyDateRelativeSegments(dateStr);
+  return `${year}/${monthFolder}/${dateFolder}/${sanitizeArchiveFilename(filename)}`;
+}
+
+export interface ArchiveWriteLogEntry {
+  id: string;
+  savedAt: string;
+  kind: 'report-docx' | 'report-pdf' | 'bill-docx' | 'bill-pdf';
+  filename: string;
+  relativePath: string;
+  fullPath?: string;
+  bytes: number;
+  mode: 'electron-atomic' | 'browser-fs-atomic' | 'browser-download' | 'skipped-no-folder' | 'error';
+  message?: string;
+}
+
+function computeQuickByteSignature(bytes: Uint8Array): string {
+  let hash = 2166136261;
+  const step = Math.max(1, Math.floor(bytes.length / 128));
+  for (let i = 0; i < bytes.length; i += step) {
+    hash ^= bytes[i];
+    hash = Math.imul(hash, 16777619);
+  }
+  return `${bytes.length}:${(hash >>> 0).toString(16)}`;
+}
+
+function hasAlreadyAutoDownloadedSignature(filename: string, sig: string): boolean {
+  try {
+    if (typeof localStorage === 'undefined') return false;
+    const raw = localStorage.getItem(resolveTenantStorageKey(PDF_AUTOSAVE_SIGS_KEY));
+    if (!raw) return false;
+    const map = JSON.parse(raw) as Record<string, string>;
+    return map[filename] === sig;
+  } catch {
+    return false;
+  }
+}
+
+function markAutoDownloadedSignature(filename: string, sig: string): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const key = resolveTenantStorageKey(PDF_AUTOSAVE_SIGS_KEY);
+    const raw = localStorage.getItem(key);
+    const map: Record<string, string> = raw ? JSON.parse(raw) : {};
+    map[filename] = sig;
+    // Cap stored keys to latest 150
+    const entries = Object.entries(map);
+    const trimmed = entries.length > 150 ? Object.fromEntries(entries.slice(entries.length - 150)) : map;
+    localStorage.setItem(key, JSON.stringify(trimmed));
+  } catch {
+    // ignore
+  }
+}
+
+function triggerBrowserFileDownload(bytes: Uint8Array, filename: string, mimeType: string = 'application/pdf'): boolean {
+  try {
+    if (typeof document === 'undefined' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+      return false;
+    }
+    const copy = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+    const blob = new Blob([copy], { type: mimeType });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function getArchiveWriteLogs(): ArchiveWriteLogEntry[] {
+  try {
+    if (typeof localStorage === 'undefined') return [];
+    const raw = localStorage.getItem(ARCHIVE_WRITE_LOG_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function appendArchiveWriteLog(entry: ArchiveWriteLogEntry): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const prev = getArchiveWriteLogs();
+    localStorage.setItem(ARCHIVE_WRITE_LOG_KEY, JSON.stringify([entry, ...prev].slice(0, 60)));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+async function storeBrowserDirHandle(handle: unknown): Promise<void> {
+  try {
+    if (typeof indexedDB === 'undefined') return;
+    const req = indexedDB.open(IDB_NAME, 1);
+    await new Promise<void>((resolve) => {
+      req.onupgradeneeded = () => {
+        if (!req.result.objectStoreNames.contains(IDB_STORE)) {
+          req.result.createObjectStore(IDB_STORE);
+        }
+      };
+      req.onsuccess = () => {
+        const db = req.result;
+        const tx = db.transaction(IDB_STORE, 'readwrite');
+        tx.objectStore(IDB_STORE).put(handle, ARCHIVE_DIR_HANDLE_IDB_KEY);
+        tx.oncomplete = () => {
+          db.close();
+          resolve();
+        };
+        tx.onerror = () => {
+          db.close();
+          resolve();
+        };
+      };
+      req.onerror = () => resolve();
+    });
+  } catch {
+    // ignore
+  }
+}
+
+export async function getStoredBrowserDirHandle(): Promise<any | null> {
+  try {
+    if (typeof indexedDB === 'undefined') return null;
+    const req = indexedDB.open(IDB_NAME, 1);
+    return await new Promise<any | null>((resolve) => {
+      req.onupgradeneeded = () => {
+        if (!req.result.objectStoreNames.contains(IDB_STORE)) {
+          req.result.createObjectStore(IDB_STORE);
+        }
+      };
+      req.onsuccess = () => {
+        const db = req.result;
+        const tx = db.transaction(IDB_STORE, 'readonly');
+        const getReq = tx.objectStore(IDB_STORE).get(ARCHIVE_DIR_HANDLE_IDB_KEY);
+        getReq.onsuccess = () => {
+          const val = getReq.result || null;
+          db.close();
+          resolve(val);
+        };
+        getReq.onerror = () => {
+          db.close();
+          resolve(null);
+        };
+      };
+      req.onerror = () => resolve(null);
+    });
+  } catch {
+    return null;
+  }
+}
+
+export async function pickArchiveRootFolder(): Promise<{
+  ok: boolean;
+  label?: string;
+  folderPath?: string;
+  error?: string;
+}> {
+  if (typeof window === 'undefined') return { ok: false, error: 'NO_WINDOW' };
+  const desktop = (window as unknown as {
+    patholabDesktop?: { selectArchiveFolder?: () => Promise<{ canceled: boolean; folderPath?: string }> };
+  }).patholabDesktop;
+
+  if (desktop?.selectArchiveFolder) {
+    const res = await desktop.selectArchiveFolder();
+    if (res.canceled || !res.folderPath) return { ok: false };
+    return { ok: true, label: res.folderPath, folderPath: res.folderPath };
+  }
+
+  const win = window as unknown as {
+    showDirectoryPicker?: (opts?: { mode?: 'read' | 'readwrite' }) => Promise<any>;
+  };
+  if (typeof win.showDirectoryPicker === 'function') {
+    try {
+      const handle = await win.showDirectoryPicker({ mode: 'readwrite' });
+      await storeBrowserDirHandle(handle);
+      return {
+        ok: true,
+        label: `Browser Folder: ${handle.name || 'Selected Archive'}`,
+        folderPath: handle.name || 'BrowserArchive',
+      };
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Folder selection cancelled';
+      return { ok: false, error: msg };
+    }
+  }
+
+  return {
+    ok: false,
+    error: 'Browser folder picker unsupported here; documents will download cleanly when clicked.',
+  };
+}
+
+export async function openArchiveRootFolder(configuredPath?: string): Promise<void> {
+  if (typeof window === 'undefined') return;
+  const desktop = (window as unknown as {
+    patholabDesktop?: { openArchiveFolder?: (p?: string) => Promise<unknown> };
+  }).patholabDesktop;
+  if (desktop?.openArchiveFolder) {
+    await desktop.openArchiveFolder(configuredPath);
+  }
+}
+
+export async function saveDocumentLazilyToArchive(params: {
+  settings: LabSettings;
+  dateStr?: string;
+  filename: string;
+  bytes: Uint8Array;
+  kind: ArchiveWriteLogEntry['kind'];
+  requestPermissionIfNeeded?: boolean;
+  allowBrowserDownloadFallback?: boolean;
+  forceBrowserDownload?: boolean;
+}): Promise<{ ok: boolean; mode: ArchiveWriteLogEntry['mode']; relativePath: string; fullPath?: string; error?: string }> {
+  const {
+    settings,
+    dateStr,
+    filename,
+    bytes,
+    kind,
+    requestPermissionIfNeeded = false,
+    allowBrowserDownloadFallback = false,
+    forceBrowserDownload = false,
+  } = params;
+  const safeName = sanitizeArchiveFilename(filename);
+  const relativePath = buildLazyArchiveRelativePath(dateStr, safeName);
+
+  // Rule: Never create empty directories if there are zero bytes to save
+  if (!bytes || bytes.length === 0) {
+    return { ok: false, mode: 'error', relativePath, error: 'EMPTY_DOCUMENT_BYTES' };
+  }
+
+  if (typeof window !== 'undefined') {
+    const desktop = (window as unknown as {
+      patholabDesktop?: {
+        saveDocumentAtomic?: (payload: {
+          rootFolder?: string;
+          dateStr?: string;
+          filename: string;
+          dataBytes: number[];
+        }) => Promise<{ ok: boolean; filePath?: string; relativePath?: string; error?: string }>;
+      };
+    }).patholabDesktop;
+
+    if (desktop?.saveDocumentAtomic) {
+      try {
+        const res = await desktop.saveDocumentAtomic({
+          rootFolder: settings.v4PilotConfig?.archiveFolderPath || '',
+          dateStr,
+          filename: safeName,
+          dataBytes: Array.from(bytes),
+        });
+        if (res.ok) {
+          appendArchiveWriteLog({
+            id: `arc-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+            savedAt: new Date().toISOString(),
+            kind,
+            filename: safeName,
+            relativePath: res.relativePath || relativePath,
+            fullPath: res.filePath,
+            bytes: bytes.length,
+            mode: 'electron-atomic',
+          });
+          return {
+            ok: true,
+            mode: 'electron-atomic',
+            relativePath: res.relativePath || relativePath,
+            fullPath: res.filePath,
+          };
+        }
+        appendArchiveWriteLog({
+          id: `arc-${Date.now()}`,
+          savedAt: new Date().toISOString(),
+          kind,
+          filename: safeName,
+          relativePath,
+          bytes: bytes.length,
+          mode: 'error',
+          message: res.error,
+        });
+        return { ok: false, mode: 'error', relativePath, error: res.error };
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        return { ok: false, mode: 'error', relativePath, error: msg };
+      }
+    }
+
+    // Browser File System Access API (Chrome/Edge HTTPS or localhost): createWritable() is atomic swap-on-close
+    try {
+      const rootHandle = await getStoredBrowserDirHandle();
+      if (rootHandle && typeof rootHandle.getDirectoryHandle === 'function') {
+        let perm = await rootHandle.queryPermission?.({ mode: 'readwrite' });
+        if (perm !== 'granted' && requestPermissionIfNeeded && typeof rootHandle.requestPermission === 'function') {
+          perm = await rootHandle.requestPermission({ mode: 'readwrite' });
+        }
+        if (perm === 'granted') {
+          const { year, monthFolder, dateFolder } = buildLazyDateRelativeSegments(dateStr);
+          const yrDir = await rootHandle.getDirectoryHandle(year, { create: true });
+          const moDir = await yrDir.getDirectoryHandle(monthFolder, { create: true });
+          const dayDir = await moDir.getDirectoryHandle(dateFolder, { create: true });
+          const fileHandle = await dayDir.getFileHandle(safeName, { create: true });
+          const writable = await fileHandle.createWritable();
+          await writable.write(bytes);
+          await writable.close();
+
+          appendArchiveWriteLog({
+            id: `arc-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+            savedAt: new Date().toISOString(),
+            kind,
+            filename: safeName,
+            relativePath,
+            fullPath: `${rootHandle.name || 'Archive'}/${relativePath}`,
+            bytes: bytes.length,
+            mode: 'browser-fs-atomic',
+          });
+          return {
+            ok: true,
+            mode: 'browser-fs-atomic',
+            relativePath,
+            fullPath: `${rootHandle.name || 'Archive'}/${relativePath}`,
+          };
+        }
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      appendArchiveWriteLog({
+        id: `arc-${Date.now()}`,
+        savedAt: new Date().toISOString(),
+        kind,
+        filename: safeName,
+        relativePath,
+        bytes: bytes.length,
+        mode: 'error',
+        message: msg,
+      });
+      return { ok: false, mode: 'error', relativePath, error: msg };
+    }
+  }
+
+  if (allowBrowserDownloadFallback && (kind === 'report-pdf' || kind === 'bill-pdf')) {
+    const sig = computeQuickByteSignature(bytes);
+    if (!forceBrowserDownload && hasAlreadyAutoDownloadedSignature(safeName, sig)) {
+      return {
+        ok: true,
+        mode: 'browser-download',
+        relativePath,
+        fullPath: `PC Downloads/${safeName} (Already Saved)`,
+      };
+    }
+    const downloaded = triggerBrowserFileDownload(bytes, safeName, 'application/pdf');
+    if (downloaded) {
+      markAutoDownloadedSignature(safeName, sig);
+      appendArchiveWriteLog({
+        id: `arc-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        savedAt: new Date().toISOString(),
+        kind,
+        filename: safeName,
+        relativePath,
+        fullPath: `PC Downloads/${safeName}`,
+        bytes: bytes.length,
+        mode: 'browser-download',
+        message: 'Auto-saved PDF directly to PC Downloads (just like Daily JSON Auto-Backup).',
+      });
+      return {
+        ok: true,
+        mode: 'browser-download',
+        relativePath,
+        fullPath: `PC Downloads/${safeName}`,
+      };
+    }
+  }
+
+  appendArchiveWriteLog({
+    id: `arc-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    savedAt: new Date().toISOString(),
+    kind,
+    filename: safeName,
+    relativePath,
+    bytes: bytes.length,
+    mode: 'skipped-no-folder',
+    message: 'Select archive root folder in Settings -> 3C to auto-write files to disk.',
+  });
+  return { ok: false, mode: 'skipped-no-folder', relativePath };
+}
+
+function isReportCbcTestItem(r: { category: string; testId: string; testName: string }): boolean {
+  if (r.testId === 'cbc-esr') return false;
+  return (
+    r.category === 'Complete Blood Count (CBC)' ||
+    r.testId.startsWith('cbc-') ||
+    r.testName.toLowerCase().includes('cbc')
+  );
+}
+
+function buildReportBillRows(report: PatientLabReport, invoice: LabInvoice) {
+  const cbcTests = (report.results || []).filter(isReportCbcTestItem);
+  const nonCbc = (report.results || []).filter((r) => !isReportCbcTestItem(r));
+  const billRows: Array<{ srNo: number; name: string; subtext?: string; rate: number; qty: number; amount: number }> = [];
+  let sr = 1;
+  if (cbcTests.length > 1) {
+    const fee = report.billing?.cbcPackageFee !== undefined ? report.billing.cbcPackageFee : 350;
+    billRows.push({
+      srNo: sr++,
+      name: 'Complete Blood Count (CBC Profile)',
+      subtext: `Hemogram Profile (${cbcTests.length} parameters)`,
+      rate: fee,
+      qty: 1,
+      amount: fee,
+    });
+  } else if (cbcTests.length === 1) {
+    billRows.push({ srNo: sr++, name: cbcTests[0].testName, rate: cbcTests[0].fee || 0, qty: 1, amount: cbcTests[0].fee || 0 });
+  }
+  nonCbc.forEach((t) => {
+    billRows.push({ srNo: sr++, name: t.testName, rate: t.fee || 0, qty: 1, amount: t.fee || 0 });
+  });
+  return {
+    billRows,
+    amountInWords: `Rupees ${Math.round(invoice.netPayable || 0)} Only`,
+  };
+}
+
+/**
+ * Non-blocking Auto-Archive & PC PDF Auto-Save runner called after Report Save / Payment Save:
+ * Never mutates historical report or billing data and never blocks UI state.
+ */
+export async function autoArchivePatientDocuments(params: {
+  report: PatientLabReport;
+  invoice?: LabInvoice;
+  settings: LabSettings;
+  testMasters: TestParameter[];
+  pageConfig?: PrintPageSettings;
+  forceDownload?: boolean;
+}): Promise<{
+  savedCount: number;
+  pdfSavedCount: number;
+  modes: ArchiveWriteLogEntry['mode'][];
+}> {
+  const { report, invoice, settings, testMasters, forceDownload = false } = params;
+  const pilot = settings.v4PilotConfig;
+  const pdfDailyEnabled = settings.autoPdfBackupDaily !== false;
+  const allowWord = Boolean(pilot?.experimentalModeEnabled && pilot?.autoSaveWordReport && (pilot.autoSaveFormat === 'docx' || pilot.autoSaveFormat === 'both'));
+  const allowPdf = Boolean(
+    pdfDailyEnabled || (pilot?.experimentalModeEnabled && pilot?.autoSavePdfReport && (pilot.autoSaveFormat === 'pdf' || pilot.autoSaveFormat === 'both'))
+  );
+  const allowBill = Boolean(pilot?.experimentalModeEnabled && pilot?.autoSaveBillDocument);
+  const allowBrowserPdfDownload = Boolean(
+    settings.autoDownloadDailyPdfFile !== false && (pilot?.autoDownloadPdfToPc ?? true)
+  );
+
+  let savedCount = 0;
+  let pdfSavedCount = 0;
+  const modes: ArchiveWriteLogEntry['mode'][] = [];
+
+  if (!allowWord && !allowPdf && !allowBill) {
+    return { savedCount: 0, pdfSavedCount: 0, modes: [] };
+  }
+
+  const pageConfig = {
+    ...getStoredPrintPageSettings(),
+    ...(report.pageSettings || {}),
+    ...(params.pageConfig || {}),
+  };
+  const storedSignatories = getStoredSignatories().filter((s) => s.active);
+  const selectedSignatoryIds =
+    report.selectedSignatoryIds && report.selectedSignatoryIds.length > 0
+      ? report.selectedSignatoryIds
+      : storedSignatories.filter((s) => s.defaultSelected !== false).map((s) => s.id);
+  const leaveBlankSignature = Boolean(report.leaveBlankSignatureSpace ?? settings.leaveBlankSignatureSpace);
+  const technicianName = report.technicianName || settings.technicianName || 'Pravin Pawar (DMLT)';
+  const pathologistName = report.pathologistName || settings.pathologistName || 'Dr. S. M. Kulkarni';
+  const pathologistDegree = settings.pathologistDegree || 'M.B.B.S., M.D. (Pathology)';
+  const dateStr = report.patient?.reportDate || report.patient?.sampleCollectionDate || new Date().toISOString().slice(0, 10);
+
+  const activeResults = (report.results || []).filter(
+    (r) => r.printIncluded !== false && r.result && r.result.trim() !== '' && r.result.trim() !== '-'
+  );
+
+  // Build grouped categories & paginate ONLY when results exist
+  if (activeResults.length > 0 && (allowWord || allowPdf)) {
+    const map = new Map<string, typeof activeResults>();
+    activeResults.forEach((r) => {
+      const cat = r.category || 'Clinical Investigations';
+      if (!map.has(cat)) map.set(cat, []);
+      map.get(cat)!.push(r);
+    });
+    const grouped = Array.from(map.entries()).map(([category, tests]) => ({ category, tests }));
+    const pages = paginateReportResults(grouped, pageConfig, report.pageShifts);
+
+    if (allowWord) {
+      try {
+        const docxOut = await generateWordReportDocx({
+          report,
+          settings,
+          testMasters,
+          pages,
+          pageConfig,
+          reportStatus: report.reportStatus || 'Draft',
+          isDuplicateCopy: Boolean(report.isDuplicateCopy),
+          storedSignatories,
+          selectedSignatoryIds,
+          leaveBlankSignature,
+          technicianName,
+          pathologistName,
+          pathologistDegree,
+        });
+        const res = await saveDocumentLazilyToArchive({
+          settings,
+          dateStr,
+          filename: docxOut.filename,
+          bytes: docxOut.bytes,
+          kind: 'report-docx',
+        });
+        if (res.ok) {
+          savedCount++;
+          modes.push(res.mode);
+        }
+      } catch (err) {
+        console.warn('Auto-archive Word report skipped:', err);
+      }
+    }
+
+    if (allowPdf) {
+      try {
+        const pdfOut = await generateVectorPdfReport({
+          report,
+          settings,
+          testMasters,
+          pages,
+          pageConfig,
+          reportStatus: report.reportStatus || 'Draft',
+          isDuplicateCopy: Boolean(report.isDuplicateCopy),
+          storedSignatories,
+          selectedSignatoryIds,
+          leaveBlankSignature,
+          technicianName,
+          pathologistName,
+          pathologistDegree,
+        });
+        const res = await saveDocumentLazilyToArchive({
+          settings,
+          dateStr,
+          filename: pdfOut.filename,
+          bytes: pdfOut.bytes,
+          kind: 'report-pdf',
+          allowBrowserDownloadFallback: allowBrowserPdfDownload,
+          forceBrowserDownload: forceDownload,
+        });
+        if (res.ok) {
+          savedCount++;
+          pdfSavedCount++;
+          modes.push(res.mode);
+        }
+      } catch (err) {
+        console.warn('Auto-archive PDF report skipped:', err);
+      }
+    }
+  }
+
+  if (allowBill) {
+    try {
+      const inv = invoice || syncInvoiceFromReport(report);
+      const { billRows, amountInWords } = buildReportBillRows(report, inv);
+      if (pilot?.autoSaveFormat === 'docx' || pilot?.autoSaveFormat === 'both') {
+        const billDocx = await generateWordBillDocx({
+          report,
+          invoice: inv,
+          settings,
+          billRows,
+          amountInWords,
+        });
+        const res = await saveDocumentLazilyToArchive({
+          settings,
+          dateStr: inv.billDate || dateStr,
+          filename: billDocx.filename,
+          bytes: billDocx.bytes,
+          kind: 'bill-docx',
+        });
+        if (res.ok) {
+          savedCount++;
+          modes.push(res.mode);
+        }
+      }
+      if (allowPdf || pilot?.autoSaveFormat === 'pdf' || pilot?.autoSaveFormat === 'both') {
+        const billPdf = await generateInvoicePdf({
+          report,
+          invoice: inv,
+          settings,
+          billRows,
+          amountInWords,
+          pageConfig,
+        });
+        const res = await saveDocumentLazilyToArchive({
+          settings,
+          dateStr: inv.billDate || dateStr,
+          filename: billPdf.filename,
+          bytes: billPdf.bytes,
+          kind: 'bill-pdf',
+          allowBrowserDownloadFallback: allowBrowserPdfDownload && activeResults.length === 0,
+          forceBrowserDownload: forceDownload && activeResults.length === 0,
+        });
+        if (res.ok) {
+          savedCount++;
+          pdfSavedCount++;
+          modes.push(res.mode);
+        }
+      }
+    } catch (err) {
+      console.warn('Auto-archive bill skipped:', err);
+    }
+  }
+
+  return { savedCount, pdfSavedCount, modes };
+}
+
+/**
+ * Daily Auto-PDF Backup (Exact Counterpart to Daily JSON Auto-Backup):
+ * Saves all filled reports for targetDate (default today) onto the PC:
+ * - In Electron / FS Folder: writes individual atomic Year/Month/Date/*.pdf files.
+ * - In Browser Downloads mode: combines multiple reports into ONE clean multi-page daily PDF (avoiding browser multi-download popups).
+ */
+export async function executeDailyPdfBackup(params: {
+  reports: PatientLabReport[];
+  settings: LabSettings;
+  testMasters: TestParameter[];
+  targetDate?: string;
+  triggerDownload?: boolean;
+  forceDownload?: boolean;
+}): Promise<{
+  success: boolean;
+  date: string;
+  reportCount: number;
+  mode: ArchiveWriteLogEntry['mode'] | 'none';
+  filename?: string;
+}> {
+  const {
+    reports,
+    settings,
+    testMasters,
+    targetDate,
+    triggerDownload = true,
+    forceDownload = false,
+  } = params;
+  const dateStr = targetDate || new Date().toISOString().slice(0, 10);
+
+  const eligibleReports = (reports || []).filter((r) => {
+    const softDeleted = Boolean((r as { isDeleted?: boolean; deletedAt?: string }).isDeleted || (r as { deletedAt?: string }).deletedAt);
+    if (softDeleted || r.reportStatus === 'Cancelled') return false;
+    const repDate = r.patient?.reportDate || r.patient?.sampleCollectionDate || r.createdAt?.slice(0, 10);
+    if (repDate !== dateStr) return false;
+    return (r.results || []).some(
+      (res) => res.printIncluded !== false && res.result && res.result.trim() !== '' && res.result.trim() !== '-'
+    );
+  });
+
+  if (eligibleReports.length === 0) {
+    return { success: true, date: dateStr, reportCount: 0, mode: 'none' };
+  }
+
+  const desktop =
+    typeof window !== 'undefined'
+      ? (window as unknown as { patholabDesktop?: { saveDocumentAtomic?: unknown } }).patholabDesktop
+      : undefined;
+  const browserHandle = await getStoredBrowserDirHandle();
+  const hasDirectDiskWriter = Boolean(
+    desktop?.saveDocumentAtomic ||
+      (browserHandle &&
+        typeof browserHandle.queryPermission === 'function' &&
+        (await browserHandle.queryPermission({ mode: 'readwrite' })) === 'granted')
+  );
+
+  const pageBase = getStoredPrintPageSettings();
+  const storedSignatories = getStoredSignatories().filter((s) => s.active);
+  let lastMode: ArchiveWriteLogEntry['mode'] | 'none' = 'none';
+  let lastFilename: string | undefined;
+
+  if (hasDirectDiskWriter) {
+    let written = 0;
+    for (const rep of eligibleReports) {
+      const res = await autoArchivePatientDocuments({
+        report: rep,
+        settings,
+        testMasters,
+        pageConfig: { ...pageBase, ...(rep.pageSettings || {}) },
+        forceDownload,
+      });
+      if (res.pdfSavedCount > 0) {
+        written++;
+        lastMode = res.modes.find((m) => m === 'electron-atomic' || m === 'browser-fs-atomic') || res.modes[0] || lastMode;
+      }
+    }
+    try {
+      const pdfMarkerKey = resolveTenantStorageKey(BASE_STORAGE_KEYS.LAST_DAILY_PDF_BACKUP);
+      if (typeof localStorage !== 'undefined') localStorage.setItem(pdfMarkerKey, dateStr);
+      saveSettings({ ...settings, lastDailyPdfBackupDate: dateStr });
+    } catch {
+      // ignore
+    }
+    return { success: written > 0, date: dateStr, reportCount: written, mode: lastMode };
+  }
+
+  // Standard Browser Downloads mode: merge all daily reports into ONE clean multi-page daily PDF (or 1 single report PDF)
+  if (!triggerDownload) {
+    return { success: true, date: dateStr, reportCount: 0, mode: 'skipped-no-folder' };
+  }
+
+  const pdfChunks: Uint8Array[] = [];
+  let singleFilename = `PathoLab_Daily_Reports_${dateStr}.pdf`;
+
+  for (const rep of eligibleReports) {
+    const activeResults = (rep.results || []).filter(
+      (r) => r.printIncluded !== false && r.result && r.result.trim() !== '' && r.result.trim() !== '-'
+    );
+    if (activeResults.length === 0) continue;
+    const map = new Map<string, typeof activeResults>();
+    activeResults.forEach((r) => {
+      const cat = r.category || 'Clinical Investigations';
+      if (!map.has(cat)) map.set(cat, []);
+      map.get(cat)!.push(r);
+    });
+    const grouped = Array.from(map.entries()).map(([category, tests]) => ({ category, tests }));
+    const pageConfig = { ...pageBase, ...(rep.pageSettings || {}) };
+    const pages = paginateReportResults(grouped, pageConfig, rep.pageShifts);
+    const selectedSignatoryIds =
+      rep.selectedSignatoryIds && rep.selectedSignatoryIds.length > 0
+        ? rep.selectedSignatoryIds
+        : storedSignatories.filter((s) => s.defaultSelected !== false).map((s) => s.id);
+
+    const out = await generateVectorPdfReport({
+      report: rep,
+      settings,
+      testMasters,
+      pages,
+      pageConfig,
+      reportStatus: rep.reportStatus || 'Draft',
+      isDuplicateCopy: Boolean(rep.isDuplicateCopy),
+      storedSignatories,
+      selectedSignatoryIds,
+      leaveBlankSignature: Boolean(rep.leaveBlankSignatureSpace ?? settings.leaveBlankSignatureSpace),
+      technicianName: rep.technicianName || settings.technicianName || 'Pravin Pawar (DMLT)',
+      pathologistName: rep.pathologistName || settings.pathologistName || 'Dr. S. M. Kulkarni',
+      pathologistDegree: settings.pathologistDegree || 'M.B.B.S., M.D. (Pathology)',
+    });
+    pdfChunks.push(out.bytes);
+    if (eligibleReports.length === 1) {
+      singleFilename = out.filename;
+    }
+  }
+
+  if (pdfChunks.length === 0) {
+    return { success: true, date: dateStr, reportCount: 0, mode: 'none' };
+  }
+
+  const finalBytes = pdfChunks.length === 1 ? pdfChunks[0] : await mergePdfDocuments(pdfChunks);
+  lastFilename = pdfChunks.length === 1 ? singleFilename : `PathoLab_Daily_Reports_${dateStr}.pdf`;
+
+  const saveRes = await saveDocumentLazilyToArchive({
+    settings,
+    dateStr,
+    filename: lastFilename,
+    bytes: finalBytes,
+    kind: 'report-pdf',
+    allowBrowserDownloadFallback: true,
+    forceBrowserDownload: forceDownload,
+  });
+
+  if (saveRes.ok) {
+    lastMode = saveRes.mode;
+    try {
+      const pdfMarkerKey = resolveTenantStorageKey(BASE_STORAGE_KEYS.LAST_DAILY_PDF_BACKUP);
+      if (typeof localStorage !== 'undefined') localStorage.setItem(pdfMarkerKey, dateStr);
+      saveSettings({ ...settings, lastDailyPdfBackupDate: dateStr });
+    } catch {
+      // ignore
+    }
+  }
+
+  return {
+    success: saveRes.ok,
+    date: dateStr,
+    reportCount: pdfChunks.length,
+    mode: lastMode,
+    filename: lastFilename,
+  };
+}
+
+/**
+ * Startup Daily Auto-PDF Save check (parallels checkAndRunDailyAutoBackup in storage.ts).
+ */
+export async function checkAndRunDailyAutoPdfSave(params: {
+  reports: PatientLabReport[];
+  settings: LabSettings;
+  testMasters: TestParameter[];
+}): Promise<{ ran: boolean; date?: string; reportCount?: number; filename?: string }> {
+  try {
+    const { reports, settings, testMasters } = params;
+    if (settings.autoPdfBackupDaily === false) {
+      return { ran: false };
+    }
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const pdfMarkerKey = resolveTenantStorageKey(BASE_STORAGE_KEYS.LAST_DAILY_PDF_BACKUP);
+    const lastRun = typeof localStorage !== 'undefined' ? localStorage.getItem(pdfMarkerKey) : null;
+    if (lastRun !== todayStr) {
+      const res = await executeDailyPdfBackup({
+        reports,
+        settings,
+        testMasters,
+        targetDate: todayStr,
+        triggerDownload: settings.autoDownloadDailyPdfFile ?? true,
+        forceDownload: false,
+      });
+      if (res.reportCount > 0 && res.success) {
+        return {
+          ran: true,
+          date: todayStr,
+          reportCount: res.reportCount,
+          filename: res.filename,
+        };
+      }
+    }
+  } catch (err) {
+    console.warn('Daily auto PDF check skipped:', err);
+  }
+  return { ran: false };
+}
+

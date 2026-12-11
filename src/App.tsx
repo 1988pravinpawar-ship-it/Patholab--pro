@@ -1,0 +1,2836 @@
+import React, { useState, useEffect, useMemo } from 'react';
+import {
+  PatientInfo,
+  TestResultValue,
+  BillingDetails,
+  PatientLabReport,
+  LabSettings,
+  TestParameter,
+  ProfilePackage,
+  DoctorProfile,
+  ExpenseEntry,
+  ReagentItem,
+  ScreenLayoutPreferences,
+  UiFontSizeMode,
+} from './types/pathology';
+import {
+  getStoredSettings,
+  saveSettings,
+  getStoredTests,
+  saveTests,
+  resetTestsToDefault,
+  getStoredReports,
+  saveReports,
+  saveSingleReport,
+  deleteReport,
+  getNextSequentialPatientId,
+  getStoredLanguage,
+  saveStoredLanguage,
+  checkAndRunDailyAutoBackup,
+  executeDailyBackup,
+  getStoredProfiles,
+  saveStoredProfiles,
+  resetProfilesToDefault,
+  getStoredExpenses,
+  saveStoredExpenses,
+  getStoredInventory,
+  saveStoredInventory,
+  getStoredDoctorProfiles,
+  saveStoredDoctorProfiles,
+  getStoredDoctors,
+  addDoctorProfileRecord,
+  deleteDoctorProfileRecord,
+  isDoctorNameSelf,
+  doesDoctorNameMatch,
+  isInventoryItemLowOrOut,
+  logAuditEdit,
+  hydrateFromShadowVault,
+  DEFAULT_SCREEN_LAYOUTS,
+  isAdminRole,
+  getEffectiveTheme,
+  saveUserTheme,
+  getEffectiveUiFontSize,
+  saveUserUiFontSize,
+  getEffectiveScreenLayouts,
+  saveUserScreenLayouts,
+  saveDraftSession,
+  loadDraftSession,
+  clearDraftSession,
+  getQuarantinedKeys,
+  recoverInterruptedRestoreIfNeeded,
+  ensurePreV400UpgradeSnapshot,
+} from './utils/storage';
+import { autoArchivePatientDocuments, checkAndRunDailyAutoPdfSave } from './utils/documentArchive';
+import { computeBilling, calculateReportTotals, autoComputeMedicalRatios, parsePatientAgeYears } from './utils/calculator';
+import { getParameterFieldType, getParameterDropdownOptions } from './utils/fieldTypes';
+import { getCbcCanonicalRank } from './utils/pdfReportGenerator';
+import { normalizeLiveInput } from './utils/textFormatting';
+import { Header } from './components/Header';
+import { PatientForm } from './components/PatientForm';
+import { ResultEntryTable } from './components/ResultEntryTable';
+import { BillingCalculator } from './components/BillingCalculator';
+import { PrintableReport } from './components/PrintableReport';
+import { PrintableInvoice } from './components/PrintableInvoice';
+import { PatientHistory, PatientHistoryStatusFilter } from './components/PatientHistory';
+import { TestMasterManager } from './components/TestMasterManager';
+import { ProfileBuilder } from './components/ProfileBuilder';
+import { SettingsModal } from './components/SettingsModal';
+import { Dashboard } from './components/Dashboard';
+import { AccountsDayBook } from './components/AccountsDayBook';
+import { InventoryManager } from './components/InventoryManager';
+import { DoctorStatementModal } from './components/DoctorStatementModal';
+import { AiAssistantModal } from './components/AiAssistantModal';
+import { SystemGovernanceModal, GovernanceTabId } from './components/SystemGovernanceModal';
+import { LoginGateModal } from './components/LoginGateModal';
+import { WindowManager, SubWindowType } from './components/WindowManager';
+import { BottomStatusBar } from './components/BottomStatusBar';
+import { GuidedWorkflowStepper } from './components/GuidedWorkflowStepper';
+import { LeftNavPanel, NavModuleId } from './components/LeftNavPanel';
+import { MultiScreenTabs, WorkspaceScreenTab } from './components/MultiScreenTabs';
+import { FastActionToolbar } from './components/FastActionToolbar';
+import { OutsourceTracker } from './components/OutsourceTracker';
+import { SpellingAssistBar } from './components/SpellingAssistBar';
+import {
+  Save,
+  Printer,
+  Receipt,
+  Sparkles,
+  Stethoscope,
+  Plus,
+  ArrowLeft,
+  ArrowRight,
+  Eye,
+  User,
+  FlaskConical,
+  ClipboardCheck,
+  AlertTriangle,
+} from 'lucide-react';
+
+interface PatientSessionData {
+  id: string;
+  reportId: string;
+  stage: 1 | 2 | 3;
+  patient: PatientInfo;
+  results: TestResultValue[];
+  billing: BillingDetails;
+  overallInterpretation: string;
+  pageShifts?: Record<string, number>;
+  reportStatus: PatientLabReport['status'];
+  detailedReportStatus: PatientLabReport['reportStatus'];
+  criticalContactLogs: NonNullable<PatientLabReport['criticalContactLogs']>;
+  resultEditHistory: NonNullable<PatientLabReport['resultEditHistory']>;
+}
+
+interface DraftSessionPayload {
+  reportId?: string;
+  stage?: 1 | 2 | 3;
+  patient: PatientInfo;
+  results?: TestResultValue[];
+  billing?: BillingDetails;
+  overallInterpretation?: string;
+  pageShifts?: Record<string, number>;
+  savedAt?: string;
+}
+
+export default function App() {
+  const [settings, setSettings] = useState<LabSettings>(getStoredSettings);
+  const [testMasters, setTestMasters] = useState<TestParameter[]>(getStoredTests);
+  const [reports, setReports] = useState<PatientLabReport[]>(getStoredReports);
+  const [profiles, setProfiles] = useState<ProfilePackage[]>(getStoredProfiles);
+  const [expenses, setExpenses] = useState<ExpenseEntry[]>(getStoredExpenses);
+  const [inventory, setInventory] = useState<ReagentItem[]>(getStoredInventory);
+  const [doctorProfiles, setDoctorProfiles] = useState<DoctorProfile[]>(getStoredDoctorProfiles);
+  const [language, setLanguage] = useState<'mr' | 'en'>(getStoredLanguage);
+
+  const [activeTab, setActiveTab] = useState<
+    | 'dashboard'
+    | 'new-report'
+    | 'patient-history'
+    | 'accounts'
+    | 'inventory'
+    | 'outsource-tests'
+    | 'test-master'
+    | 'profile-builder'
+    | 'settings'
+  >('new-report');
+  const [historyStatusFilter, setHistoryStatusFilter] = useState<PatientHistoryStatusFilter>('All');
+  const [showDoctorStatementModal, setShowDoctorStatementModal] = useState(false);
+  const [showAiAssistantModal, setShowAiAssistantModal] = useState(false);
+  const [showGovernanceModal, setShowGovernanceModal] = useState(false);
+  const [governanceInitialTab, setGovernanceInitialTab] = useState<GovernanceTabId>('backup');
+
+  const [printView, setPrintView] = useState<'report' | 'invoice' | null>(null);
+  const [reportToPrint, setReportToPrint] = useState<PatientLabReport | null>(null);
+
+  const [activeSubWindow, setActiveSubWindow] = useState<SubWindowType>(null);
+  const [currentStep, setCurrentStep] = useState<number>(1);
+  const [workflowStage, setWorkflowStage] = useState<1 | 2 | 3>(1);
+  const [lastAutoSaveTime, setLastAutoSaveTime] = useState<string | null>(null);
+  const [layoutTick, setLayoutTick] = useState(0);
+
+  const [theme, setTheme] = useState<'light' | 'dark' | 'colorful'>(() => getEffectiveTheme(settings));
+  const [uiFontSize, setUiFontSize] = useState<UiFontSizeMode>(() => getEffectiveUiFontSize(settings));
+  const [showFullNotesModal, setShowFullNotesModal] = useState(false);
+  const [isScreenLocked, setIsScreenLocked] = useState<boolean>(() => Boolean(getStoredSettings().enableLoginLock));
+  const [quarantineBannerDismissed, setQuarantineBannerDismissed] = useState<boolean>(false);
+
+  const effectiveLayouts = useMemo<ScreenLayoutPreferences>(
+    () => getEffectiveScreenLayouts(settings),
+    [settings, layoutTick]
+  );
+
+  const [isDesktopView, setIsDesktopView] = useState<boolean>(() => {
+    try {
+      const v = localStorage.getItem('patholab_desktop_view_mode');
+      return v === null || v === 'true';
+    } catch {
+      return true;
+    }
+  });
+
+  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      const v = localStorage.getItem('patholab_sidebar_collapsed_v1');
+      return v === null || v === 'true';
+    } catch {
+      return true;
+    }
+  });
+
+  const handleToggleSidebar = () => {
+    setIsSidebarCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('patholab_sidebar_collapsed_v1', String(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
+  const [isSplitView, setIsSplitView] = useState<boolean>(false);
+  const [splitRightMode, setSplitRightMode] = useState<'report' | 'invoice'>('report');
+  const [splitRatio, setSplitRatio] = useState<'60-40' | '50-50' | '40-60'>('50-50');
+  const [previewZoom, setPreviewZoom] = useState<number | 'fit'>('fit');
+  const [isPreviewMinimized, setIsPreviewMinimized] = useState<boolean>(false);
+  const [currentNavModule, setCurrentNavModule] = useState<NavModuleId>('new-report');
+
+  const isMr = language === 'mr';
+
+  const handleToggleDesktopView = () => {
+    setIsDesktopView((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('patholab_desktop_view_mode', String(next));
+      } catch {
+        // ignore
+      }
+      showToast(
+        next
+          ? isMr
+            ? '🖥️ डेस्कटॉप व्ह्यू (Desktop View) सक्रिय केला!'
+            : '🖥️ Desktop View activated!'
+          : isMr
+            ? '📱 मोबाईल / रिस्पॉन्सिव्ह व्ह्यू सक्रिय केला!'
+            : '📱 Responsive View activated!'
+      );
+      return next;
+    });
+  };
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const meta = document.querySelector('meta[name="viewport"]');
+    if (!meta) return;
+    const isNarrow = typeof window !== 'undefined' && window.screen && window.screen.width < 1024;
+    if (isDesktopView && isNarrow) {
+      meta.setAttribute('content', 'width=1280, initial-scale=0.35, user-scalable=yes');
+    } else {
+      meta.setAttribute('content', 'width=device-width, initial-scale=1.0');
+    }
+  }, [isDesktopView]);
+
+  const [activeSessionId, setActiveSessionId] = useState<string>('session-1');
+  const [workspaceTabs, setWorkspaceTabs] = useState<WorkspaceScreenTab[]>([
+    {
+      id: 'session-1',
+      title: 'नवीन रुग्ण (Patient #1)',
+      type: 'patient-session',
+      patientId: '1',
+      patientName: '',
+      isDirty: false,
+    },
+  ]);
+  const [patientSessions, setPatientSessions] = useState<Record<string, PatientSessionData>>({});
+
+  const handleToggleTheme = (
+    newTheme: 'light' | 'dark' | 'colorful',
+    options?: { saveAsAdminDefault?: boolean; allowUserOverride?: boolean }
+  ) => {
+    const actor = settings.currentUser || 'Admin';
+    if (!(isAdminRole(settings.currentRole) || settings.allowUserThemeOverride !== false) && !options?.saveAsAdminDefault) {
+      showToast(isMr ? '⚠️ Admin ने थीम बदल लॉक केले आहेत.' : '⚠️ Theme override is locked by Admin.');
+      return;
+    }
+    setTheme(newTheme);
+    saveUserTheme(actor, newTheme);
+    if (options?.saveAsAdminDefault || isAdminRole(settings.currentRole)) {
+      const updated: LabSettings = {
+        ...settings,
+        theme: options?.saveAsAdminDefault ? newTheme : settings.theme || newTheme,
+        allowUserThemeOverride:
+          options?.allowUserOverride === undefined
+            ? settings.allowUserThemeOverride ?? true
+            : options.allowUserOverride,
+      };
+      setSettings(updated);
+      saveSettings(updated);
+    }
+  };
+
+  const handleChangeUiFontSize = (size: UiFontSizeMode, saveAsDefault = false) => {
+    const actor = settings.currentUser || 'Admin';
+    setUiFontSize(size);
+    saveUserUiFontSize(actor, size);
+    if (saveAsDefault || isAdminRole(settings.currentRole)) {
+      const updated: LabSettings = { ...settings, uiFontSize: size };
+      setSettings(updated);
+      saveSettings(updated);
+    }
+  };
+
+  const handleApplyLayouts = (
+    nextLayouts: ScreenLayoutPreferences,
+    options?: { saveAsAdminDefault?: boolean; allowUserOverride?: boolean }
+  ) => {
+    const prevSnapshot = { ...effectiveLayouts };
+    const nowIso = new Date().toISOString();
+    const actor = settings.currentUser || 'Admin';
+    if (options?.saveAsAdminDefault) {
+      const updated: LabSettings = {
+        ...settings,
+        screenLayouts: nextLayouts,
+        previousScreenLayouts: prevSnapshot,
+        allowUserLayoutOverride:
+          options.allowUserOverride === undefined
+            ? settings.allowUserLayoutOverride ?? true
+            : options.allowUserOverride,
+        layoutUpdatedBy: actor,
+        layoutUpdatedAt: nowIso,
+      };
+      setSettings(updated);
+      saveSettings(updated);
+      saveUserScreenLayouts(actor, nextLayouts);
+      setLayoutTick((t) => t + 1);
+      showToast(
+        isMr
+          ? '✅ Admin डीफॉल्ट स्क्रीन रचना लागू केली (सक्रिय रुग्णाची सर्व माहिती सुरक्षित आहे)!'
+          : '✅ Admin default screen layout applied (Active patient & billing data preserved)!'
+      );
+    } else {
+      const updated: LabSettings = {
+        ...settings,
+        previousScreenLayouts: prevSnapshot,
+        layoutUpdatedBy: actor,
+        layoutUpdatedAt: nowIso,
+      };
+      setSettings(updated);
+      saveSettings(updated);
+      saveUserScreenLayouts(actor, nextLayouts);
+      setLayoutTick((t) => t + 1);
+      showToast(
+        isMr
+          ? '✅ निवडलेली स्क्रीन रचना लागू केली (सक्रिय फॉर्म डेटा १००% सुरक्षित आहे)!'
+          : '✅ Selected screen layout applied (Active form data 100% preserved)!'
+      );
+    }
+  };
+
+  const handleRevertPreviousLayout = () => {
+    const prevSnapshot = settings.previousScreenLayouts;
+    if (!prevSnapshot) {
+      showToast(isMr ? 'परत आणण्यासाठी आधीची रचना उपलब्ध नाही.' : 'No previous layout snapshot available.');
+      return;
+    }
+    const currentSnapshot = { ...effectiveLayouts };
+    const actor = settings.currentUser || 'Admin';
+    const updated: LabSettings = {
+      ...settings,
+      screenLayouts: settings.screenLayouts ? { ...prevSnapshot } : { ...DEFAULT_SCREEN_LAYOUTS, ...prevSnapshot },
+      previousScreenLayouts: currentSnapshot,
+      layoutUpdatedBy: actor,
+      layoutUpdatedAt: new Date().toISOString(),
+    };
+    setSettings(updated);
+    saveSettings(updated);
+    saveUserScreenLayouts(actor, prevSnapshot);
+    setLayoutTick((t) => t + 1);
+    showToast(
+      isMr
+        ? '↩️ आधीची स्क्रीन रचना यशस्वीरीत्या परत आणली (कोणताही डेटा गहाळ नाही)!'
+        : '↩️ Previous screen layout restored cleanly (Zero data loss)!'
+    );
+  };
+
+  const pendingReportsCount = useMemo(
+    () => reports.filter((r) => r.status === 'Draft' || !r.status).length,
+    [reports]
+  );
+
+  const completedReportsCount = useMemo(
+    () => reports.filter((r) => r.status === 'Completed' || r.status === 'Delivered').length,
+    [reports]
+  );
+
+  const outOfStockCount = useMemo(
+    () => inventory.filter((item) => isInventoryItemLowOrOut(item)).length,
+    [inventory]
+  );
+
+  const generateNewId = () => getNextSequentialPatientId(reports);
+
+  const [activeReportId, setActiveReportId] = useState<string>(`rep-${Date.now()}`);
+  const [patient, setPatient] = useState<PatientInfo>(() => ({
+    id: `pid-${Date.now()}`,
+    patientId: getNextSequentialPatientId(reports),
+    uhid: '',
+    isSelfPatient: true,
+    fullName: '',
+    age: '',
+    ageUnit: 'years',
+    gender: 'Male',
+    contact: '',
+    referringDoctor: 'Self',
+    sampleCollectionDate: new Date().toISOString().split('T')[0],
+    reportDate: new Date().toISOString().split('T')[0],
+    registrationTime: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+    sampleType: 'Whole Blood (EDTA)',
+    sampleSource: 'Lab Collection',
+    collectionCharge: 0,
+    clinicalHistory: '',
+  }));
+
+  const [results, setResults] = useState<TestResultValue[]>([]);
+  const [billing, setBilling] = useState<BillingDetails>({
+    grossAmount: 0,
+    expenseName: settings.defaultExpenseName || 'Lab Processing Expense',
+    expensePercentage: settings.defaultExpensePercentage ?? 0,
+    expenseAmount: 0,
+    expenseType: 'fixed',
+    discountPercentage: 0,
+    discountAmount: 0,
+    discountType: 'fixed',
+    otherCharges: 0,
+    netPatientPayable: 0,
+    netLabIncome: 0,
+    paidAmount: 0,
+    balanceAmount: 0,
+    paymentMode: 'Cash',
+    paymentStatus: 'Unpaid',
+    billingInstructions: '',
+    groupCbcInBilling: true,
+  });
+
+  const [overallInterpretation, setOverallInterpretation] = useState('');
+  const [pageShifts, setPageShifts] = useState<Record<string, number>>({});
+  const [showNotesSection, setShowNotesSection] = useState(false);
+  const [reportStatus, setReportStatus] = useState<PatientLabReport['status']>('Completed');
+  const [detailedReportStatus, setDetailedReportStatus] = useState<PatientLabReport['reportStatus']>('Approved');
+  const [criticalContactLogs, setCriticalContactLogs] = useState<NonNullable<PatientLabReport['criticalContactLogs']>>([]);
+  const [resultEditHistory, setResultEditHistory] = useState<NonNullable<PatientLabReport['resultEditHistory']>>([]);
+  const [incompleteSaveWarning, setIncompleteSaveWarning] = useState<number | null>(null);
+  const [confirmResetTests, setConfirmResetTests] = useState(false);
+  const [confirmResetProfiles, setConfirmResetProfiles] = useState(false);
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+
+  const showToast = (msg: string) => {
+    setToastMessage(msg);
+    setTimeout(() => setToastMessage(null), 3000);
+  };
+
+  const handleSetLanguage = (lang: 'mr' | 'en') => {
+    setLanguage(lang);
+    saveStoredLanguage(lang);
+  };
+
+  const handleSaveSettings = (updated: LabSettings) => {
+    setSettings(updated);
+    saveSettings(updated);
+    setBilling((prev) => ({
+      ...prev,
+      expenseName: updated.defaultExpenseName,
+    }));
+  };
+
+  const handleSaveTests = (updated: TestParameter[]) => {
+    setTestMasters(updated);
+    saveTests(updated);
+  };
+
+  const handleResetDefaults = () => {
+    setConfirmResetTests(true);
+  };
+
+  const confirmAndResetDefaults = () => {
+    const def = resetTestsToDefault();
+    setTestMasters(def);
+    setProfiles(getStoredProfiles());
+    setConfirmResetTests(false);
+    showToast(isMr ? 'डीफॉल्ट चाचण्या रिस्टोअर केल्या!' : 'Defaults restored!');
+  };
+
+  const reportTotals = useMemo(
+    () => calculateReportTotals(results, billing.cbcPackageFee, billing.groupCbcInBilling),
+    [results, billing.cbcPackageFee, billing.groupCbcInBilling]
+  );
+
+  const grossCalculated = reportTotals.gross;
+  const totalTestCostCalculated = reportTotals.totalCost;
+  const outsourceCostCalculated = reportTotals.outsourceCost;
+
+  const matchedDoctorProfile = useMemo(() => {
+    if (patient.isSelfPatient || isDoctorNameSelf(patient.referringDoctor)) return undefined;
+    return doctorProfiles.find((d) => doesDoctorNameMatch(d.name, patient.referringDoctor));
+  }, [patient.referringDoctor, patient.isSelfPatient, doctorProfiles]);
+
+  const activeDoctorNames = useMemo(() => {
+    const activeFromProfiles = doctorProfiles
+      .filter((d) => d.active !== false && (d.name || '').trim() !== '')
+      .map((d) => d.name.trim());
+    if (activeFromProfiles.length > 0) return activeFromProfiles;
+    return getStoredDoctors();
+  }, [doctorProfiles]);
+
+  useEffect(() => {
+    setBilling((prev) =>
+      computeBilling(prev, reportTotals.gross, reportTotals.totalCost, reportTotals.outsourceCost)
+    );
+  }, [reportTotals.gross, reportTotals.totalCost, reportTotals.outsourceCost]);
+
+  const refreshAllAppStores = () => {
+    const freshSettings = getStoredSettings();
+    setSettings(freshSettings);
+    setTheme(getEffectiveTheme(freshSettings));
+    setUiFontSize(getEffectiveUiFontSize(freshSettings));
+    setTestMasters(getStoredTests());
+    setReports(getStoredReports());
+    setProfiles(getStoredProfiles());
+    setDoctorProfiles(getStoredDoctorProfiles());
+    setExpenses(getStoredExpenses());
+    setInventory(getStoredInventory());
+    setLayoutTick((t) => t + 1);
+  };
+
+  // Hydrate from IndexedDB shadow vault, recover interrupted atomic restore if any, run daily backup, and restore unsaved active draft
+  useEffect(() => {
+    let active = true;
+    const refreshFromStorage = () => {
+      refreshAllAppStores();
+    };
+
+    recoverInterruptedRestoreIfNeeded()
+      .then((rec) => {
+        if (!active) return;
+        if (rec.recovered) {
+          refreshFromStorage();
+          showToast(
+            isMr
+              ? '🛡️ अपूर्ण रिस्टोअर मधून सर्व डेटा स्वयंचलितपणे सुरक्षित परत आणला!'
+              : '🛡️ Interrupted restore rolled back safely and data recovered!'
+          );
+        }
+        return hydrateFromShadowVault();
+      })
+      .then((res) => {
+        if (!active || !res || res.restoredKeys.length === 0) return;
+        refreshFromStorage();
+      })
+      .catch(() => {});
+
+    const preV4Res = ensurePreV400UpgradeSnapshot();
+    if (preV4Res.snapshot && !preV4Res.alreadyCaptured) {
+      showToast(
+        isMr
+          ? `🛡️ v3.4.0 जुना डेटा Snapshot सुरक्षित केला (${preV4Res.snapshot.reportsCount} रिपोर्ट्स, ${preV4Res.snapshot.invoicesCount} बिले)!`
+          : `🛡️ Pre-v4.0.0 snapshot protected (${preV4Res.snapshot.reportsCount} reports, ${preV4Res.snapshot.invoicesCount} bills)!`
+      );
+    }
+
+    const autoRes = checkAndRunDailyAutoBackup();
+    if (autoRes.ran) {
+      showToast(
+        isMr
+          ? '📅 आजचा दैनिक ऑटो-बॅकअप सुरक्षितरीत्या सेव्ह झाला आहे!'
+          : '📅 Daily auto-backup safely created for today!'
+      );
+    }
+
+    void checkAndRunDailyAutoPdfSave({
+      reports: getStoredReports(),
+      settings: getStoredSettings(),
+      testMasters: getStoredTests(),
+    }).then((pdfAutoRes) => {
+      if (!active || !pdfAutoRes.ran) return;
+      showToast(
+        isMr
+          ? `📄 आजच्या ${pdfAutoRes.reportCount || 1} रिपोर्ट्सची PDF कॉम्प्युटरवर ऑटो-सेव्ह झाली!`
+          : `📄 Daily PDF auto-saved (${pdfAutoRes.reportCount || 1} report(s)) on PC!`
+      );
+    });
+
+    const draft = loadDraftSession<DraftSessionPayload>();
+    if (draft && (draft.patient?.fullName?.trim() || (draft.results && draft.results.length > 0))) {
+      setActiveReportId(draft.reportId || `rep-${Date.now()}`);
+      setPatient(draft.patient);
+      setResults(draft.results || []);
+      if (draft.billing) setBilling(draft.billing);
+      if (draft.overallInterpretation !== undefined) setOverallInterpretation(draft.overallInterpretation);
+      if (draft.pageShifts) setPageShifts(draft.pageShifts);
+      if (draft.stage) setWorkflowStage(draft.stage);
+      const savedTime = draft.savedAt
+        ? new Date(draft.savedAt).toLocaleTimeString('en-IN', {
+            hour12: false,
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit',
+          })
+        : null;
+      setLastAutoSaveTime(savedTime);
+    }
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Auto-lock screen after configured idle minutes when enableLoginLock is active
+  useEffect(() => {
+    if (!settings.enableLoginLock || isScreenLocked) return;
+    const mins = Number(settings.autoLockMinutes || 0);
+    if (!Number.isFinite(mins) || mins <= 0) return;
+    const timeoutMs = mins * 60_000;
+    let timerId = window.setTimeout(() => setIsScreenLocked(true), timeoutMs);
+    const resetTimer = () => {
+      window.clearTimeout(timerId);
+      timerId = window.setTimeout(() => setIsScreenLocked(true), timeoutMs);
+    };
+    const events: Array<keyof WindowEventMap> = ['mousemove', 'keydown', 'mousedown', 'touchstart'];
+    events.forEach((ev) => window.addEventListener(ev, resetTimer, { passive: true }));
+    return () => {
+      window.clearTimeout(timerId);
+      events.forEach((ev) => window.removeEventListener(ev, resetTimer));
+    };
+  }, [settings.enableLoginLock, settings.autoLockMinutes, isScreenLocked]);
+
+  // Debounced auto-save draft session (400ms)
+  useEffect(() => {
+    const hasContent =
+      patient.fullName.trim() ||
+      patient.contact.trim() ||
+      String(patient.age ?? '').trim() ||
+      results.length > 0 ||
+      overallInterpretation.trim();
+    if (!hasContent) return;
+
+    const timer = window.setTimeout(() => {
+      const nowIso = new Date().toISOString();
+      saveDraftSession({
+        reportId: activeReportId,
+        stage: workflowStage,
+        patient,
+        results,
+        billing,
+        overallInterpretation,
+        pageShifts,
+        savedAt: nowIso,
+      });
+      setLastAutoSaveTime(
+        new Date(nowIso).toLocaleTimeString('en-IN', {
+          hour12: false,
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+        })
+      );
+    }, 400);
+
+    return () => window.clearTimeout(timer);
+  }, [activeReportId, workflowStage, patient, results, billing, overallInterpretation, pageShifts]);
+
+  const handleAddTests = (testIds: string[]) => {
+    const masterMap = new Map<string, TestParameter>();
+    testMasters.forEach((t) => masterMap.set(t.id, t));
+
+    const existingMap = new Map<string, TestResultValue>();
+    results.forEach((r) => existingMap.set(r.testId, r));
+
+    const updatedResults: TestResultValue[] = [];
+    const isCbcId = (id: string) => {
+      if (id === 'cbc-esr') return false;
+      const m = masterMap.get(id);
+      return id.startsWith('cbc-') || (m ? m.category === 'Complete Blood Count (CBC)' : false);
+    };
+    const cbcCount = testIds.filter(isCbcId).length;
+    const isCbcPanelPunch = cbcCount > 1;
+    let cbcHeadAssigned = false;
+
+    testIds.forEach((id) => {
+      if (existingMap.has(id)) {
+        updatedResults.push(existingMap.get(id)!);
+      } else {
+        const master = masterMap.get(id);
+        if (master) {
+          const isThisCbc = isCbcId(id);
+          let assignedFee = master.defaultFee;
+          let assignedCost = master.defaultCost || 0;
+
+          if (isCbcPanelPunch && isThisCbc) {
+            if (!cbcHeadAssigned) {
+              assignedFee = 350;
+              assignedCost = 50;
+              cbcHeadAssigned = true;
+            } else {
+              assignedFee = 0;
+              assignedCost = 0;
+            }
+          }
+
+          const fType = master.fieldType || getParameterFieldType(master, master.name, master.category);
+          const dropOpts = master.dropdownOptions || getParameterDropdownOptions(master, master.name);
+
+          updatedResults.push({
+            testId: master.id,
+            testName: master.name,
+            marathiName: master.marathiName,
+            category: master.category,
+            result: '',
+            numericResult: null,
+            unit: master.unit,
+            normalRange: master.normalRange,
+            status: 'pending',
+            fee: assignedFee,
+            cost: assignedCost,
+            indicationsNotes: isMr ? master.indicationsHighMarathi : master.indicationsHigh,
+            fieldType: fType,
+            dropdownOptions: dropOpts,
+            decimalPlaces: master.decimalPlaces,
+            formula: master.formula,
+            isCalculated: fType === 'Calculated',
+          });
+        }
+      }
+    });
+
+    const cbcIndices: number[] = [];
+    const cbcItems: TestResultValue[] = [];
+    updatedResults.forEach((item, idx) => {
+      if (isCbcId(item.testId)) {
+        cbcIndices.push(idx);
+        cbcItems.push(item);
+      }
+    });
+    if (cbcItems.length > 1) {
+      cbcItems.sort((a, b) => getCbcCanonicalRank(a.testId) - getCbcCanonicalRank(b.testId));
+      cbcIndices.forEach((slotIdx, i) => {
+        updatedResults[slotIdx] = cbcItems[i];
+      });
+    }
+
+    setResults(updatedResults);
+    setBilling((prevBilling) => {
+      const totals = calculateReportTotals(updatedResults, prevBilling.cbcPackageFee, prevBilling.groupCbcInBilling);
+      return computeBilling(prevBilling, totals.gross, totals.totalCost, totals.outsourceCost);
+    });
+  };
+
+  const handleUpdateResult = (index: number, updated: Partial<TestResultValue>) => {
+    setResults((prev) => {
+      let next = [...prev];
+      next[index] = { ...next[index], ...updated };
+
+      if (updated.result !== undefined || updated.numericResult !== undefined) {
+        const patientAgeYears = parsePatientAgeYears(patient.age, patient.ageUnit);
+        const { updatedResults } = autoComputeMedicalRatios(next, patient.gender, patientAgeYears);
+        next = updatedResults;
+      }
+
+      if (
+        updated.fee !== undefined ||
+        updated.cost !== undefined ||
+        updated.isOutsourced !== undefined ||
+        updated.externalLabCharge !== undefined
+      ) {
+        setBilling((prevBilling) => {
+          const totals = calculateReportTotals(next, prevBilling.cbcPackageFee, prevBilling.groupCbcInBilling);
+          return computeBilling(prevBilling, totals.gross, totals.totalCost, totals.outsourceCost);
+        });
+      }
+      return next;
+    });
+  };
+
+  const handleRemoveResult = (index: number) => {
+    setResults((prev) => {
+      const updated = prev.filter((_, i) => i !== index);
+      setBilling((prevBilling) => {
+        const totals = calculateReportTotals(updated, prevBilling.cbcPackageFee, prevBilling.groupCbcInBilling);
+        return computeBilling(prevBilling, totals.gross, totals.totalCost, totals.outsourceCost);
+      });
+      return updated;
+    });
+    showToast(isMr ? 'चाचणी हटवली व रक्कम एकूण बिलातून तात्काळ वजा झाली!' : 'Test removed and amount automatically deducted from bill!');
+  };
+
+  useEffect(() => {
+    setWorkspaceTabs((prev) =>
+      prev.map((tab) => {
+        if (tab.id === activeSessionId) {
+          const pName = patient.fullName ? patient.fullName.trim() : '';
+          const pId = patient.patientId || '1';
+          const isDirty = Boolean(pName || results.length > 0);
+          const title = pName ? `${pName} (#${pId})` : `${isMr ? 'नवीन रुग्ण' : 'New Patient'} (#${pId})`;
+          return {
+            ...tab,
+            title,
+            patientName: pName,
+            patientId: pId,
+            isDirty,
+          };
+        }
+        return tab;
+      })
+    );
+  }, [patient.fullName, patient.patientId, results.length, activeSessionId, isMr]);
+
+  const handleSelectWorkspaceTab = (tabId: string) => {
+    if (tabId === activeSessionId) return;
+
+    setPatientSessions((prev) => ({
+      ...prev,
+      [activeSessionId]: {
+        id: activeSessionId,
+        reportId: activeReportId,
+        stage: workflowStage,
+        patient,
+        results,
+        billing,
+        overallInterpretation,
+        pageShifts,
+        reportStatus,
+        detailedReportStatus,
+        criticalContactLogs,
+        resultEditHistory,
+      },
+    }));
+
+    const target = patientSessions[tabId];
+    if (target) {
+      setActiveSessionId(tabId);
+      setActiveReportId(target.reportId);
+      setWorkflowStage(target.stage || 1);
+      setPatient(target.patient);
+      setResults(target.results);
+      setBilling(target.billing);
+      setOverallInterpretation(target.overallInterpretation);
+      setPageShifts(target.pageShifts || {});
+      setReportStatus(target.reportStatus);
+      setDetailedReportStatus(target.detailedReportStatus);
+      setCriticalContactLogs(target.criticalContactLogs || []);
+      setResultEditHistory(target.resultEditHistory || []);
+    } else {
+      setActiveSessionId(tabId);
+    }
+    setIncompleteSaveWarning(null);
+    setActiveTab('new-report');
+    setPrintView(null);
+  };
+
+  const handleCloseWorkspaceTab = (tabId: string) => {
+    if (workspaceTabs.length <= 1) {
+      showToast(isMr ? 'किमान एक स्क्रीन खुली असणे आवश्यक आहे!' : 'At least one screen must remain open!');
+      return;
+    }
+    const remaining = workspaceTabs.filter((t) => t.id !== tabId);
+    setWorkspaceTabs(remaining);
+    setPatientSessions((prev) => {
+      const copy = { ...prev };
+      delete copy[tabId];
+      return copy;
+    });
+    if (activeSessionId === tabId) {
+      const fallback = remaining[remaining.length - 1];
+      handleSelectWorkspaceTab(fallback.id);
+    }
+    showToast(isMr ? 'स्क्रीन टॅब बंद केली!' : 'Screen tab closed!');
+  };
+
+  const handleStartNewPatientScreen = () => {
+    setPatientSessions((prev) => ({
+      ...prev,
+      [activeSessionId]: {
+        id: activeSessionId,
+        reportId: activeReportId,
+        stage: workflowStage,
+        patient,
+        results,
+        billing,
+        overallInterpretation,
+        pageShifts,
+        reportStatus,
+        detailedReportStatus,
+        criticalContactLogs,
+        resultEditHistory,
+      },
+    }));
+
+    const nextSeq = generateNewId();
+    const newSessionId = `session-${Date.now()}`;
+    const newPatient: PatientInfo = {
+      id: `pid-${Date.now()}`,
+      patientId: nextSeq,
+      uhid: '',
+      isSelfPatient: true,
+      fullName: '',
+      age: '',
+      ageUnit: 'years',
+      gender: 'Male',
+      contact: '',
+      referringDoctor: 'Self',
+      sampleCollectionDate: new Date().toISOString().split('T')[0],
+      reportDate: new Date().toISOString().split('T')[0],
+      registrationTime: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      sampleType: 'Whole Blood (EDTA)',
+      sampleSource: 'Lab Collection',
+      collectionCharge: 0,
+      clinicalHistory: '',
+    };
+
+    const newBilling: BillingDetails = computeBilling(
+      {
+        grossAmount: 0,
+        expenseName: settings.defaultExpenseName || 'Lab Processing Expense',
+        expensePercentage: settings.defaultExpensePercentage ?? 0,
+        expenseAmount: 0,
+        expenseType: 'fixed',
+        discountPercentage: 0,
+        discountAmount: 0,
+        discountType: 'fixed',
+        otherCharges: 0,
+        netPatientPayable: 0,
+        netLabIncome: 0,
+        paidAmount: 0,
+        balanceAmount: 0,
+        paymentMode: 'Cash',
+        paymentStatus: 'Unpaid',
+        billingInstructions: '',
+        groupCbcInBilling: true,
+      },
+      0,
+      0
+    );
+
+    const newSessionData: PatientSessionData = {
+      id: newSessionId,
+      reportId: `rep-${Date.now()}`,
+      stage: 1,
+      patient: newPatient,
+      results: [],
+      billing: newBilling,
+      overallInterpretation: '',
+      pageShifts: {},
+      reportStatus: 'Completed',
+      detailedReportStatus: undefined,
+      criticalContactLogs: [],
+      resultEditHistory: [],
+    };
+
+    setPatientSessions((prev) => ({
+      ...prev,
+      [newSessionId]: newSessionData,
+    }));
+
+    setWorkspaceTabs((prev) => [
+      ...prev,
+      {
+        id: newSessionId,
+        title: `${isMr ? 'नवीन रुग्ण' : 'New Patient'} (#${nextSeq})`,
+        type: 'patient-session',
+        patientId: nextSeq,
+        patientName: '',
+        isDirty: false,
+      },
+    ]);
+
+    setActiveSessionId(newSessionId);
+    setActiveReportId(newSessionData.reportId);
+    setWorkflowStage(1);
+    setPatient(newPatient);
+    setResults([]);
+    setBilling(newBilling);
+    setOverallInterpretation('');
+    setPageShifts({});
+    setReportStatus('Completed');
+    setDetailedReportStatus(undefined);
+    setCriticalContactLogs([]);
+    setResultEditHistory([]);
+    setIncompleteSaveWarning(null);
+    clearDraftSession();
+    setLastAutoSaveTime(null);
+    setActiveTab('new-report');
+    setPrintView(null);
+    showToast(isMr ? `नवीन स्क्रीन उघडली (रुग्ण #${nextSeq})!` : `New screen tab opened (Pt #${nextSeq})!`);
+  };
+
+  const handleSelectNavModule = (modId: string) => {
+    setCurrentNavModule(modId as NavModuleId);
+    setPrintView(null);
+
+    switch (modId) {
+      case 'dashboard':
+        setActiveTab('dashboard');
+        break;
+      case 'new-report':
+        setWorkflowStage(1);
+        setCurrentStep(1);
+        setActiveTab('new-report');
+        break;
+      case 'pending-reports':
+        setHistoryStatusFilter('Draft');
+        setActiveTab('patient-history');
+        break;
+      case 'completed-reports':
+        setHistoryStatusFilter('Completed');
+        setActiveTab('patient-history');
+        break;
+      case 'payments':
+        setHistoryStatusFilter('Unpaid');
+        setActiveTab('patient-history');
+        break;
+      case 'patient-history':
+      case 'report-search':
+        setHistoryStatusFilter('All');
+        setActiveTab('patient-history');
+        break;
+      case 'test-master':
+        setActiveTab('test-master');
+        break;
+      case 'profile-builder':
+        setActiveTab('profile-builder');
+        break;
+      case 'result-entry':
+        setWorkflowStage(3);
+        setCurrentStep(5);
+        setActiveTab('new-report');
+        break;
+      case 'billing':
+        setWorkflowStage(2);
+        setCurrentStep(3);
+        setActiveTab('new-report');
+        break;
+      case 'doctor-master':
+      case 'doctor-commission':
+        setShowDoctorStatementModal(true);
+        break;
+      case 'inventory':
+        setActiveTab('inventory');
+        break;
+      case 'outsource-tests':
+        setActiveTab('outsource-tests');
+        break;
+      case 'accounts':
+        setActiveTab('accounts');
+        break;
+      case 'backup':
+        setGovernanceInitialTab('backup');
+        setShowGovernanceModal(true);
+        break;
+      case 'governance':
+        setGovernanceInitialTab('verification');
+        setShowGovernanceModal(true);
+        break;
+      case 'ai-assistant':
+        setShowAiAssistantModal(true);
+        break;
+      case 'settings':
+        setActiveTab('settings');
+        break;
+    }
+  };
+
+  const handleOpenGovernance = (tab: GovernanceTabId = 'backup') => {
+    setGovernanceInitialTab(tab);
+    setShowGovernanceModal(true);
+  };
+
+  const showStorageWriteError = (err: unknown) => {
+    const msg = err instanceof Error ? err.message : '';
+    if (msg.startsWith('ACCOUNT_MONTH_CLOSED')) {
+      showToast(
+        isMr
+          ? '🔒 हा हिशोब महिना बंद (Account Month Closed) आहे. Admin सेटिंग्जमधून अनलॉक केल्याशिवाय बदल करता येणार नाहीत.'
+          : `🔒 ${msg}`
+      );
+    } else {
+      showToast(isMr ? `⚠️ डेटा जतन त्रुटी: ${msg || 'Unknown error'}` : `⚠️ Save failed: ${msg || 'Unknown error'}`);
+    }
+  };
+
+  const handleAuthorizeUnpaidRelease = (
+    targetReportId: string,
+    override: NonNullable<PatientLabReport['unpaidReleaseOverride']>
+  ) => {
+    try {
+      const updated = reports.map((r) => (r.id === targetReportId ? { ...r, unpaidReleaseOverride: override } : r));
+      saveReports(updated);
+      setReports(updated);
+      setReportToPrint((prev) => (prev && prev.id === targetReportId ? { ...prev, unpaidReleaseOverride: override } : prev));
+      showToast(
+        isMr ? '✅ थकबाकी असलेला अहवाल Admin मंजुरीने रीलीझ केला!' : '✅ Unpaid report released with Admin authorization audit!'
+      );
+    } catch (err) {
+      showStorageWriteError(err);
+    }
+  };
+
+  const handleLogCriticalContact = (entry: NonNullable<PatientLabReport['criticalContactLogs']>[number]) => {
+    setCriticalContactLogs((prev) => [entry, ...prev]);
+    logAuditEdit({
+      entityType: 'PatientReport',
+      entityId: patient.patientId || activeReportId,
+      field: `Critical Contact (${entry.testName})`,
+      oldValue: 'Unnotified',
+      newValue: `${entry.contactedPerson} via ${entry.contactMethod} at ${entry.contactedAt}`,
+      editedBy: entry.loggedBy || settings.currentUser || 'Staff',
+      reason: entry.remarks || 'Critical alert notified',
+    });
+    showToast(
+      isMr ? `🚨 क्रिटिकल मूल्य संपर्क नोंदवला: ${entry.contactedPerson}` : `🚨 Critical contact logged: ${entry.contactedPerson}`
+    );
+  };
+
+  const currentReportObject: PatientLabReport = useMemo(
+    () => ({
+      id: activeReportId,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      patient,
+      results,
+      billing,
+      overallInterpretation,
+      pageShifts: Object.keys(pageShifts).length > 0 ? pageShifts : undefined,
+      technicianName: settings.technicianName,
+      pathologistName: settings.pathologistName,
+      status: reportStatus,
+      reportStatus: detailedReportStatus,
+      criticalContactLogs,
+      resultEditHistory,
+    }),
+    [
+      activeReportId,
+      patient,
+      results,
+      billing,
+      overallInterpretation,
+      pageShifts,
+      settings,
+      reportStatus,
+      detailedReportStatus,
+      criticalContactLogs,
+      resultEditHistory,
+    ]
+  );
+
+  const handleUpdateReportStatusForId = (
+    targetReportId: string,
+    newStatus: PatientLabReport['reportStatus'],
+    reason?: string
+  ) => {
+    const nowIso = new Date().toISOString();
+    const actor = settings.currentUser || settings.pathologistName || 'Owner';
+    const existing =
+      reports.find((r) => r.id === targetReportId) || (targetReportId === activeReportId ? currentReportObject : null);
+    if (!existing) return;
+
+    const updatedReport: PatientLabReport = {
+      ...existing,
+      reportStatus: newStatus,
+      updatedAt: nowIso,
+      ...(newStatus === 'Cancelled'
+        ? {
+            cancellationReason: reason || 'Cancelled by authorized user',
+            cancelledBy: actor,
+            cancelledAt: nowIso,
+          }
+        : {}),
+    };
+
+    try {
+      const updatedReports = saveSingleReport(updatedReport);
+      setReports(updatedReports);
+      setReportToPrint((prev) => (prev && prev.id === targetReportId ? updatedReport : prev));
+      if (targetReportId === activeReportId) {
+        setDetailedReportStatus(newStatus);
+      }
+      logAuditEdit({
+        entityType: 'PatientReport',
+        entityId: updatedReport.patient.patientId,
+        field: 'Report Status (11.11)',
+        oldValue: existing.reportStatus || existing.status,
+        newValue: newStatus || 'Updated',
+        editedBy: actor,
+        reason: reason || 'Report lifecycle status updated',
+      });
+      showToast(isMr ? `✅ अहवाल स्थिती अद्ययावत: ${newStatus}` : `✅ Report status updated: ${newStatus}`);
+    } catch (err) {
+      showStorageWriteError(err);
+    }
+  };
+
+  const handleUpdateOutsourceStatus = (
+    reportId: string,
+    testId: string,
+    newStatus: 'Sent / Expected' | 'Received',
+    note?: string
+  ) => {
+    const target = reports.find((r) => r.id === reportId);
+    if (!target) return;
+    const nowIso = new Date().toISOString();
+    const updatedRep: PatientLabReport = {
+      ...target,
+      updatedAt: nowIso,
+      results: target.results.map((t) =>
+        t.testId === testId
+          ? {
+              ...t,
+              outsourceStatus: newStatus,
+              outsourceSentDate: t.outsourceSentDate || nowIso.slice(0, 10),
+              outsourceAttachmentNote: note ?? t.outsourceAttachmentNote,
+            }
+          : t
+      ),
+    };
+    try {
+      const nextReports = saveSingleReport(updatedRep);
+      setReports(nextReports);
+      if (reportId === activeReportId) {
+        setResults(updatedRep.results);
+      }
+      showToast(isMr ? `✅ आउटसोर्स स्थिती अद्ययावत: ${newStatus}` : `✅ Outsource status updated: ${newStatus}`);
+    } catch (err) {
+      showStorageWriteError(err);
+    }
+  };
+
+  const handleUpdatePageShiftsForReport = (targetReportId: string, nextShifts: Record<string, number>) => {
+    const existing = reports.find((r) => r.id === targetReportId);
+    if (existing) {
+      try {
+        const updated = saveSingleReport({
+          ...existing,
+          pageShifts: Object.keys(nextShifts).length > 0 ? nextShifts : undefined,
+          updatedAt: new Date().toISOString(),
+        });
+        setReports(updated);
+      } catch (err) {
+        showStorageWriteError(err);
+        return;
+      }
+    }
+    if (targetReportId === activeReportId) {
+      setPageShifts(nextShifts);
+    }
+    setReportToPrint((prev) => (prev && prev.id === targetReportId ? { ...prev, pageShifts: nextShifts } : prev));
+  };
+
+  const handleSaveReport = (forceComplete = false, overrideStatus?: PatientLabReport['status']): boolean => {
+    if (!patient.fullName || patient.fullName.trim() === '') {
+      showToast(isMr ? '⚠️ कृपया आधी रुग्णाचे नाव प्रविष्ट करा.' : '⚠️ Please enter patient name first.');
+      return false;
+    }
+    if (results.length === 0) {
+      showToast(isMr ? '⚠️ कृपया किमान एक रक्त चाचणी जोडा (उदा. CBC, शुगर, लिपिड).' : '⚠️ Please add at least one blood test.');
+      return false;
+    }
+
+    const effectiveStatus = overrideStatus || reportStatus;
+    const blankCount = results.filter((t) => !t.isCalculated && (!t.result || t.result.trim() === '')).length;
+    if (effectiveStatus === 'Completed' && blankCount > 0 && !forceComplete) {
+      setIncompleteSaveWarning(blankCount);
+      return false;
+    }
+
+    const existing = reports.find((r) => r.id === activeReportId);
+    const nowIso = new Date().toISOString();
+    const editor = settings.currentUser || settings.technicianName || 'Lab Staff';
+    let nextEditHistory = [...resultEditHistory];
+
+    if (existing) {
+      const prevMap = new Map(existing.results.map((r) => [r.testId, r]));
+      results.forEach((cur) => {
+        const prev = prevMap.get(cur.testId);
+        if (prev && prev.result && prev.result !== cur.result) {
+          nextEditHistory.unshift({
+            id: `redit-${Date.now()}-${cur.testId}`,
+            testId: cur.testId,
+            testName: cur.testName,
+            oldValue: prev.result,
+            newValue: cur.result,
+            editedBy: editor,
+            editedAt: nowIso,
+            reason: 'Result edited post-entry',
+          });
+          logAuditEdit({
+            entityType: 'PatientReport',
+            entityId: patient.patientId,
+            field: `Result: ${cur.testName}`,
+            oldValue: prev.result,
+            newValue: cur.result,
+            editedBy: editor,
+            reason: 'Result edited post-entry (PART 5.7)',
+          });
+        }
+      });
+      if (nextEditHistory.length !== resultEditHistory.length) {
+        setResultEditHistory(nextEditHistory);
+      }
+
+      const oldDates = `${existing.patient.sampleCollectionDate}|${existing.patient.sampleReceivedDate || ''}|${existing.patient.reportDate}`;
+      const newDates = `${patient.sampleCollectionDate}|${patient.sampleReceivedDate || ''}|${patient.reportDate}`;
+      if (oldDates !== newDates) {
+        logAuditEdit({
+          entityType: 'PatientReport',
+          entityId: patient.patientId,
+          field: 'Date Correction (8.7)',
+          oldValue: oldDates,
+          newValue: newDates,
+          editedBy: editor,
+          reason: 'Sample/Report date modified',
+        });
+      }
+    }
+
+    if (overrideStatus) {
+      setReportStatus(overrideStatus);
+    }
+
+    const reportToSave: PatientLabReport = {
+      ...currentReportObject,
+      status: effectiveStatus,
+      resultEditHistory: nextEditHistory,
+      createdAt: existing?.createdAt || currentReportObject.createdAt,
+      updatedAt: nowIso,
+    };
+
+    try {
+      const updatedReports = saveSingleReport(reportToSave);
+      setReports(updatedReports);
+      setIncompleteSaveWarning(null);
+      executeDailyBackup(false);
+      clearDraftSession();
+      void autoArchivePatientDocuments({
+        report: reportToSave,
+        settings,
+        testMasters,
+      }).then((arcRes) => {
+        if (arcRes.pdfSavedCount > 0 && arcRes.modes.includes('browser-download')) {
+          showToast(
+            isMr
+              ? '📄 रिपोर्ट जतन केले व PDF कॉम्प्युटरवर ऑटो-सेव्ह झाली!'
+              : '📄 Report saved & PDF auto-downloaded to your PC!'
+          );
+        }
+      });
+      showToast(isMr ? '✅ रुग्ण रिपोर्ट व बिल यशस्वीरीत्या जतन केले!' : '✅ Report & Bill successfully saved!');
+      return true;
+    } catch (err) {
+      showStorageWriteError(err);
+      return false;
+    }
+  };
+
+  const handleOpenPrintReport = () => {
+    if (!patient.fullName || patient.fullName.trim() === '') {
+      showToast(isMr ? '⚠️ कृपया आधी रुग्णाचे नाव प्रविष्ट करा.' : '⚠️ Please enter patient name first.');
+      return;
+    }
+    if (results.length === 0) {
+      showToast(isMr ? '⚠️ कृपया किमान एक चाचणी जोडा मग रिपोर्ट प्रिंट करा.' : '⚠️ Please add at least one test to print report.');
+      return;
+    }
+    handleSaveReport(true);
+    setReportToPrint(currentReportObject);
+    setPrintView('report');
+  };
+
+  const handleOpenPrintInvoice = () => {
+    if (!patient.fullName || patient.fullName.trim() === '') {
+      showToast(isMr ? '⚠️ कृपया आधी रुग्णाचे नाव प्रविष्ट करा.' : '⚠️ Please enter patient name first.');
+      return;
+    }
+    handleSaveReport(true);
+    setReportToPrint(currentReportObject);
+    setPrintView('invoice');
+  };
+
+  const handleSelectReportFromHistory = (rep: PatientLabReport, mode: 'report' | 'invoice') => {
+    setReportToPrint(rep);
+    setPrintView(mode);
+  };
+
+  const handleEditReportFromHistory = (rep: PatientLabReport) => {
+    const docLower = (rep.patient.referringDoctor || '').toLowerCase();
+    const isSelf =
+      rep.patient.isSelfPatient === undefined
+        ? !docLower.trim() || docLower.includes('self') || docLower.includes('स्वतः')
+        : rep.patient.isSelfPatient;
+
+    setActiveReportId(rep.id);
+    setPatient({ ...rep.patient, isSelfPatient: isSelf });
+    setResults([...rep.results]);
+    setBilling({ ...rep.billing });
+    setOverallInterpretation(rep.overallInterpretation || '');
+    setPageShifts(rep.pageShifts || {});
+    setReportStatus(rep.status);
+    setDetailedReportStatus(rep.reportStatus);
+    setCriticalContactLogs(rep.criticalContactLogs || []);
+    setResultEditHistory(rep.resultEditHistory || []);
+    setIncompleteSaveWarning(null);
+    setPrintView(null);
+    setActiveTab('new-report');
+    showToast(isMr ? 'रेकॉर्ड एडिट करण्यासाठी उघडले!' : 'Report loaded for editing!');
+  };
+
+  const handleDuplicateReportFromHistory = (rep: PatientLabReport) => {
+    const docLower = (rep.patient.referringDoctor || '').toLowerCase();
+    const isSelf =
+      rep.patient.isSelfPatient === undefined
+        ? !docLower.trim() || docLower.includes('self') || docLower.includes('स्वतः')
+        : rep.patient.isSelfPatient;
+
+    setActiveReportId(`rep-${Date.now()}`);
+    setPatient({
+      ...rep.patient,
+      isSelfPatient: isSelf,
+      id: `pid-${Date.now()}`,
+      patientId: generateNewId(),
+      sampleCollectionDate: new Date().toISOString().split('T')[0],
+      reportDate: new Date().toISOString().split('T')[0],
+      registrationTime: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+    });
+    setResults(
+      rep.results.map((r) => ({
+        ...r,
+        result: '',
+        numericResult: null,
+        status: 'pending',
+      }))
+    );
+    setBilling({
+      ...rep.billing,
+      paidAmount: 0,
+      balanceAmount: rep.billing.netPatientPayable,
+      paymentStatus: 'Unpaid',
+    });
+    setOverallInterpretation('');
+    setPageShifts({});
+    setCriticalContactLogs([]);
+    setResultEditHistory([]);
+    setIncompleteSaveWarning(null);
+    setPrintView(null);
+    setActiveTab('new-report');
+    showToast(isMr ? 'नवीन व्हिजिटसाठी प्रत तयार केली!' : 'Duplicated for new visit!');
+  };
+
+  const handleSyncReportsAfterInvoiceMutation = () => {
+    const latest = getStoredReports();
+    setReports(latest);
+    setReportToPrint((prev) => {
+      if (!prev) return prev;
+      return latest.find((r) => r.id === prev.id) || prev;
+    });
+    const activeUpdated = latest.find((r) => r.id === activeReportId);
+    if (activeUpdated) {
+      setBilling({ ...activeUpdated.billing });
+      setReportStatus(activeUpdated.status);
+      setDetailedReportStatus(activeUpdated.reportStatus);
+      setPatient({ ...activeUpdated.patient });
+    }
+  };
+
+  const handleDeleteReportFromHistory = (id: string) => {
+    try {
+      const updated = deleteReport(id);
+      setReports(updated);
+      if (reportToPrint?.id === id) {
+        setReportToPrint(null);
+        setPrintView(null);
+      }
+      setPatientSessions((prev) => {
+        const next: Record<string, PatientSessionData> = {};
+        Object.entries(prev).forEach(([k, v]) => {
+          if (v.reportId !== id) {
+            next[k] = v;
+          }
+        });
+        return next;
+      });
+      if (activeReportId === id) {
+        const nextPid = getNextSequentialPatientId(updated);
+        const freshReportId = `rep-${Date.now()}`;
+        setActiveReportId(freshReportId);
+        setWorkflowStage(1);
+        setPatient({
+          id: `pid-${Date.now()}`,
+          patientId: nextPid,
+          uhid: '',
+          isSelfPatient: true,
+          fullName: '',
+          age: '',
+          ageUnit: 'years',
+          gender: 'Male',
+          contact: '',
+          referringDoctor: 'Self',
+          sampleCollectionDate: new Date().toISOString().split('T')[0],
+          reportDate: new Date().toISOString().split('T')[0],
+          registrationTime: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          sampleType: 'Whole Blood (EDTA)',
+          sampleSource: 'Lab Collection',
+          collectionCharge: 0,
+          clinicalHistory: '',
+        });
+        setResults([]);
+        setBilling(
+          computeBilling(
+            {
+              grossAmount: 0,
+              expenseName: settings.defaultExpenseName || 'Lab Processing Expense',
+              expensePercentage: settings.defaultExpensePercentage ?? 0,
+              expenseAmount: 0,
+              expenseType: 'fixed',
+              discountPercentage: 0,
+              discountAmount: 0,
+              discountType: 'fixed',
+              otherCharges: 0,
+              netPatientPayable: 0,
+              netLabIncome: 0,
+              paidAmount: 0,
+              balanceAmount: 0,
+              paymentMode: 'Cash',
+              paymentStatus: 'Unpaid',
+              billingInstructions: '',
+              groupCbcInBilling: true,
+            },
+            0,
+            0
+          )
+        );
+        setOverallInterpretation('');
+        setPageShifts({});
+        setReportStatus('Completed');
+        setDetailedReportStatus('Approved');
+        setCriticalContactLogs([]);
+        setResultEditHistory([]);
+        setIncompleteSaveWarning(null);
+        clearDraftSession();
+      }
+      showToast(isMr ? 'रेकॉर्ड हटवले!' : 'Record deleted!');
+    } catch (err) {
+      showStorageWriteError(err);
+    }
+  };
+
+  const handleQuickAddCustomTest = (customTest: TestResultValue) => {
+    setResults((prev) => {
+      let next: TestResultValue[];
+      if (customTest.addedInsideProfile) {
+        let lastCategoryIdx = -1;
+        prev.forEach((item, idx) => {
+          if (item.category === customTest.category) lastCategoryIdx = idx;
+        });
+        next =
+          lastCategoryIdx >= 0
+            ? [...prev.slice(0, lastCategoryIdx + 1), customTest, ...prev.slice(lastCategoryIdx + 1)]
+            : [...prev, customTest];
+      } else {
+        next = [...prev, customTest];
+      }
+      setBilling((prevBilling) => {
+        const totals = calculateReportTotals(next, prevBilling.cbcPackageFee, prevBilling.groupCbcInBilling);
+        return computeBilling(prevBilling, totals.gross, totals.totalCost, totals.outsourceCost);
+      });
+      return next;
+    });
+    showToast(
+      isMr ? `✅ चाचणी "${customTest.testName}" जोडली व बिलात समाविष्ट केली!` : `✅ Test "${customTest.testName}" added and billed!`
+    );
+  };
+
+  useEffect(() => {
+    const handleGlobalKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'F2' || (e.ctrlKey && (e.key === 's' || e.key === 'S'))) {
+        e.preventDefault();
+        handleSaveReport();
+      } else if (e.key === 'F9' || (e.ctrlKey && (e.key === 'p' || e.key === 'P'))) {
+        e.preventDefault();
+        handleOpenPrintReport();
+      } else if (e.key === 'F10') {
+        e.preventDefault();
+        handleOpenPrintInvoice();
+      } else if (e.key === 'F3' || (e.ctrlKey && (e.key === 'n' || e.key === 'N'))) {
+        e.preventDefault();
+        handleStartNewPatientScreen();
+      } else if (e.key === 'F4') {
+        e.preventDefault();
+        setIsSplitView((prev) => !prev);
+      } else if (e.key === 'F6' || (e.ctrlKey && (e.key === 'f' || e.key === 'F'))) {
+        e.preventDefault();
+        const searchInput =
+          document.getElementById('quick-test-search-input') || document.getElementById('patient-name-input');
+        searchInput?.focus();
+      } else if (e.altKey && (e.key === '1' || e.key === '2' || e.key === '3')) {
+        e.preventDefault();
+        const stg = Number(e.key) as 1 | 2 | 3;
+        setActiveTab('new-report');
+        setWorkflowStage(stg);
+        setCurrentStep(stg === 1 ? 1 : stg === 2 ? 3 : 5);
+      } else if (e.key === 'Escape') {
+        if (printView) setPrintView(null);
+        else if (activeSubWindow) setActiveSubWindow(null);
+        else if (showDoctorStatementModal) setShowDoctorStatementModal(false);
+        else if (showAiAssistantModal) setShowAiAssistantModal(false);
+        else if (showGovernanceModal) setShowGovernanceModal(false);
+      }
+    };
+
+    window.addEventListener('keydown', handleGlobalKeyDown);
+    return () => window.removeEventListener('keydown', handleGlobalKeyDown);
+  }, [currentReportObject, printView, activeSubWindow, showDoctorStatementModal, showAiAssistantModal, showGovernanceModal]);
+
+  const handleAdvanceStage = () => {
+    if (workflowStage === 1) {
+      if (!patient.fullName || patient.fullName.trim() === '') {
+        showToast(isMr ? '⚠️ कृपया आधी रुग्णाचे नाव प्रविष्ट करा.' : '⚠️ Please enter patient name first.');
+        document.getElementById('patient-name-input')?.focus();
+        return;
+      }
+      const nowIso = new Date().toISOString();
+      saveDraftSession({
+        reportId: activeReportId,
+        stage: 2,
+        patient,
+        results,
+        billing,
+        overallInterpretation,
+        savedAt: nowIso,
+      });
+      setLastAutoSaveTime(
+        new Date(nowIso).toLocaleTimeString('en-IN', {
+          hour12: false,
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+        })
+      );
+      setWorkflowStage(2);
+      setCurrentStep(2);
+      showToast(isMr ? '✅ टप्पा १ जतन झाला • आता चाचण्या व बिलिंग पूर्ण करा' : '✅ Stage 1 saved • Select tests & complete billing');
+    } else if (workflowStage === 2) {
+      if (results.length === 0) {
+        showToast(isMr ? '⚠️ कृपया किमान एक चाचणी किंवा प्रोफाईल जोडा.' : '⚠️ Please select at least one blood test or profile.');
+        document.getElementById('quick-test-search-input')?.focus();
+        return;
+      }
+      const nowIso = new Date().toISOString();
+      saveDraftSession({
+        reportId: activeReportId,
+        stage: 3,
+        patient,
+        results,
+        billing,
+        overallInterpretation,
+        savedAt: nowIso,
+      });
+      setLastAutoSaveTime(
+        new Date(nowIso).toLocaleTimeString('en-IN', {
+          hour12: false,
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+        })
+      );
+      setWorkflowStage(3);
+      setCurrentStep(5);
+      showToast(isMr ? '✅ टप्पा २ जतन झाला • आता निकाल नोंदवा' : '✅ Stage 2 saved • Enter test results');
+    } else {
+      if (handleSaveReport()) {
+        setCurrentStep(6);
+      }
+    }
+  };
+
+  const renderPatientEntryContent = () => {
+    const filledResultsCount = results.filter(
+      (r) => r.result !== undefined && r.result !== null && r.result.trim() !== ''
+    ).length;
+    const isStage1Done = Boolean(patient.fullName.trim());
+    const isStage2Done = results.length > 0;
+    const isStage3Done = results.length > 0 && filledResultsCount === results.length;
+    const formatLayoutBadge = (m: string) => (m === 'compact' ? 'Layout A' : m === 'dual' ? 'Layout B' : 'Layout C');
+
+    return (
+      <div className="space-y-2.5">
+        <FastActionToolbar
+          onSave={handleSaveReport}
+          onPrintReport={handleOpenPrintReport}
+          onPrintInvoice={handleOpenPrintInvoice}
+          onNewPatient={handleStartNewPatientScreen}
+          isSplitView={isSplitView}
+          onToggleSplitView={() => setIsSplitView((prev) => !prev)}
+          patientName={patient.fullName}
+          netPayable={billing.netPatientPayable}
+          resultsCount={results.length}
+          language={language}
+          hiddenUiModules={settings.hiddenUiModules || []}
+        />
+
+        <GuidedWorkflowStepper
+          currentStep={currentStep}
+          onStepClick={(step) => {
+            setCurrentStep(step);
+            if (step === 1) setWorkflowStage(1);
+            else if (step === 2 || step === 3 || step === 4) setWorkflowStage(2);
+            else if (step === 5) setWorkflowStage(3);
+            else if (step === 6) setIsSplitView(true);
+            else if (step === 7) handleOpenPrintReport();
+          }}
+          patient={patient}
+          results={results}
+          billing={billing}
+          language={language}
+        />
+
+        {/* 3-Stage Clean Clinical Contrast Tabs */}
+        <div className="bg-white rounded-xl border border-[#E9EEF2] shadow-xs p-2 flex flex-wrap items-center justify-between gap-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 flex-1 min-w-0">
+            <button
+              type="button"
+              id="workflow-stage-tab-1"
+              onClick={() => {
+                setWorkflowStage(1);
+                setCurrentStep(1);
+              }}
+              className={`min-h-[46px] flex items-center justify-between gap-2 px-4 py-2.5 rounded-xl text-sm sm:text-base font-extrabold transition cursor-pointer ${
+                workflowStage === 1
+                  ? 'bg-[#0F766E] text-white shadow-sm ring-2 ring-[#0F766E]/30'
+                  : isStage1Done
+                    ? 'bg-emerald-50 text-[#166534] border border-emerald-300 hover:bg-emerald-100'
+                    : 'bg-[#F3F6F8] text-[#263746] border border-[#CBD5E1] hover:bg-slate-200'
+              }`}
+              title="Alt+1"
+            >
+              <span className="flex items-center gap-2 truncate">
+                <User className="w-4 h-4 shrink-0" />
+                <span className="truncate">{isMr ? '१. रुग्ण नोंदणी' : '1. Patient Info'}</span>
+              </span>
+              <span
+                className={`text-xs font-mono px-2 py-0.5 rounded shrink-0 ${
+                  workflowStage === 1 ? 'bg-[#17324D] text-white' : 'bg-white text-[#263746] border border-slate-300'
+                }`}
+              >
+                {formatLayoutBadge(effectiveLayouts.registration)}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              id="workflow-stage-tab-2"
+              onClick={() => {
+                setWorkflowStage(2);
+                setCurrentStep(2);
+              }}
+              className={`min-h-[46px] flex items-center justify-between gap-2 px-4 py-2.5 rounded-xl text-sm sm:text-base font-extrabold transition cursor-pointer ${
+                workflowStage === 2
+                  ? 'bg-[#0F766E] text-white shadow-sm ring-2 ring-[#0F766E]/30'
+                  : isStage2Done
+                    ? 'bg-emerald-50 text-[#166534] border border-emerald-300 hover:bg-emerald-100'
+                    : 'bg-[#F3F6F8] text-[#263746] border border-[#CBD5E1] hover:bg-slate-200'
+              }`}
+              title="Alt+2"
+            >
+              <span className="flex items-center gap-2 truncate">
+                <FlaskConical className="w-4 h-4 shrink-0" />
+                <span className="truncate">{isMr ? '२. चाचण्या, प्रोफाईल्स व बिलिंग' : '2. Tests & Billing'}</span>
+              </span>
+              <span
+                className={`text-xs font-mono px-2 py-0.5 rounded shrink-0 ${
+                  workflowStage === 2 ? 'bg-[#17324D] text-white' : 'bg-white text-[#263746] border border-slate-300'
+                }`}
+              >
+                {results.length > 0 ? `${results.length} • ` : ''}
+                {formatLayoutBadge(effectiveLayouts.testSelection)}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              id="workflow-stage-tab-3"
+              onClick={() => {
+                setWorkflowStage(3);
+                setCurrentStep(5);
+              }}
+              className={`min-h-[46px] flex items-center justify-between gap-2 px-4 py-2.5 rounded-xl text-sm sm:text-base font-extrabold transition cursor-pointer ${
+                workflowStage === 3
+                  ? 'bg-[#0F766E] text-white shadow-sm ring-2 ring-[#0F766E]/30'
+                  : isStage3Done
+                    ? 'bg-emerald-50 text-[#166534] border border-emerald-300 hover:bg-emerald-100'
+                    : 'bg-[#F3F6F8] text-[#263746] border border-[#CBD5E1] hover:bg-slate-200'
+              }`}
+              title="Alt+3"
+            >
+              <span className="flex items-center gap-2 truncate">
+                <ClipboardCheck className="w-4 h-4 shrink-0" />
+                <span className="truncate">{isMr ? '३. निकाल व रिपोर्ट' : '3. Results & Report'}</span>
+              </span>
+              <span
+                className={`text-xs font-mono px-2 py-0.5 rounded shrink-0 ${
+                  workflowStage === 3 ? 'bg-[#17324D] text-white' : 'bg-white text-[#263746] border border-slate-300'
+                }`}
+              >
+                {results.length > 0 ? `${filledResultsCount}/${results.length} • ` : ''}
+                {formatLayoutBadge(effectiveLayouts.resultEntry)}
+              </span>
+            </button>
+          </div>
+        </div>
+
+        {/* Stage 1: Patient Info */}
+        {workflowStage === 1 && (
+          <div className="space-y-3 animate-in fade-in">
+            <PatientForm
+              patient={patient}
+              setPatient={setPatient}
+              availableTests={testMasters}
+              selectedTestIds={results.map((r) => r.testId)}
+              onAddTests={handleAddTests}
+              language={language}
+              savedReports={reports}
+              profiles={profiles}
+              doctorNames={activeDoctorNames}
+              onDoctorsChange={() => setDoctorProfiles(getStoredDoctorProfiles())}
+              onSelectReportFromHistory={handleSelectReportFromHistory}
+              renderMode="patient-only"
+              registrationLayout={effectiveLayouts.registration}
+              testSelectionLayout={effectiveLayouts.testSelection}
+              useShortTestNames={settings.useShortTestNames !== false}
+              onAdvanceStage={() => {
+                setWorkflowStage(2);
+                setCurrentStep(2);
+              }}
+            />
+          </div>
+        )}
+
+        {/* Stage 2: Tests & Billing */}
+        {workflowStage === 2 && (
+          <div className="space-y-3 animate-in fade-in">
+            <PatientForm
+              patient={patient}
+              setPatient={setPatient}
+              availableTests={testMasters}
+              selectedTestIds={results.map((r) => r.testId)}
+              onAddTests={handleAddTests}
+              language={language}
+              savedReports={reports}
+              profiles={profiles}
+              doctorNames={activeDoctorNames}
+              onDoctorsChange={() => setDoctorProfiles(getStoredDoctorProfiles())}
+              onSelectReportFromHistory={handleSelectReportFromHistory}
+              renderMode="tests-only"
+              registrationLayout={effectiveLayouts.registration}
+              testSelectionLayout={effectiveLayouts.testSelection}
+              useShortTestNames={settings.useShortTestNames !== false}
+              onAdvanceStage={() => {
+                setWorkflowStage(3);
+                setCurrentStep(5);
+              }}
+            />
+            <BillingCalculator
+              billing={billing}
+              setBilling={setBilling}
+              grossCalculated={grossCalculated}
+              totalTestCostCalculated={totalTestCostCalculated}
+              outsourceCostCalculated={outsourceCostCalculated}
+              results={results}
+              onUpdateResult={handleUpdateResult}
+              patient={patient}
+              doctorProfile={matchedDoctorProfile}
+              language={language}
+              useShortTestNames={settings.useShortTestNames !== false}
+            />
+          </div>
+        )}
+
+        {/* Stage 3: Results & Final Report */}
+        {workflowStage === 3 && (
+          <div className="space-y-3 animate-in fade-in">
+            <ResultEntryTable
+              results={results}
+              testMasters={testMasters}
+              patientGender={patient.gender}
+              patientAge={patient.age}
+              patientAgeUnit={patient.ageUnit}
+              patientIdOrName={patient.patientId || patient.fullName}
+              savedReports={reports}
+              currentReportId={activeReportId}
+              onUpdateResult={handleUpdateResult}
+              onRemoveResult={handleRemoveResult}
+              onQuickAddCustomTest={handleQuickAddCustomTest}
+              onBatchUpdateResults={setResults}
+              criticalContactLogs={criticalContactLogs}
+              onLogCriticalContact={handleLogCriticalContact}
+              resultEditHistory={resultEditHistory}
+              language={language}
+              screenLayout={effectiveLayouts.resultEntry}
+              useShortTestNames={settings.useShortTestNames !== false}
+            />
+
+            {incompleteSaveWarning !== null && (
+              <div className="bg-amber-50 border-2 border-[#92400E] rounded-xl p-4 flex flex-wrap items-center justify-between gap-3 text-base text-[#263746] shadow-sm">
+                <div>
+                  <div className="font-black text-[#92400E]">
+                    {isMr
+                      ? `⚠️ सावधान: ${incompleteSaveWarning} चाचण्यांचे रिझल्ट अद्याप रिकामे आहेत (Incomplete Results • 5.3)`
+                      : `⚠️ Warning: ${incompleteSaveWarning} test parameter(s) are still blank (5.3)`}
+                  </div>
+                  <div className="text-sm font-medium text-[#4B5563] mt-0.5">
+                    {isMr
+                      ? 'हा रिपोर्ट "Draft / Pending" म्हणून जतन करायचा का पूर्ण ("Completed") म्हणून?'
+                      : 'Save as Draft until results arrive, or confirm saving as Completed anyway?'}
+                  </div>
+                </div>
+                <div className="flex items-center flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleSaveReport(true, 'Draft')}
+                    className="min-h-[42px] px-4 py-2 bg-[#92400E] hover:bg-amber-800 text-white rounded-xl font-bold cursor-pointer"
+                  >
+                    {isMr ? 'Draft म्हणून जतन करा' : 'Save as Draft'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSaveReport(true, 'Completed')}
+                    className="min-h-[42px] px-4 py-2 bg-[#0F766E] hover:bg-[#115E59] text-white rounded-xl font-bold cursor-pointer"
+                  >
+                    {isMr ? 'Completed जतन करा' : 'Confirm Completed'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIncompleteSaveWarning(null)}
+                    className="min-h-[42px] px-3 py-2 bg-white border border-slate-300 text-[#263746] rounded-xl font-bold cursor-pointer"
+                  >
+                    ✕
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {results.length > 0 && (
+              <div className="py-1">
+                {!showNotesSection && !overallInterpretation ? (
+                  <button
+                    type="button"
+                    onClick={() => setShowNotesSection(true)}
+                    className="min-h-[44px] inline-flex items-center gap-2 px-4 py-2 text-base font-bold text-[#263746] hover:text-[#0F766E] bg-white hover:bg-teal-50 rounded-xl border border-[#CBD5E1] transition cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4 text-[#0F766E]" />
+                    <span>{isMr ? 'क्लिनिकल नोट्स व अंतिम शेरा जोडा (ऐच्छिक)' : 'Add Clinical Notes & Remarks (Optional)'}</span>
+                  </button>
+                ) : (
+                  <div className="bg-white rounded-xl border border-[#CBD5E1] p-4 space-y-2.5 shadow-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[#263746]">
+                      <div className="flex items-center gap-2">
+                        <Stethoscope className="w-5 h-5 text-[#0F766E]" />
+                        <h3 className="font-bold text-lg text-[#263746]">
+                          {isMr ? 'क्लिनिकल नोट्स व अंतिम शेरा (Clinical Notes & Remarks):' : 'Clinical Notes & Remarks:'}
+                        </h3>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setShowFullNotesModal(true)}
+                          className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1 bg-[#F3F6F8] hover:bg-slate-200 text-[#1D4ED8] border border-slate-300 rounded-lg text-sm font-bold cursor-pointer"
+                        >
+                          <Eye className="w-4 h-4" />
+                          <span>{isMr ? 'पूर्ण मजकूर पहा' : 'View Full Text'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowNotesSection(false);
+                            setOverallInterpretation('');
+                          }}
+                          className="min-h-[38px] px-3 py-1 text-sm font-bold text-[#B91C1C] hover:bg-rose-50 rounded-lg border border-rose-200 cursor-pointer"
+                        >
+                          {isMr ? 'नोट्स काढा' : 'Clear Notes'}
+                        </button>
+                      </div>
+                    </div>
+                    <textarea
+                      rows={3}
+                      value={overallInterpretation}
+                      onChange={(e) => setOverallInterpretation(normalizeLiveInput(e.target.value))}
+                      onBlur={() => setOverallInterpretation((prev) => normalizeLiveInput(prev))}
+                      placeholder={
+                        isMr
+                          ? "उदा. 'हिमोग्लोबिन कमी असल्याने लोहयुक्त आहाराची गरज व डॉक्टरांचा सल्ला घ्यावा'..."
+                          : 'e.g. Clinical correlation advised...'
+                      }
+                      className="w-full min-h-[96px] px-3.5 py-2.5 bg-white border border-slate-300 rounded-xl text-base text-[#263746] focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/25"
+                    />
+                    <SpellingAssistBar
+                      value={overallInterpretation}
+                      onApply={(fixed) => setOverallInterpretation(fixed)}
+                      language={language}
+                    />
+                  </div>
+                )}
+              </div>
+            )}
+
+            {showFullNotesModal && (
+              <div
+                onClick={() => setShowFullNotesModal(false)}
+                className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4"
+              >
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  className="bg-white rounded-2xl max-w-2xl w-full border border-slate-300 shadow-2xl overflow-hidden"
+                >
+                  <div className="bg-[#17324D] text-white px-5 py-3.5 flex items-center justify-between">
+                    <h4 className="font-bold text-lg">
+                      {isMr ? 'संपूर्ण क्लिनिकल नोट्स व अंतिम शेरा' : 'Full Clinical Notes & Interpretation'}
+                    </h4>
+                    <button
+                      type="button"
+                      onClick={() => setShowFullNotesModal(false)}
+                      className="min-h-[40px] px-3 py-1 bg-rose-600 hover:bg-rose-500 text-white rounded-lg font-bold cursor-pointer"
+                    >
+                      ✕ {isMr ? 'बंद करा' : 'Close'}
+                    </button>
+                  </div>
+                  <div className="p-5 space-y-3">
+                    <textarea
+                      rows={7}
+                      value={overallInterpretation}
+                      onChange={(e) => setOverallInterpretation(normalizeLiveInput(e.target.value))}
+                      onBlur={() => setOverallInterpretation((prev) => normalizeLiveInput(prev))}
+                      placeholder={isMr ? 'सविस्तर क्लिनिकल नोट्स येथे लिहा...' : 'Write detailed clinical notes here...'}
+                      className="w-full px-4 py-3 bg-white border border-slate-300 rounded-xl text-base text-[#263746] focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/25"
+                    />
+                    <SpellingAssistBar
+                      value={overallInterpretation}
+                      onApply={(fixed) => setOverallInterpretation(fixed)}
+                      language={language}
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Sticky Bottom Stage Control Bar */}
+        <div className="sticky bottom-1.5 z-30 bg-white/95 backdrop-blur-md p-2.5 px-4 rounded-xl shadow-md border border-[#CBD5E1] flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              id="bottom-back-button"
+              onClick={() => {
+                if (workflowStage > 1) {
+                  const prevStg = (workflowStage - 1) as 1 | 2 | 3;
+                  setWorkflowStage(prevStg);
+                  setCurrentStep(prevStg === 1 ? 1 : 3);
+                } else {
+                  setActiveTab('dashboard');
+                }
+              }}
+              className="min-h-[44px] inline-flex items-center gap-1.5 px-4 py-2 bg-[#F3F6F8] hover:bg-slate-200 text-[#263746] border border-[#CBD5E1] rounded-xl text-base font-bold transition cursor-pointer shrink-0"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              <span>{isMr ? 'मागे' : 'Back'}</span>
+            </button>
+            <div className="text-base font-extrabold text-[#263746] truncate">
+              {patient.fullName || (isMr ? 'नवीन रुग्ण' : 'New Patient')}
+              {results.length > 0 && (
+                <>
+                  {' • '}
+                  <span className="text-[#1D4ED8]">
+                    {results.length} {isMr ? 'चाचण्या' : 'tests'}
+                  </span>
+                  {' • '}
+                  <span className="text-[#166534] font-mono font-black">₹{billing.netPatientPayable}</span>
+                </>
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-center flex-wrap gap-2 shrink-0">
+            <button
+              type="button"
+              id="bottom-save-button"
+              onClick={handleAdvanceStage}
+              className="min-h-[48px] flex items-center gap-2 px-5 py-2.5 bg-[#0F766E] hover:bg-[#115E59] text-white text-base font-black rounded-xl shadow-sm transition cursor-pointer"
+            >
+              <Save className="w-4 h-4 text-white" />
+              <span>{workflowStage < 3 ? (isMr ? 'सेव्ह आणि पुढे →' : 'Save & Next →') : isMr ? 'सेव्ह करा (F2)' : 'Save (F2)'}</span>
+            </button>
+
+            {workflowStage < 3 && (
+              <button
+                type="button"
+                id="bottom-next-button"
+                onClick={() => {
+                  const nextStg = Math.min(3, workflowStage + 1) as 1 | 2 | 3;
+                  setWorkflowStage(nextStg);
+                  setCurrentStep(nextStg === 2 ? 3 : 5);
+                }}
+                className="min-h-[44px] flex items-center gap-1.5 px-4 py-2 bg-[#17324D] hover:bg-slate-800 text-white text-base font-bold rounded-xl transition cursor-pointer"
+              >
+                <span>{isMr ? 'पुढे' : 'Next'}</span>
+                <ArrowRight className="w-4 h-4" />
+              </button>
+            )}
+
+            <button
+              type="button"
+              id="bottom-preview-button"
+              onClick={() => setIsSplitView((prev) => !prev)}
+              className={`min-h-[44px] flex items-center gap-1.5 px-4 py-2 text-base font-bold rounded-xl border transition cursor-pointer ${
+                isSplitView
+                  ? 'bg-amber-400 text-[#263746] border-amber-500'
+                  : 'bg-[#F3F6F8] hover:bg-slate-200 text-[#263746] border-slate-300'
+              }`}
+            >
+              <Eye className="w-4 h-4" />
+              <span>{isMr ? 'प्रिव्ह्यू पहा' : 'Print Preview'}</span>
+            </button>
+
+            <button
+              type="button"
+              id="bottom-receipt-button"
+              onClick={handleOpenPrintInvoice}
+              className="min-h-[44px] flex items-center gap-1.5 px-4 py-2 bg-[#1D4ED8] hover:bg-blue-800 text-white text-base font-bold rounded-xl shadow-2xs transition cursor-pointer"
+            >
+              <Receipt className="w-4 h-4 text-white" />
+              <span>{isMr ? 'पावती' : 'Receipt'}</span>
+            </button>
+
+            <button
+              type="button"
+              id="bottom-print-button"
+              onClick={handleOpenPrintReport}
+              className="min-h-[48px] flex items-center gap-2 px-5 py-2.5 bg-[#17324D] hover:bg-slate-800 text-white text-base font-black rounded-xl shadow-sm transition cursor-pointer"
+            >
+              <Printer className="w-4 h-4 text-white" />
+              <span>{isMr ? 'रिपोर्ट प्रिंट' : 'Print'}</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <div
+      style={
+        {
+          '--pl-ui-font-px': `${settings.uiFontSizePx ?? 15}px`,
+          '--pl-ui-line-height': `${settings.uiLineHeight ?? 1.38}`,
+        } as React.CSSProperties
+      }
+      className={`patholab-ui font-scale-${uiFontSize} flex flex-col transition-colors ${
+        isDesktopView ? 'min-h-screen xl:h-screen xl:overflow-hidden w-full overflow-x-auto' : 'min-h-screen w-full'
+      } ${
+        theme === 'dark'
+          ? 'theme-dark bg-[#0B1622] text-slate-100'
+          : theme === 'colorful'
+            ? 'theme-colorful text-[#263746]'
+            : 'bg-[#F3F6F8] text-[#263746]'
+      }`}
+    >
+      {toastMessage && (
+        <div className="fixed top-16 left-1/2 -translate-x-1/2 z-50 flex items-center gap-3 bg-slate-950 text-white px-5 py-2.5 rounded-xl shadow-2xl text-xs sm:text-sm font-extrabold border border-sky-400 animate-in fade-in slide-in-from-top-4">
+          <Sparkles className="w-4 h-4 text-amber-300 shrink-0" />
+          <span>{toastMessage}</span>
+        </div>
+      )}
+
+      <div
+        className="patholab-workspace-zoom flex-1 flex flex-col min-h-0"
+        style={{ '--pl-ui-zoom': (settings.uiZoomPct ?? 100) / 100 } as React.CSSProperties}
+      >
+        <Header
+          activeTab={activeTab}
+          setActiveTab={(tab) => {
+            setActiveTab(tab);
+            setPrintView(null);
+          }}
+          language={language}
+          setLanguage={handleSetLanguage}
+          settings={settings}
+          onUpdateSettings={(updated) => {
+            setSettings(updated);
+            saveSettings(updated);
+          }}
+          isSidebarCollapsed={isSidebarCollapsed}
+          onToggleSidebar={handleToggleSidebar}
+          isDesktopView={isDesktopView}
+          onToggleDesktopView={handleToggleDesktopView}
+          onLockScreen={() => setIsScreenLocked(true)}
+        />
+
+        <div className={`flex-1 flex w-full ${isDesktopView ? 'overflow-hidden min-h-0' : 'overflow-hidden'}`}>
+          {!printView && (
+            <LeftNavPanel
+              activeModule={currentNavModule}
+              onSelectModule={handleSelectNavModule}
+              isCollapsed={isSidebarCollapsed}
+              onToggleCollapse={handleToggleSidebar}
+              pendingReportsCount={pendingReportsCount}
+              completedReportsCount={completedReportsCount}
+              outOfStockCount={outOfStockCount}
+              language={language}
+              hiddenUiModules={settings.hiddenUiModules || []}
+            />
+          )}
+
+          <div className="flex-1 flex flex-col min-w-0 overflow-y-auto">
+            {!printView && (
+              <MultiScreenTabs
+                tabs={workspaceTabs}
+                activeTabId={activeSessionId}
+                onSelectTab={handleSelectWorkspaceTab}
+                onCloseTab={handleCloseWorkspaceTab}
+                onNewPatientTab={handleStartNewPatientScreen}
+                isSplitView={isSplitView}
+                onToggleSplitView={() => setIsSplitView((prev) => !prev)}
+                language={language}
+              />
+            )}
+
+            {!printView &&
+              !quarantineBannerDismissed &&
+              (Boolean(settings.corruptStorageQuarantineNotice) || getQuarantinedKeys().length > 0) && (
+                <div className="mx-3 mt-2 bg-amber-50 border-2 border-amber-500 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950 shadow-xs">
+                  <div className="flex items-center gap-2 font-bold">
+                    <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
+                    <span>
+                      {settings.corruptStorageQuarantineNotice ||
+                        (isMr
+                          ? `⚠️ ${getQuarantinedKeys().length} सदोष स्टोरेज की (Quarantined Storage Key) वेगळ्या ठेवल्या आहेत. तपासणीसाठी Security & Audit उघडा.`
+                          : `⚠️ ${getQuarantinedKeys().length} corrupt storage key(s) quarantined safely. Open Security & Audit to inspect.`)}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleOpenGovernance('security')}
+                      className="px-3 py-1 rounded-lg bg-amber-700 hover:bg-amber-800 text-white font-bold text-xs cursor-pointer"
+                    >
+                      {isMr ? 'तपशील पहा' : 'Inspect'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setQuarantineBannerDismissed(true)}
+                      className="px-2 py-1 rounded-lg bg-white border border-amber-300 text-amber-900 font-bold text-xs cursor-pointer"
+                    >
+                      {isMr ? 'बंद करा' : 'Dismiss'}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+            <main
+              className={`flex-1 w-full mx-auto ${
+                isDesktopView
+                  ? 'max-w-none px-3 sm:px-4 py-2 pb-4'
+                  : isSplitView
+                    ? 'max-w-[99vw] p-2 sm:p-3 pb-10'
+                    : 'max-w-7xl p-2 sm:p-3 pb-10'
+              }`}
+            >
+              {printView === 'report' && reportToPrint && (
+                <PrintableReport
+                  report={reportToPrint}
+                  settings={settings}
+                  testMasters={testMasters}
+                  onBack={() => setPrintView(null)}
+                  language={language}
+                  onAuthorizeUnpaidRelease={handleAuthorizeUnpaidRelease}
+                  onUpdateReportStatus={(newStatus, reason) =>
+                    handleUpdateReportStatusForId(reportToPrint.id, newStatus, reason)
+                  }
+                  onUpdatePageShifts={(shifts) => handleUpdatePageShiftsForReport(reportToPrint.id, shifts)}
+                />
+              )}
+
+              {printView === 'invoice' && reportToPrint && (
+                <PrintableInvoice
+                  report={reportToPrint}
+                  settings={settings}
+                  onBack={() => setPrintView(null)}
+                  onInvoiceUpdated={handleSyncReportsAfterInvoiceMutation}
+                  language={language}
+                />
+              )}
+
+              {!printView && (
+                <>
+                  {activeTab !== 'new-report' && (
+                    <div className="mb-3 bg-[#17324D] text-white p-2.5 px-4 rounded-xl shadow-xs flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="text-base sm:text-lg font-bold text-white">
+                          {activeTab === 'dashboard' && (isMr ? '📊 मुख्य डॅशबोर्ड व थेट विश्लेषण' : '📊 Lab Dashboard')}
+                          {activeTab === 'patient-history' && (isMr ? '📂 रुग्ण इतिहास व पावत्या' : '📂 Patient History')}
+                          {activeTab === 'accounts' && (isMr ? '💰 दैनिक हिशोब व डे-बुक (Accounts)' : '💰 Accounts & Day Book')}
+                          {activeTab === 'inventory' && (isMr ? '📦 रिएजंट किट्स व स्टॉक (Inventory)' : '📦 Reagent Stock')}
+                          {activeTab === 'outsource-tests' && (isMr ? '🚚 आउटसोर्स चाचण्या (External Lab)' : '🚚 Outsourced Tests Tracker')}
+                          {activeTab === 'test-master' && (isMr ? '🧪 चाचण्यांची यादी व नॉर्मल रेंज' : '🧪 Test Master & Ranges')}
+                          {activeTab === 'profile-builder' && (isMr ? '📑 प्रोफाईल पॅकेज बिल्डर व कॅटलॉग' : '📑 Profile Builder & Catalogue')}
+                          {activeTab === 'settings' && (isMr ? '⚙️ लॅब सेटिंग्ज व बॅकअप' : '⚙️ Lab Settings & Backup')}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setShowDoctorStatementModal(true)}
+                          className="flex items-center gap-1 px-2.5 py-1 bg-indigo-700 hover:bg-indigo-600 text-white font-bold text-xs rounded-lg shadow-xs transition cursor-pointer"
+                        >
+                          <Stethoscope className="w-3.5 h-3.5 text-indigo-200" />
+                          <span>{isMr ? '🩺 डॉक्टर लेजर' : 'Doctor Ledger'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab('new-report')}
+                          className="flex items-center gap-1.5 px-3 py-1 bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs rounded-lg shadow-xs transition cursor-pointer"
+                        >
+                          <ArrowLeft className="w-3.5 h-3.5" />
+                          <span>{isMr ? '← मुख्य नोंदणी फॉर्म' : '← Back to Entry Form'}</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {activeTab === 'dashboard' && (
+                    <Dashboard
+                      reports={reports}
+                      testMasters={testMasters}
+                      profiles={profiles}
+                      expenses={expenses}
+                      inventory={inventory}
+                      doctorProfiles={doctorProfiles}
+                      settings={settings}
+                      language={language}
+                      onNavigateTab={(tab, options) => {
+                        if (options?.stage) {
+                          setWorkflowStage(options.stage);
+                          setCurrentStep(options.stage === 1 ? 1 : options.stage === 2 ? 2 : 5);
+                        }
+                        if (options?.historyFilter) {
+                          setHistoryStatusFilter(options.historyFilter);
+                        } else if (tab === 'patient-history') {
+                          setHistoryStatusFilter('All');
+                        }
+                        setActiveTab(tab);
+                      }}
+                      onSelectReportToPrint={handleSelectReportFromHistory}
+                      onNewPatientClick={handleStartNewPatientScreen}
+                      onOpenDoctorLedger={() => setShowDoctorStatementModal(true)}
+                      onUpdateSettings={handleSaveSettings}
+                      onOpenGovernance={handleOpenGovernance}
+                      onOpenAiAssistant={() => setShowAiAssistantModal(true)}
+                    />
+                  )}
+
+                  {activeTab === 'new-report' &&
+                    (isSplitView && !isPreviewMinimized ? (
+                      <div className="grid grid-cols-1 xl:grid-cols-12 gap-3 pb-20 items-start">
+                        <div
+                          className={`${
+                            splitRatio === '60-40'
+                              ? 'xl:col-span-7'
+                              : splitRatio === '40-60'
+                                ? 'xl:col-span-5'
+                                : 'xl:col-span-6'
+                          } space-y-2 sm:space-y-2.5 min-w-0`}
+                        >
+                          {renderPatientEntryContent()}
+                        </div>
+
+                        <div
+                          className={`${
+                            splitRatio === '60-40'
+                              ? 'xl:col-span-5'
+                              : splitRatio === '40-60'
+                                ? 'xl:col-span-7'
+                                : 'xl:col-span-6'
+                          } sticky top-2 space-y-2 max-h-[calc(100vh-110px)] flex flex-col min-w-0`}
+                        >
+                          <div className="bg-slate-900 text-white p-2 rounded-xl shadow-md flex flex-wrap items-center justify-between gap-2 shrink-0">
+                            <div className="flex items-center gap-1.5">
+                              <Eye className="w-4 h-4 text-emerald-400" />
+                              <span className="text-xs font-bold text-white">
+                                {isMr ? 'थेट प्रिव्ह्यू' : 'Live Preview'}
+                              </span>
+                              <div className="hidden sm:flex items-center gap-0.5 ml-1 bg-slate-800 p-0.5 rounded-lg">
+                                {(
+                                  [
+                                    { id: '60-40', label: '40%' },
+                                    { id: '50-50', label: '50%' },
+                                    { id: '40-60', label: '60%' },
+                                  ] as const
+                                ).map((opt) => (
+                                  <button
+                                    key={opt.id}
+                                    type="button"
+                                    onClick={() => setSplitRatio(opt.id)}
+                                    className={`px-1.5 py-0.5 rounded text-[11px] font-bold cursor-pointer ${
+                                      splitRatio === opt.id
+                                        ? 'bg-[#0F766E] text-white'
+                                        : 'text-slate-300 hover:bg-slate-700'
+                                    }`}
+                                    title={isMr ? `प्रिव्ह्यू रुंदी ${opt.label}` : `Preview Width ${opt.label}`}
+                                  >
+                                    {opt.label}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                            <div className="flex items-center flex-wrap gap-1">
+                              {splitRightMode === 'report' && (
+                                <div className="flex items-center gap-0.5 bg-slate-800 p-0.5 rounded-lg mr-1">
+                                  {(
+                                    [
+                                      { z: 'fit', label: 'Fit' },
+                                      { z: 0.65, label: '65%' },
+                                      { z: 0.8, label: '80%' },
+                                      { z: 1, label: '100%' },
+                                    ] as const
+                                  ).map((item) => (
+                                    <button
+                                      key={String(item.z)}
+                                      type="button"
+                                      onClick={() => setPreviewZoom(item.z)}
+                                      className={`px-1.5 py-0.5 rounded text-[11px] font-bold cursor-pointer ${
+                                        previewZoom === item.z
+                                          ? 'bg-sky-500 text-white'
+                                          : 'text-slate-300 hover:bg-slate-700'
+                                      }`}
+                                    >
+                                      {item.label}
+                                    </button>
+                                  ))}
+                                </div>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => setSplitRightMode('report')}
+                                className={`px-2 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
+                                  splitRightMode === 'report'
+                                    ? 'bg-sky-500 text-white shadow-xs'
+                                    : 'text-slate-300 hover:bg-slate-800'
+                                }`}
+                              >
+                                {isMr ? 'A4 रिपोर्ट' : 'A4 Report'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setSplitRightMode('invoice')}
+                                className={`px-2 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
+                                  splitRightMode === 'invoice'
+                                    ? 'bg-emerald-600 text-white shadow-xs'
+                                    : 'text-slate-300 hover:bg-slate-800'
+                                }`}
+                              >
+                                {isMr ? 'पावती' : 'Bill'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setIsPreviewMinimized(true)}
+                                title={isMr ? 'प्रिव्ह्यू छोटे करा (Minimize)' : 'Minimize Preview'}
+                                className="px-2 py-1 text-slate-300 hover:text-white hover:bg-slate-800 rounded-md transition cursor-pointer text-xs font-bold"
+                              >
+                                _
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setIsSplitView(false);
+                                  setIsPreviewMinimized(false);
+                                }}
+                                title={isMr ? 'स्प्लिट स्क्रीन बंद करा' : 'Close Split View'}
+                                className="p-1 text-slate-400 hover:text-white hover:bg-slate-800 rounded-md transition cursor-pointer"
+                              >
+                                ✕
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="flex-1 overflow-y-auto overflow-x-hidden rounded-xl border border-slate-300 bg-slate-200/70 p-2 shadow-inner">
+                            {splitRightMode === 'report' ? (
+                              <PrintableReport
+                                report={currentReportObject}
+                                settings={settings}
+                                testMasters={testMasters}
+                                onBack={() => setIsSplitView(false)}
+                                language={language}
+                                onAuthorizeUnpaidRelease={handleAuthorizeUnpaidRelease}
+                                onUpdateReportStatus={(newStatus, reason) =>
+                                  handleUpdateReportStatusForId(currentReportObject.id, newStatus, reason)
+                                }
+                                onUpdatePageShifts={(shifts) =>
+                                  handleUpdatePageShiftsForReport(currentReportObject.id, shifts)
+                                }
+                                previewZoom={previewZoom}
+                                isCompactSplitPreview={true}
+                              />
+                            ) : (
+                              <PrintableInvoice
+                                report={currentReportObject}
+                                settings={settings}
+                                onBack={() => setIsSplitView(false)}
+                                onInvoiceUpdated={handleSyncReportsAfterInvoiceMutation}
+                                language={language}
+                              />
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="pb-6 space-y-2">
+                        {isSplitView && isPreviewMinimized && (
+                          <div className="bg-slate-900 text-white px-3.5 py-2 rounded-xl flex items-center justify-between gap-2 shadow-sm">
+                            <span className="text-xs font-bold">
+                              {isMr ? 'थेट A4 प्रिव्ह्यू पॅनेल लपवले आहे' : 'Live A4 Preview is minimized'}
+                            </span>
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => setIsPreviewMinimized(false)}
+                                className="px-3 py-1 bg-sky-500 hover:bg-sky-400 text-white text-xs font-bold rounded-lg cursor-pointer"
+                              >
+                                {isMr ? 'प्रिव्ह्यू पुन्हा दाखवा (Restore)' : 'Restore Preview'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setIsSplitView(false);
+                                  setIsPreviewMinimized(false);
+                                }}
+                                className="px-2 py-1 text-slate-300 hover:text-white text-xs font-bold cursor-pointer"
+                              >
+                                ✕
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                        {renderPatientEntryContent()}
+                      </div>
+                    ))}
+
+                  {activeTab === 'patient-history' && (
+                    <PatientHistory
+                      reports={reports}
+                      onSelectReportToPrint={handleSelectReportFromHistory}
+                      onEditReport={handleEditReportFromHistory}
+                      onDuplicateReport={handleDuplicateReportFromHistory}
+                      onDeleteReport={handleDeleteReportFromHistory}
+                      language={language}
+                      controlledStatusFilter={historyStatusFilter}
+                      onStatusFilterChange={setHistoryStatusFilter}
+                    />
+                  )}
+
+                  {activeTab === 'accounts' && (
+                    <AccountsDayBook
+                      reports={reports}
+                      expenses={expenses}
+                      onExpensesChange={(updated) => {
+                        setExpenses(updated);
+                        saveStoredExpenses(updated);
+                        setReports(getStoredReports());
+                      }}
+                      settings={settings}
+                      language={language}
+                    />
+                  )}
+
+                  {activeTab === 'inventory' && (
+                    <InventoryManager
+                      inventory={inventory}
+                      onInventoryChange={(updated) => {
+                        setInventory(updated);
+                        saveStoredInventory(updated);
+                      }}
+                      settings={settings}
+                      language={language}
+                    />
+                  )}
+
+                  {activeTab === 'outsource-tests' && (
+                    <OutsourceTracker
+                      reports={reports}
+                      language={language}
+                      onUpdateOutsourceStatus={handleUpdateOutsourceStatus}
+                      onOpenReport={(rep) => handleEditReportFromHistory(rep)}
+                    />
+                  )}
+
+                  {activeTab === 'test-master' && (
+                    <div className="space-y-2">
+                      {confirmResetTests && (
+                        <div className="bg-amber-50 border border-amber-300 rounded-xl p-2.5 flex items-center justify-between gap-2 text-xs text-amber-950">
+                          <span className="font-bold">
+                            {isMr
+                              ? 'सर्व चाचण्यांची मूळ नॉर्मल रेंज व डीफॉल्ट यादी रिसेट करायची का?'
+                              : 'Confirm resetting all tests to default ranges & rates?'}
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={confirmAndResetDefaults}
+                              className="px-3 py-1 bg-rose-600 text-white rounded font-bold cursor-pointer"
+                            >
+                              {isMr ? 'होय, रिसेट करा' : 'Confirm Reset'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmResetTests(false)}
+                              className="px-2.5 py-1 bg-white border border-amber-300 text-slate-700 rounded font-bold cursor-pointer"
+                            >
+                              {isMr ? 'रद्द' : 'Cancel'}
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                      <TestMasterManager
+                        testMasters={testMasters}
+                        onSaveTests={handleSaveTests}
+                        onResetDefaults={handleResetDefaults}
+                        onProfilesSynced={(updatedProfiles) => setProfiles(updatedProfiles)}
+                        language={language}
+                      />
+                    </div>
+                  )}
+
+                  {activeTab === 'profile-builder' && (
+                    <div className="space-y-2">
+                      {confirmResetProfiles && (
+                        <div className="bg-amber-50 border border-amber-300 rounded-xl p-2.5 flex items-center justify-between gap-2 text-xs text-amber-950">
+                          <span className="font-bold">
+                            {isMr ? 'सर्व डीफॉल्ट प्रोफाईल्स रिसेट करायचे आहेत का?' : 'Confirm resetting all profiles to defaults?'}
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const def = resetProfilesToDefault();
+                                setProfiles(def);
+                                setConfirmResetProfiles(false);
+                                showToast(isMr ? 'डीफॉल्ट प्रोफाईल्स रिस्टोअर केले!' : 'Default profiles restored!');
+                              }}
+                              className="px-3 py-1 bg-rose-600 text-white rounded font-bold cursor-pointer"
+                            >
+                              {isMr ? 'होय, रिसेट करा' : 'Confirm Reset'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmResetProfiles(false)}
+                              className="px-2.5 py-1 bg-white border border-amber-300 text-slate-700 rounded font-bold cursor-pointer"
+                            >
+                              {isMr ? 'रद्द' : 'Cancel'}
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                      <ProfileBuilder
+                        profiles={profiles}
+                        testMasters={testMasters}
+                        onSaveProfiles={(updated) => {
+                          setProfiles(updated);
+                          saveStoredProfiles(updated);
+                          showToast(isMr ? '✅ प्रोफाईल मास्टर यशस्वीरीत्या सेव्ह केले!' : '✅ Profiles master successfully saved!');
+                        }}
+                        onResetDefaults={() => setConfirmResetProfiles(true)}
+                        language={language}
+                      />
+                    </div>
+                  )}
+
+                  {activeTab === 'settings' && (
+                    <SettingsModal
+                      settings={settings}
+                      onSaveSettings={handleSaveSettings}
+                      language={language}
+                      onOpenGovernance={handleOpenGovernance}
+                      onOpenAiAssistant={() => setShowAiAssistantModal(true)}
+                      effectiveLayouts={effectiveLayouts}
+                      currentTheme={theme}
+                      onToggleTheme={handleToggleTheme}
+                      uiFontSize={uiFontSize}
+                      onChangeUiFontSize={handleChangeUiFontSize}
+                      onApplyLayouts={handleApplyLayouts}
+                      onRevertPreviousLayout={handleRevertPreviousLayout}
+                      onNumberingReset={(target, nextVal) => {
+                        if ((target === 'patient' || target === 'both') && !patient.fullName.trim() && results.length === 0) {
+                          const freshPid = getNextSequentialPatientId(reports);
+                          setPatient((prev) => ({ ...prev, patientId: freshPid }));
+                        }
+                        showToast(
+                          target === 'bill'
+                            ? isMr
+                              ? `✅ पुढील Bill No ${new Date().getFullYear()}/${nextVal} पासून सुरू होईल!`
+                              : `✅ Next Bill No set to start from ${new Date().getFullYear()}/${nextVal}!`
+                            : isMr
+                              ? `✅ पुढील Patient ID #${nextVal} पासून सुरू होईल!`
+                              : `✅ Next Patient ID set to start from #${nextVal}!`
+                        );
+                      }}
+                    />
+                  )}
+
+                  {activeTab !== 'new-report' && (
+                    <div className="pt-6 flex justify-center">
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('new-report')}
+                        className="flex items-center gap-2 px-6 py-3 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs rounded-xl shadow-md transition cursor-pointer"
+                      >
+                        <ArrowLeft className="w-4 h-4 text-rose-400" />
+                        <span>{isMr ? '← मुख्य फॉर्मकडे परत जा (नवीन रुग्ण व बिल तयार करा)' : '← Back to Main Patient Form'}</span>
+                      </button>
+                    </div>
+                  )}
+                </>
+              )}
+            </main>
+
+            {activeTab !== 'new-report' && (
+              <footer className="no-print mt-auto py-2 bg-[#17324D] text-slate-200 text-center text-xs border-t border-slate-700">
+                <div className="w-full px-4 flex flex-col sm:flex-row items-center justify-between gap-2">
+                  <p>
+                    PathoLab Pro Master Desktop · {settings.labName} ·{' '}
+                    {isMr ? 'विंडोज कॉम्प्युटर व ब्राउझरवर १००% ऑफलाइन कार्यक्षम' : '100% Offline Ready on Windows PC'}
+                  </p>
+                  <p className="font-mono text-xs text-emerald-300">
+                    {isMr ? 'v4.0.0 Word/PDF Archive + Live OTA' : 'v4.0.0 Word/PDF Archive + Live OTA'}
+                  </p>
+                </div>
+              </footer>
+            )}
+          </div>
+        </div>
+
+        {!printView && (
+          <BottomStatusBar
+            pendingReportsCount={pendingReportsCount}
+            lastBackupDate={settings.lastDailyBackupDate}
+            lastAutoSaveTime={lastAutoSaveTime || undefined}
+            language={language}
+            onOpenSubWindow={(win) => setActiveSubWindow(win)}
+            activeSubWindow={activeSubWindow}
+            onOpenAiAssistant={() => setShowAiAssistantModal(true)}
+            onOpenGovernance={() => handleOpenGovernance('backup')}
+          />
+        )}
+      </div>
+
+      <DoctorStatementModal
+        doctors={doctorProfiles}
+        reports={reports}
+        settings={settings}
+        language={language}
+        isOpen={showDoctorStatementModal}
+        onClose={() => setShowDoctorStatementModal(false)}
+        onAddDoctor={(newDoc) => {
+          const updated = addDoctorProfileRecord(newDoc);
+          setDoctorProfiles(updated);
+          showToast(isMr ? 'नवीन डॉक्टर यशस्वीरीत्या जोडले!' : 'Doctor profile added!');
+        }}
+        onDeleteDoctor={(doctorId) => {
+          const target = doctorProfiles.find((d) => d.id === doctorId);
+          const updated = deleteDoctorProfileRecord(doctorId);
+          setDoctorProfiles(updated);
+          if (target && doesDoctorNameMatch(target.name, patient.referringDoctor)) {
+            setPatient((prev) => ({ ...prev, isSelfPatient: true, referringDoctor: 'Self' }));
+          }
+          showToast(
+            isMr
+              ? 'डॉक्टर नाव दोन्ही यादीतून यशस्वीरीत्या हटवले!'
+              : 'Doctor deleted and synced across all lists!'
+          );
+        }}
+      />
+
+      <AiAssistantModal
+        isOpen={showAiAssistantModal}
+        onClose={() => setShowAiAssistantModal(false)}
+        language={language}
+        settings={settings}
+        onUpdateSettings={handleSaveSettings}
+        reports={reports}
+        inventory={inventory}
+        onOpenGovernanceTab={(tab) => handleOpenGovernance(tab)}
+        onSettingsRestored={(restored) => {
+          setSettings(restored);
+          setTheme(restored.theme || 'light');
+          showToast(
+            isMr
+              ? '✅ आधीची Settings यशस्वीरीत्या परत आणली (रुग्णांचे रिपोर्ट्स सुरक्षित आहेत)!'
+              : '✅ Pre-Change Settings restored cleanly (Patient records safe)!'
+          );
+        }}
+      />
+
+      <SystemGovernanceModal
+        isOpen={showGovernanceModal}
+        onClose={() => setShowGovernanceModal(false)}
+        initialTab={governanceInitialTab}
+        settings={settings}
+        onUpdateSettings={handleSaveSettings}
+        reports={reports}
+        onReportsRestored={(restoredReports) => {
+          setReports(restoredReports);
+          showToast(isMr ? '✅ डेटा यशस्वीरीत्या रिस्टोअर / अद्ययावत झाला!' : '✅ Reports database restored/synced!');
+        }}
+        onFullDatabaseRefresh={refreshAllAppStores}
+        inventory={inventory}
+        language={language}
+      />
+
+      <WindowManager
+        activeWindow={activeSubWindow}
+        onClose={() => setActiveSubWindow(null)}
+        savedReports={reports}
+        testMasters={testMasters}
+        doctorProfiles={doctorProfiles}
+        language={language}
+        onSelectPatient={(selectedRep) => {
+          handleSelectReportFromHistory(selectedRep, 'report');
+          setActiveSubWindow(null);
+        }}
+      />
+
+      <LoginGateModal
+        isOpen={Boolean(settings.enableLoginLock && isScreenLocked)}
+        settings={settings}
+        language={language}
+        onAuthenticated={(_user, updatedSettings) => {
+          setSettings(updatedSettings);
+          saveSettings(updatedSettings);
+          setIsScreenLocked(false);
+        }}
+      />
+    </div>
+  );
+}

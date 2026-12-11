@@ -1,0 +1,66 @@
+{
+  "name": "patholab-pro-desktop",
+  "version": "4.0.0",
+  "description": "PathoLab Pro Standalone Windows 7/8/10/11 Desktop Application (No External Browser Required)",
+  "main": "main.cjs",
+  "author": "Pravin Pawar",
+  "license": "PROPRIETARY",
+  "scripts": {
+    "start": "electron .",
+    "dist:win": "electron-builder --win nsis --x64 --ia32",
+    "dist:win64": "electron-builder --win nsis --x64",
+    "dist:win32": "electron-builder --win nsis --ia32"
+  },
+  "dependencies": {
+    "electron-updater": "^6.1.8"
+  },
+  "devDependencies": {
+    "electron": "22.3.27",
+    "electron-builder": "^24.13.3"
+  },
+  "build": {
+    "appId": "com.patholabpro.desktop",
+    "productName": "PathoLab Pro",
+    "copyright": "Copyright © 2026 PathoLab Pro",
+    "directories": {
+      "output": "dist-installer"
+    },
+    "files": [
+      "main.cjs",
+      "preload.cjs",
+      "desktop-config.json",
+      "icon.ico",
+      "renderer/**/*"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64",
+            "ia32"
+          ]
+        }
+      ],
+      "icon": "icon.ico",
+      "requestedExecutionLevel": "asInvoker"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "PathoLab Pro",
+      "deleteAppDataOnUninstall": false,
+      "installerIcon": "icon.ico",
+      "uninstallerIcon": "icon.ico"
+    },
+    "publish": [
+      {
+        "provider": "generic",
+        "url": "https://ais-pre-m4kvrp52clvqga3xdtqvma-751381105889.asia-east1.run.app/desktop-updates/"
+      }
+    ]
+  }
+}
