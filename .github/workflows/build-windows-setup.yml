@@ -54,13 +54,22 @@ jobs:
             electron/dist-installer/*.blockmap
 
       - name: Publish Direct .EXE to GitHub Releases (No ZIP Needed)
-        uses: softprops/action-gh-release@v2
-        continue-on-error: true
-        with:
-          tag_name: v4.0.0-latest
-          name: PathoLab Pro v4.0.0 Windows Setup (Win 7-11)
-          make_latest: true
-          files: |
-            electron/dist-installer/*.exe
-            electron/dist-installer/latest.yml
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "v4.0.0-latest"
+          $exeFiles = Get-ChildItem "electron/dist-installer/*.exe" | Select-Object -ExpandProperty FullName
+          if (-not $exeFiles) { throw "No .exe installer found in electron/dist-installer" }
+          $ymlFile = "electron/dist-installer/latest.yml"
 
+          gh release view $tag 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --title "PathoLab Pro v4.0.0 Windows Setup (Win 7-11)" --notes "Direct standalone Windows Setup.exe (No ZIP, No Chrome/Edge required). Double-click to install."
+            if ($LASTEXITCODE -ne 0) { throw "Failed to create GitHub Release $tag. Ensure Settings -> Actions -> General -> Workflow permissions is set to Read and write." }
+          }
+
+          $uploadArgs = @($tag) + $exeFiles
+          if (Test-Path $ymlFile) { $uploadArgs += $ymlFile }
+          gh release upload @uploadArgs --clobber
+          if ($LASTEXITCODE -ne 0) { throw "Failed to upload Setup.exe to GitHub Release $tag" }
