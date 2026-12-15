@@ -44,32 +44,41 @@ jobs:
         working-directory: electron
         run: npm run dist:win
 
-      - name: Upload Windows Installer Artifact (.exe + latest.yml)
+      - name: Create Clean Standard ZIP (Windows 7 & Android ZArchiver Compatible)
+        shell: pwsh
+        run: |
+          python -c "import glob, os, zipfile; exes = sorted(glob.glob('electron/dist-installer/*.exe')); assert exes, 'No EXE built'; exe = exes[0]; zpath = 'electron/dist-installer/PathoLab_Pro_Setup_4.0.0_Win7_11.zip'; z = zipfile.ZipFile(zpath, 'w', zipfile.ZIP_DEFLATED); z.write(exe, arcname=os.path.basename(exe)); z.close(); print('Created clean ZIP:', zpath, 'containing:', os.path.basename(exe))"
+
+      - name: Upload Windows Installer Artifact (.exe + clean .zip)
         uses: actions/upload-artifact@v4
         with:
           name: PathoLab-Pro-Windows-Setup
+          compression-level: 0
           path: |
             electron/dist-installer/*.exe
+            electron/dist-installer/PathoLab_Pro_Setup_4.0.0_Win7_11.zip
             electron/dist-installer/latest.yml
-            electron/dist-installer/*.blockmap
 
-      - name: Publish Direct .EXE to GitHub Releases (No ZIP Needed)
+      - name: Publish Direct .EXE & Clean .ZIP to GitHub Releases
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          $ErrorActionPreference = "Continue"
           $tag = "v4.0.0-latest"
-          $exeFiles = Get-ChildItem "electron/dist-installer/*.exe" | Select-Object -ExpandProperty FullName
-          if (-not $exeFiles) { throw "No .exe installer found in electron/dist-installer" }
+          $exeFiles = @(Get-ChildItem "electron/dist-installer/*.exe" | Select-Object -ExpandProperty FullName)
+          $zipFiles = @(Get-ChildItem "electron/dist-installer/*.zip" | Select-Object -ExpandProperty FullName)
           $ymlFile = "electron/dist-installer/latest.yml"
+          if ($exeFiles.Count -eq 0) { throw "No .exe installer found in electron/dist-installer" }
 
-          gh release view $tag 2>$null
+          gh release view $tag --json url 2>&1 | Out-Null
           if ($LASTEXITCODE -ne 0) {
-            gh release create $tag --title "PathoLab Pro v4.0.0 Windows Setup (Win 7-11)" --notes "Direct standalone Windows Setup.exe (No ZIP, No Chrome/Edge required). Double-click to install."
-            if ($LASTEXITCODE -ne 0) { throw "Failed to create GitHub Release $tag. Ensure Settings -> Actions -> General -> Workflow permissions is set to Read and write." }
+            gh release create $tag --title "PathoLab Pro v4.0.0 Windows Setup (Win 7-11)" --notes "Direct standalone Windows Setup.exe and clean Win7/Android-compatible ZIP (No Chrome/Edge required). Double-click Setup.exe to install."
+            if ($LASTEXITCODE -ne 0) { throw "Failed to create GitHub Release $tag. Please enable Read and write permissions in Repo Settings -> Actions -> General -> Workflow permissions." }
           }
 
-          $uploadArgs = @($tag) + $exeFiles
+          $uploadArgs = @($tag) + $exeFiles + $zipFiles
           if (Test-Path $ymlFile) { $uploadArgs += $ymlFile }
           gh release upload @uploadArgs --clobber
           if ($LASTEXITCODE -ne 0) { throw "Failed to upload Setup.exe to GitHub Release $tag" }
+
