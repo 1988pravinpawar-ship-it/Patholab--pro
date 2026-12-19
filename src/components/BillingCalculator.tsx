@@ -11,6 +11,7 @@ import {
   formatINR,
 } from '../utils/calculator';
 import { getDisplayTestName } from '../utils/testDisplay';
+import { localizeExpenseName } from '../utils/englishText';
 import {
   Calculator,
   Receipt,
@@ -23,6 +24,8 @@ import {
   Plus,
   Trash2,
   ShieldCheck,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 
 interface BillingCalculatorProps {
@@ -37,6 +40,7 @@ interface BillingCalculatorProps {
   onUpdateResult?: (index: number, updated: Partial<TestResultValue>) => void;
   language: 'mr' | 'en';
   useShortTestNames?: boolean;
+  compactLayout?: boolean;
 }
 
 export const BillingCalculator: React.FC<BillingCalculatorProps> = ({
@@ -50,6 +54,7 @@ export const BillingCalculator: React.FC<BillingCalculatorProps> = ({
   doctorProfile,
   language,
   useShortTestNames = true,
+  compactLayout = false,
 }) => {
   const isMr = language === 'mr';
   const [showAdvancedDrawer, setShowAdvancedDrawer] = useState(
@@ -62,6 +67,8 @@ export const BillingCalculator: React.FC<BillingCalculatorProps> = ({
         (billing.directCredit && billing.directCredit > 0)
     )
   );
+  const [showDoctorLabPercent, setShowDoctorLabPercent] = useState(false);
+  const [showCbcDetailCard, setShowCbcDetailCard] = useState(false);
 
   // Identify CBC sub-tests
   const cbcIndices: number[] = [];
@@ -206,39 +213,49 @@ export const BillingCalculator: React.FC<BillingCalculatorProps> = ({
   };
 
   return (
-    <div className="bg-white rounded-2xl shadow-sm border border-[#D4DEE6] p-4 sm:p-5 space-y-4 text-base text-[#263746]">
+    <div
+      className={`bg-white rounded-2xl shadow-sm border border-[#D4DEE6] text-base text-[#263746] ${
+        compactLayout ? 'p-2 space-y-1.5' : 'p-4 sm:p-5 space-y-4'
+      }`}
+    >
       {/* Top Header & Quick Financial Ribbon */}
-      <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[#E9EEF2]">
-        <div className="flex items-center gap-2.5 shrink-0">
-          <div className="p-2 bg-[#E6F4F1] text-[#0F766E] rounded-xl border border-[#0F766E]/25">
-            <Calculator className="w-5 h-5" />
+      <div className={`flex flex-wrap items-center justify-between border-b border-[#E9EEF2] ${compactLayout ? 'gap-1.5 pb-1.5' : 'gap-2.5 pb-3'}`}>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <div className={`${compactLayout ? 'p-1' : 'p-1.5'} bg-[#E6F4F1] text-[#0F766E] rounded-lg border border-[#0F766E]/25`}>
+            <Calculator className={compactLayout ? 'w-4 h-4' : 'w-4 h-4 sm:w-5 sm:h-5'} />
           </div>
           <div>
-            <h2 className="font-extrabold text-[#17324D] text-lg sm:text-xl leading-tight">
-              {isMr
-                ? 'बिलिंग आणि अकाउंट (Billing & Accounts)'
-                : 'Billing & Accounts'}
+            <h2 className={`font-extrabold text-[#17324D] leading-tight ${compactLayout ? 'text-sm sm:text-base' : 'text-lg sm:text-xl'}`}>
+              {compactLayout
+                ? isMr
+                  ? 'बिलिंग आणि पेमेंट'
+                  : 'Billing & Payment'
+                : isMr
+                  ? 'बिलिंग आणि अकाउंट (Billing & Accounts)'
+                  : 'Billing & Accounts'}
             </h2>
-            <p className="text-sm text-[#4B5563] font-medium">
-              {isMr
-                ? 'सवलत, जमा रक्कम आणि निव्वळ नफा झटपट हिशोब'
-                : 'Fast charges, discounts, payments & profit summary'}
-            </p>
+            {!compactLayout && (
+              <p className="text-sm text-[#4B5563] font-medium">
+                {isMr
+                  ? 'सवलत, जमा रक्कम आणि निव्वळ नफा झटपट हिशोब'
+                  : 'Fast charges, discounts, payments & profit summary'}
+              </p>
+            )}
           </div>
         </div>
 
         {/* High Contrast Financial Badges */}
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="px-3 py-1.5 rounded-xl bg-[#F8FAFC] border border-[#CBD5E1] text-sm sm:text-base text-[#263746]">
-            <span className="text-[#4B5563] font-semibold mr-1.5">
+        <div className={`flex flex-wrap items-center ${compactLayout ? 'gap-1' : 'gap-2'}`}>
+          <div className={`${compactLayout ? 'px-2 py-0.5 text-xs rounded-lg' : 'px-3 py-1.5 text-sm sm:text-base rounded-xl'} bg-[#F8FAFC] border border-[#CBD5E1] text-[#263746]`}>
+            <span className="text-[#4B5563] font-semibold mr-1">
               {isMr ? 'एकूण:' : 'Gross:'}
             </span>
-            <strong className="font-mono font-extrabold text-[#17324D]">
+            <strong className="font-mono font-extrabold text-[#17324D] tabular-nums">
               {formatINR(billing.grossAmount)}
             </strong>
           </div>
 
-          {totalTestCostCalculated > 0 && (
+          {!compactLayout && totalTestCostCalculated > 0 && (
             <div
               className="px-3 py-1.5 rounded-xl bg-[#FEF3C7] border border-[#92400E]/30 text-sm sm:text-base text-[#92400E]"
               title={
@@ -257,86 +274,109 @@ export const BillingCalculator: React.FC<BillingCalculatorProps> = ({
           )}
 
           {billing.discountAmount > 0 && (
-            <div className="px-3 py-1.5 rounded-xl bg-[#EFF6FF] border border-[#1D4ED8]/30 text-sm sm:text-base text-[#1D4ED8]">
-              <span className="font-semibold mr-1.5">
-                {isMr ? 'सवलत:' : 'Discount:'}
+            <div className={`${compactLayout ? 'px-2 py-0.5 text-xs rounded-lg' : 'px-3 py-1.5 text-sm sm:text-base rounded-xl'} bg-[#EFF6FF] border border-[#1D4ED8]/30 text-[#1D4ED8]`}>
+              <span className="font-semibold mr-1">
+                {isMr ? 'सवलत:' : 'Disc:'}
               </span>
-              <strong className="font-mono font-extrabold">
+              <strong className="font-mono font-extrabold tabular-nums">
                 -₹{billing.discountAmount}
               </strong>
             </div>
           )}
 
           {(billing.concessionAmount || 0) > 0 && (
-            <div className="px-3 py-1.5 rounded-xl bg-purple-100 border border-purple-400 text-sm sm:text-base text-purple-950">
-              <span className="font-semibold mr-1.5">
-                {isMr ? 'माफ/सुट:' : 'Waived:'}
+            <div className={`${compactLayout ? 'px-2 py-0.5 text-xs rounded-lg' : 'px-3 py-1.5 text-sm sm:text-base rounded-xl'} bg-purple-100 border border-purple-400 text-purple-950`}>
+              <span className="font-semibold mr-1">
+                {isMr ? 'माफ:' : 'Waived:'}
               </span>
-              <strong className="font-mono font-extrabold">
+              <strong className="font-mono font-extrabold tabular-nums">
                 -₹{billing.concessionAmount}
               </strong>
             </div>
           )}
 
-          <div className="px-3.5 py-1.5 rounded-xl bg-[#DCFCE7] border border-[#166534]/40 text-sm sm:text-base text-[#166534] font-bold shadow-2xs">
-            <span className="mr-1.5">
-              {isMr ? 'रुग्ण देय:' : 'Payable:'}
+          <div className={`${compactLayout ? 'px-2.5 py-0.5 text-xs rounded-lg' : 'px-3.5 py-1.5 text-sm sm:text-base rounded-xl'} bg-[#DCFCE7] border border-[#166534]/40 text-[#166534] font-bold shadow-2xs`}>
+            <span className="mr-1">
+              {isMr ? 'देय:' : 'Payable:'}
             </span>
-            <span className="font-mono font-black text-base sm:text-lg">
+            <span className={`font-mono font-black tabular-nums ${compactLayout ? 'text-xs sm:text-sm' : 'text-base sm:text-lg'}`}>
               {formatINR(billing.netPatientPayable)}
             </span>
           </div>
 
-          <div
-            className="px-3.5 py-1.5 rounded-xl bg-[#EFF6FF] border border-[#1D4ED8]/35 text-sm sm:text-base text-[#1D4ED8] font-bold"
-            title={
-              isMr
-                ? 'सर्व कपातीनंतरचा Net Commission Base'
-                : 'Net Commission Base after all pre-percentage deductions'
-            }
-          >
-            <span className="mr-1.5">
-              {isMr ? 'कमिशन बेस:' : 'Comm. Base:'}
-            </span>
-            <span className="font-mono font-black text-base sm:text-lg">
-              {formatINR(doctorCommPreview.commissionBase)}
-            </span>
-          </div>
+          {!compactLayout && (
+            <div
+              className="px-3.5 py-1.5 rounded-xl bg-[#EFF6FF] border border-[#1D4ED8]/35 text-sm sm:text-base text-[#1D4ED8] font-bold"
+              title={
+                isMr
+                  ? 'सर्व कपातीनंतरचा Net Commission Base'
+                  : 'Net Commission Base after all pre-percentage deductions'
+              }
+            >
+              <span className="mr-1.5">
+                {isMr ? 'कमिशन बेस:' : 'Comm. Base:'}
+              </span>
+              <span className="font-mono font-black text-base sm:text-lg">
+                {formatINR(doctorCommPreview.commissionBase)}
+              </span>
+            </div>
+          )}
 
-          <div
-            className="px-3.5 py-1.5 rounded-xl bg-[#E6F4F1] border border-[#0F766E]/40 text-sm sm:text-base text-[#0F766E] font-bold"
+          {showDoctorLabPercent && (
+            <div
+              className={`${compactLayout ? 'px-2 py-0.5 text-xs rounded-lg' : 'px-3.5 py-1.5 text-sm sm:text-base rounded-xl'} bg-[#E6F4F1] border border-[#0F766E]/40 text-[#0F766E] font-bold`}
+              title={
+                isMr
+                  ? 'सर्व खर्च वजा जाता लॅबचा निव्वळ हिस्सा'
+                  : 'Net lab share after all deductions & doctor share'
+              }
+            >
+              <span className="mr-1">
+                {isMr ? 'लॅब:' : 'Lab:'}
+              </span>
+              <span className={`font-mono font-black tabular-nums ${compactLayout ? 'text-xs sm:text-sm' : 'text-base sm:text-lg'}`}>
+                {formatINR(doctorCommPreview.labShare)}
+              </span>
+            </div>
+          )}
+
+          <button
+            type="button"
+            tabIndex={-1}
+            onClick={() => setShowDoctorLabPercent((prev) => !prev)}
+            className={`${compactLayout ? 'min-h-[28px] px-2 py-0.5 text-xs rounded-lg gap-1' : 'min-h-[42px] px-3 py-2 text-sm rounded-xl gap-1.5'} flex items-center font-bold border transition cursor-pointer shrink-0 ${
+              showDoctorLabPercent
+                ? 'bg-[#17324D] text-white border-[#17324D]'
+                : 'bg-[#F8FAFC] hover:bg-[#E2E8F0] text-[#475569] border-[#CBD5E1]'
+            }`}
             title={
               isMr
-                ? 'सर्व खर्च वजा जाता लॅबचा निव्वळ हिस्सा'
-                : 'Net lab share after all deductions & doctor share'
+                ? 'डॉक्टर व लॅब टक्केवारी पहा / लपवा'
+                : 'Show or hide Doctor & Lab percentages'
             }
           >
-            <span className="mr-1.5">
-              {isMr ? 'लॅब हिस्सा:' : 'Lab Share:'}
-            </span>
-            <span className="font-mono font-black text-base sm:text-lg">
-              {formatINR(doctorCommPreview.labShare)}
-            </span>
-          </div>
+            {showDoctorLabPercent ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+            <span>{showDoctorLabPercent ? (isMr ? 'डॉ./लॅब % लपवा' : 'Hide Dr/Lab %') : isMr ? 'डॉ./लॅब %' : 'Dr/Lab %'}</span>
+          </button>
 
           <button
             type="button"
             tabIndex={-1}
             onClick={handleRecalculateGross}
-            className="min-h-[42px] flex items-center gap-1.5 px-3.5 py-2 bg-[#0F766E] hover:bg-[#115E59] text-white rounded-xl text-sm sm:text-base font-bold transition cursor-pointer shadow-xs shrink-0"
+            className={`${compactLayout ? 'min-h-[28px] px-2 py-0.5 text-xs rounded-lg gap-1' : 'min-h-[42px] px-3.5 py-2 text-sm sm:text-base rounded-xl gap-1.5'} flex items-center bg-[#0F766E] hover:bg-[#115E59] text-white font-bold transition cursor-pointer shadow-xs shrink-0`}
             title={
               isMr ? 'चाचण्यांनुसार बिल पुन्हा मोजा' : 'Recalculate from tests'
             }
           >
-            <Zap className="w-4 h-4 text-teal-100" />
-            <span>{isMr ? 'रि-कॅल्क (Re-calc)' : 'Re-calc'}</span>
+            <Zap className="w-3.5 h-3.5 text-teal-100" />
+            <span>{compactLayout ? (isMr ? 'रि-कॅल्क' : 'Re-calc') : isMr ? 'रि-कॅल्क (Re-calc)' : 'Re-calc'}</span>
           </button>
 
           <button
             type="button"
             tabIndex={-1}
             onClick={() => setShowAdvancedDrawer((prev) => !prev)}
-            className={`min-h-[42px] flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-sm sm:text-base font-bold border transition cursor-pointer shrink-0 ${
+            className={`${compactLayout ? 'min-h-[28px] px-2 py-0.5 text-xs rounded-lg gap-1' : 'min-h-[42px] px-3.5 py-2 text-sm sm:text-base rounded-xl gap-1.5'} flex items-center font-bold border transition cursor-pointer shrink-0 ${
               showAdvancedDrawer
                 ? 'bg-[#1D4ED8] text-white border-[#1D4ED8]'
                 : 'bg-[#F8FAFC] hover:bg-[#E2E8F0] text-[#263746] border-[#CBD5E1]'
@@ -348,35 +388,65 @@ export const BillingCalculator: React.FC<BillingCalculatorProps> = ({
             }
           >
             <span>
-              {isMr ? 'स्प्लिट / विशेष सवलत' : 'Split / Concession'}
+              {compactLayout ? (isMr ? 'स्प्लिट / सूट' : 'Split / Disc') : isMr ? 'स्प्लिट / विशेष सवलत' : 'Split / Concession'}
             </span>
             {showAdvancedDrawer ? (
-              <ChevronUp className="w-4 h-4" />
+              <ChevronUp className="w-3.5 h-3.5" />
             ) : (
-              <ChevronDown className="w-4 h-4" />
+              <ChevronDown className="w-3.5 h-3.5" />
             )}
           </button>
         </div>
       </div>
 
       {/* Row 1: Charges, Expense & Discount */}
-      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-12 gap-3 p-3.5 bg-[#F8FAFC] rounded-xl border border-[#D4DEE6]">
+      <div
+        className={`grid grid-cols-1 ${
+          compactLayout ? 'md:grid-cols-12 gap-1.5 p-1.5' : 'md:grid-cols-2 xl:grid-cols-12 gap-3 p-3.5'
+        } bg-[#F8FAFC] rounded-xl border border-[#D4DEE6]`}
+      >
         {/* 1. Gross Amount */}
-        <div className="xl:col-span-3 flex flex-col gap-1.5 bg-white p-3 rounded-xl border border-[#CBD5E1]">
-          <div className="flex items-center justify-between gap-2">
-            <label className="text-[15px] font-bold text-[#263746] flex items-center gap-1.5">
-              <Receipt className="w-4 h-4 text-[#0F766E]" />
-              <span>{isMr ? '१. एकूण शुल्क:' : '1. Gross:'}</span>
+        <div
+          className={`${
+            compactLayout
+              ? (hasCbcPanel || isSingleCbc) && showCbcDetailCard
+                ? 'md:col-span-3 p-1.5 gap-1 rounded-lg'
+                : 'md:col-span-4 p-1.5 gap-1 rounded-lg'
+              : (hasCbcPanel || isSingleCbc) && showCbcDetailCard
+                ? 'xl:col-span-3 p-3 gap-1.5 rounded-xl'
+                : 'xl:col-span-3 p-3 gap-1.5 rounded-xl'
+          } flex flex-col bg-white border border-[#CBD5E1]`}
+        >
+          <div className="flex items-center justify-between gap-1 flex-wrap">
+            <label className={`${compactLayout ? 'text-xs' : 'text-[15px]'} font-bold text-[#263746] flex items-center gap-1`}>
+              <Receipt className="w-3.5 h-3.5 text-[#0F766E]" />
+              <span>{compactLayout ? (isMr ? '१. एकूण:' : '1. Gross:') : isMr ? '१. एकूण शुल्क:' : '1. Gross:'}</span>
             </label>
-            <span
-              className="text-sm text-[#4B5563] font-mono font-semibold"
-              title={isMr ? 'चाचण्यांनुसार बेरीज' : 'Calculated sum'}
-            >
-              ({isMr ? 'मूळ' : 'Base'} ₹{effectiveGross})
-            </span>
+            <div className="flex items-center gap-1">
+              {(hasCbcPanel || isSingleCbc) && !showCbcDetailCard && (
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  onClick={() => setShowCbcDetailCard(true)}
+                  className="px-1.5 py-0.5 rounded-md bg-rose-50 hover:bg-rose-100 border border-rose-300 text-[10px] font-bold text-[#B91C1C] transition cursor-pointer flex items-center gap-0.5"
+                  title={isMr ? 'CBC शुल्क बदलण्यासाठी क्लिक करा' : 'Click to expand CBC fee'}
+                >
+                  <span>
+                    CBC ₹{hasCbcPanel ? effectiveCbcFee : results[cbcIndices[0]]?.fee ?? 0}
+                  </span>
+                  <ChevronDown className="w-2.5 h-2.5" />
+                </button>
+              )}
+              <span
+                className={`${compactLayout ? 'text-[11px]' : 'text-sm'} text-[#4B5563] font-mono font-semibold tabular-nums`}
+                title={isMr ? 'चाचण्यांनुसार बेरीज' : 'Calculated sum'}
+              >
+                (₹{effectiveGross})
+              </span>
+            </div>
           </div>
           <div className="relative flex items-center">
-            <span className="absolute left-3 text-base font-bold text-[#4B5563]">
+            <span className={`absolute left-2.5 font-bold text-[#4B5563] ${compactLayout ? 'text-xs' : 'text-base'}`}>
               ₹
             </span>
             <input
@@ -386,7 +456,7 @@ export const BillingCalculator: React.FC<BillingCalculatorProps> = ({
               onChange={(e) =>
                 updateField({ grossAmount: parseFloat(e.target.value) || 0 })
               }
-              className="w-full min-h-[42px] pl-7 pr-3 py-1.5 bg-[#F8FAFC] focus:bg-white border border-[#CBD5E1] rounded-xl text-base sm:text-lg font-bold font-mono text-[#263746] focus:ring-2 focus:ring-[#1D4ED8]"
+              className={`w-full ${compactLayout ? 'min-h-[32px] pl-6 pr-2 py-0.5 text-sm rounded-lg' : 'min-h-[42px] pl-7 pr-3 py-1.5 text-base sm:text-lg rounded-xl'} bg-[#F8FAFC] focus:bg-white border border-[#CBD5E1] font-bold font-mono text-[#263746] focus:ring-2 focus:ring-[#1D4ED8]`}
               title={
                 isMr
                   ? 'एकूण शुल्क (बदलण्यासाठी व्हॅल्यू टाईप करा)'
@@ -396,21 +466,32 @@ export const BillingCalculator: React.FC<BillingCalculatorProps> = ({
           </div>
         </div>
 
-        {/* CBC Profile Package (if present) */}
-        {(hasCbcPanel || isSingleCbc) && (
-          <div className="xl:col-span-2 flex flex-col justify-center gap-1.5 bg-[#FEE2E2]/45 p-3 rounded-xl border border-[#B91C1C]/30">
+        {/* CBC Profile Package (expanded on click) */}
+        {(hasCbcPanel || isSingleCbc) && showCbcDetailCard && (
+          <div className={`${compactLayout ? 'md:col-span-2 p-1.5 gap-1 rounded-lg' : 'xl:col-span-2 p-3 gap-1.5 rounded-xl'} flex flex-col justify-center bg-[#FEE2E2]/45 border border-[#B91C1C]/30`}>
             {hasCbcPanel ? (
               <>
                 <div className="flex items-center justify-between gap-1">
-                  <span className="text-[15px] font-bold text-[#B91C1C]">
-                    🩸 {isMr ? 'सीबीसी पॅकेज:' : 'CBC Pack:'}
+                  <span className={`${compactLayout ? 'text-xs' : 'text-[15px]'} font-bold text-[#B91C1C]`}>
+                    CBC:
                   </span>
-                  <span className="text-sm text-[#92400E] font-bold font-mono">
-                    ({isMr ? 'खर्च' : 'cost'} ₹{cbcCost})
-                  </span>
+                  <div className="flex items-center gap-1">
+                    <span className="text-[11px] text-[#92400E] font-bold font-mono">
+                      ₹{cbcCost}
+                    </span>
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      onClick={() => setShowCbcDetailCard(false)}
+                      className="p-0.5 rounded hover:bg-rose-200/60 text-[#B91C1C] cursor-pointer"
+                      title={isMr ? 'लहान करा' : 'Minimize CBC fee'}
+                    >
+                      <ChevronUp className="w-3 h-3" />
+                    </button>
+                  </div>
                 </div>
                 <div className="relative flex items-center">
-                  <span className="absolute left-3 text-base font-bold text-[#B91C1C]">
+                  <span className={`absolute left-2 font-bold text-[#B91C1C] ${compactLayout ? 'text-xs' : 'text-base'}`}>
                     ₹
                   </span>
                   <input
@@ -422,20 +503,30 @@ export const BillingCalculator: React.FC<BillingCalculatorProps> = ({
                         cbcPackageFee: parseFloat(e.target.value) || 0,
                       })
                     }
-                    className="w-full min-h-[42px] pl-7 pr-3 py-1.5 bg-white border border-[#B91C1C]/40 rounded-xl text-base font-bold font-mono text-[#263746] focus:ring-2 focus:ring-[#1D4ED8]"
+                    className={`w-full ${compactLayout ? 'min-h-[32px] pl-5 pr-1.5 py-0.5 text-sm rounded-lg' : 'min-h-[42px] pl-7 pr-3 py-1.5 text-base rounded-xl'} bg-white border border-[#B91C1C]/40 font-bold font-mono text-[#263746] focus:ring-2 focus:ring-[#1D4ED8]`}
                     title={isMr ? 'सीबीसी पॅकेज शुल्क' : 'CBC package fee'}
                   />
                 </div>
               </>
             ) : (
-              <div className="text-base text-[#92400E] font-bold">
-                🩸{' '}
-                {getDisplayTestName(
-                  results[cbcIndices[0]].testId,
-                  results[cbcIndices[0]].testName,
-                  useShortTestNames
-                )}
-                : <span className="font-mono font-black">₹{results[cbcIndices[0]].fee}</span>
+              <div className="flex items-center justify-between gap-1">
+                <div className={`${compactLayout ? 'text-xs' : 'text-base'} text-[#92400E] font-bold truncate`}>
+                  {getDisplayTestName(
+                    results[cbcIndices[0]].testId,
+                    results[cbcIndices[0]].testName,
+                    useShortTestNames
+                  )}
+                  : <span className="font-mono font-black">₹{results[cbcIndices[0]].fee}</span>
+                </div>
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  onClick={() => setShowCbcDetailCard(false)}
+                  className="p-0.5 rounded hover:bg-rose-200/60 text-[#B91C1C] cursor-pointer shrink-0"
+                  title={isMr ? 'लहान करा' : 'Minimize CBC fee'}
+                >
+                  <ChevronUp className="w-3 h-3" />
+                </button>
               </div>
             )}
           </div>
@@ -444,25 +535,31 @@ export const BillingCalculator: React.FC<BillingCalculatorProps> = ({
         {/* 2. Expense / Deduction */}
         <div
           className={`${
-            hasCbcPanel || isSingleCbc ? 'xl:col-span-4' : 'xl:col-span-6'
-          } flex flex-col gap-1.5 bg-white p-3 rounded-xl border border-[#CBD5E1]`}
+            compactLayout
+              ? (hasCbcPanel || isSingleCbc) && showCbcDetailCard
+                ? 'md:col-span-4 p-1.5 gap-1 rounded-lg'
+                : 'md:col-span-4 p-1.5 gap-1 rounded-lg'
+              : (hasCbcPanel || isSingleCbc) && showCbcDetailCard
+                ? 'xl:col-span-4 p-3 gap-1.5 rounded-xl'
+                : 'xl:col-span-6 p-3 gap-1.5 rounded-xl'
+          } flex flex-col bg-white border border-[#CBD5E1]`}
         >
-          <label className="text-[15px] font-bold text-[#92400E] flex items-center gap-1.5">
-            <Edit3 className="w-4 h-4 text-[#92400E]" />
+          <label className={`${compactLayout ? 'text-xs' : 'text-[15px]'} font-bold text-[#92400E] flex items-center gap-1`}>
+            <Edit3 className="w-3.5 h-3.5 text-[#92400E]" />
             <span>
-              {isMr ? '२. प्रक्रिया खर्च / कपात:' : '2. Expense / Deduction:'}
+              {compactLayout ? (isMr ? '२. खर्च / कपात:' : '2. Expense:') : isMr ? '२. प्रक्रिया खर्च / कपात:' : '2. Expense / Deduction:'}
             </span>
           </label>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5">
             <input
               type="text"
-              value={billing.expenseName}
+              value={localizeExpenseName(billing.expenseName, language)}
               onChange={(e) => updateField({ expenseName: e.target.value })}
-              placeholder={isMr ? 'उदा. कमिशन / खर्च' : 'Expense Name'}
-              className="flex-1 min-h-[42px] px-3 py-1.5 bg-[#F8FAFC] focus:bg-white border border-[#CBD5E1] rounded-xl text-base font-medium text-[#263746] focus:ring-2 focus:ring-[#1D4ED8]"
+              placeholder={isMr ? 'कमिशन / खर्च' : 'Expense'}
+              className={`flex-1 min-w-0 ${compactLayout ? 'min-h-[32px] px-2 py-0.5 text-xs rounded-lg' : 'min-h-[42px] px-3 py-1.5 text-base rounded-xl'} bg-[#F8FAFC] focus:bg-white border border-[#CBD5E1] font-medium text-[#263746] focus:ring-2 focus:ring-[#1D4ED8]`}
             />
-            <div className="relative w-28 sm:w-32 shrink-0 flex items-center">
-              <span className="absolute left-3 text-base font-bold text-[#92400E]">
+            <div className={`relative shrink-0 flex items-center ${compactLayout ? 'w-20' : 'w-28 sm:w-32'}`}>
+              <span className={`absolute left-2 font-bold text-[#92400E] ${compactLayout ? 'text-xs' : 'text-base'}`}>
                 ₹
               </span>
               <input
@@ -476,21 +573,29 @@ export const BillingCalculator: React.FC<BillingCalculatorProps> = ({
                   })
                 }
                 placeholder="0"
-                className="w-full min-h-[42px] pl-7 pr-2.5 py-1.5 bg-[#F8FAFC] focus:bg-white border border-[#CBD5E1] rounded-xl text-base font-bold font-mono text-[#263746] focus:ring-2 focus:ring-[#1D4ED8]"
+                className={`w-full ${compactLayout ? 'min-h-[32px] pl-5 pr-1.5 py-0.5 text-sm rounded-lg' : 'min-h-[42px] pl-7 pr-2.5 py-1.5 text-base rounded-xl'} bg-[#F8FAFC] focus:bg-white border border-[#CBD5E1] font-bold font-mono text-[#263746] focus:ring-2 focus:ring-[#1D4ED8]`}
               />
             </div>
           </div>
         </div>
 
         {/* 3. Patient Discount */}
-        <div className="xl:col-span-3 flex flex-col gap-1.5 bg-white p-3 rounded-xl border border-[#CBD5E1]">
-          <label className="text-[15px] font-bold text-[#1D4ED8] flex items-center gap-1.5">
-            <Tag className="w-4 h-4 text-[#1D4ED8]" />
+        <div
+          className={`${
+            compactLayout
+              ? hasCbcPanel || isSingleCbc
+                ? 'md:col-span-3 p-1.5 gap-1 rounded-lg'
+                : 'md:col-span-4 p-1.5 gap-1 rounded-lg'
+              : 'xl:col-span-3 p-3 gap-1.5 rounded-xl'
+          } flex flex-col bg-white border border-[#CBD5E1]`}
+        >
+          <label className={`${compactLayout ? 'text-xs' : 'text-[15px]'} font-bold text-[#1D4ED8] flex items-center gap-1`}>
+            <Tag className="w-3.5 h-3.5 text-[#1D4ED8]" />
             <span>
-              {isMr ? '३. रुग्ण सवलत (Discount):' : '3. Discount:'}
+              {compactLayout ? (isMr ? '३. सवलत:' : '3. Discount:') : isMr ? '३. रुग्ण सवलत (Discount):' : '3. Discount:'}
             </span>
           </label>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5">
             <select
               value={billing.discountType || 'fixed'}
               onChange={(e) =>
@@ -498,7 +603,7 @@ export const BillingCalculator: React.FC<BillingCalculatorProps> = ({
                   discountType: e.target.value as 'fixed' | 'percentage',
                 })
               }
-              className="w-16 shrink-0 min-h-[40px] px-2.5 py-1.5 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-base font-bold text-[#263746] cursor-pointer"
+              className={`${compactLayout ? 'w-12 min-h-[32px] px-1.5 py-0.5 text-xs rounded-lg' : 'w-16 min-h-[40px] px-2.5 py-1.5 text-base rounded-xl'} shrink-0 bg-[#F8FAFC] border border-[#CBD5E1] font-bold text-[#263746] cursor-pointer`}
             >
               <option value="fixed">₹</option>
               <option value="percentage">%</option>
@@ -528,7 +633,7 @@ export const BillingCalculator: React.FC<BillingCalculatorProps> = ({
                 }
               }}
               placeholder="0"
-              className="w-24 sm:w-28 min-h-[40px] px-3 py-1.5 bg-[#F8FAFC] focus:bg-white border border-[#CBD5E1] rounded-xl text-base font-bold font-mono text-[#263746] focus:ring-2 focus:ring-[#1D4ED8]"
+              className={`flex-1 min-w-0 ${compactLayout ? 'min-h-[32px] px-2 py-0.5 text-sm rounded-lg' : 'w-24 sm:w-28 min-h-[40px] px-3 py-1.5 text-base rounded-xl'} bg-[#F8FAFC] focus:bg-white border border-[#CBD5E1] font-bold font-mono text-[#263746] focus:ring-2 focus:ring-[#1D4ED8]`}
               title={
                 isMr
                   ? 'सवलत (कोणतीही कठोर मर्यादा नाही)'
@@ -540,20 +645,24 @@ export const BillingCalculator: React.FC<BillingCalculatorProps> = ({
       </div>
 
       {/* Row 2: Payment Details, Due, Mode & Remarks */}
-      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-12 gap-3 p-3.5 bg-[#F8FAFC] rounded-xl border border-[#D4DEE6]">
+      <div
+        className={`grid grid-cols-1 ${
+          compactLayout ? 'md:grid-cols-12 gap-1.5 p-1.5' : 'md:grid-cols-2 xl:grid-cols-12 gap-3 p-3.5'
+        } bg-[#F8FAFC] rounded-xl border border-[#D4DEE6]`}
+      >
         {/* Paid Amount */}
-        <div className="xl:col-span-4 flex flex-col gap-1.5 bg-white p-3 rounded-xl border border-[#CBD5E1]">
-          <div className="flex items-center justify-between">
-            <label className="text-[15px] font-bold text-[#263746]">
-              {isMr ? 'जमा रक्कम (Paid):' : 'Paid Amount:'}
+        <div className={`${compactLayout ? 'md:col-span-4 p-1.5 gap-1 rounded-lg' : 'xl:col-span-4 p-3 gap-1.5 rounded-xl'} flex flex-col bg-white border border-[#CBD5E1]`}>
+          <div className="flex items-center justify-between gap-1">
+            <label className={`${compactLayout ? 'text-xs' : 'text-[15px]'} font-bold text-[#263746]`}>
+              {compactLayout ? (isMr ? 'जमा (Paid):' : 'Paid:') : isMr ? 'जमा रक्कम (Paid):' : 'Paid Amount:'}
             </label>
             {(billing.overpaymentAmount || 0) > 0 ? (
-              <span className="text-sm font-bold text-purple-900 bg-purple-100 px-2 py-0.5 rounded-lg">
+              <span className="text-[11px] font-bold text-purple-900 bg-purple-100 px-1.5 py-0.5 rounded tabular-nums">
                 {isMr ? 'जादा:' : 'Extra:'} ₹{billing.overpaymentAmount}
               </span>
             ) : (
               <span
-                className={`text-sm font-bold px-2 py-0.5 rounded-lg border ${
+                className={`${compactLayout ? 'text-[11px] px-1.5 py-0.5' : 'text-sm px-2 py-0.5'} font-bold rounded-md border tabular-nums ${
                   billing.balanceAmount > 0
                     ? 'bg-[#FEE2E2] text-[#B91C1C] border-[#B91C1C]/30'
                     : 'bg-[#DCFCE7] text-[#166534] border-[#166534]/30'
@@ -563,9 +672,9 @@ export const BillingCalculator: React.FC<BillingCalculatorProps> = ({
               </span>
             )}
           </div>
-          <div className="flex items-center gap-2">
-            <div className="relative flex-1 flex items-center">
-              <span className="absolute left-3 text-base font-bold text-[#4B5563]">
+          <div className="flex items-center gap-1">
+            <div className="relative flex-1 min-w-0 flex items-center">
+              <span className={`absolute left-2 font-bold text-[#4B5563] ${compactLayout ? 'text-xs' : 'text-base'}`}>
                 ₹
               </span>
               <input
@@ -575,16 +684,16 @@ export const BillingCalculator: React.FC<BillingCalculatorProps> = ({
                 onChange={(e) =>
                   updateField({ paidAmount: parseFloat(e.target.value) || 0 })
                 }
-                className="w-full min-h-[42px] pl-7 pr-3 py-1.5 bg-[#F8FAFC] focus:bg-white border border-[#CBD5E1] rounded-xl text-base sm:text-lg font-bold font-mono text-[#263746] focus:ring-2 focus:ring-[#1D4ED8]"
+                className={`w-full ${compactLayout ? 'min-h-[32px] pl-5 pr-1.5 py-0.5 text-sm rounded-lg' : 'min-h-[40px] pl-7 pr-2.5 py-1.5 text-base sm:text-lg rounded-xl'} bg-[#F8FAFC] focus:bg-white border border-[#CBD5E1] font-bold font-mono tabular-nums text-[#263746] focus:ring-2 focus:ring-[#1D4ED8]`}
               />
             </div>
             <button
               type="button"
               tabIndex={-1}
               onClick={() => updateField({ paidAmount: billing.netPatientPayable })}
-              className="min-h-[42px] px-3.5 py-2 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white font-bold text-sm sm:text-base transition cursor-pointer shrink-0"
+              className={`${compactLayout ? 'min-h-[32px] px-2 py-0.5 text-[11px] rounded-lg' : 'min-h-[40px] px-3 py-1.5 text-xs sm:text-sm rounded-xl'} bg-[#0F766E] hover:bg-[#115E59] text-white font-bold transition cursor-pointer shrink-0 whitespace-nowrap`}
             >
-              {isMr ? 'पूर्ण जमा' : 'Full'}
+              {compactLayout ? (isMr ? 'पूर्ण' : 'Full') : isMr ? 'पूर्ण जमा' : 'Full'}
             </button>
             <button
               type="button"
@@ -592,7 +701,7 @@ export const BillingCalculator: React.FC<BillingCalculatorProps> = ({
               onClick={() =>
                 updateField({ paidAmount: 0, paymentMode: 'Due / Pending' })
               }
-              className="min-h-[42px] px-3.5 py-2 rounded-xl bg-[#F1F5F9] hover:bg-[#E2E8F0] text-[#263746] border border-[#CBD5E1] font-bold text-sm sm:text-base transition cursor-pointer shrink-0"
+              className={`${compactLayout ? 'min-h-[32px] px-1.5 py-0.5 text-[11px] rounded-lg' : 'min-h-[40px] px-2.5 py-1.5 text-xs sm:text-sm rounded-xl'} bg-[#F1F5F9] hover:bg-[#E2E8F0] text-[#263746] border border-[#CBD5E1] font-bold transition cursor-pointer shrink-0 whitespace-nowrap`}
             >
               {isMr ? 'उधारी' : 'Due'}
             </button>
@@ -600,13 +709,13 @@ export const BillingCalculator: React.FC<BillingCalculatorProps> = ({
         </div>
 
         {/* Payment Mode */}
-        <div className="xl:col-span-4 flex flex-col gap-1.5 bg-white p-3 rounded-xl border border-[#CBD5E1]">
-          <div className="flex items-center justify-between gap-2">
-            <label className="text-[15px] font-bold text-[#263746]">
-              {isMr ? 'पेमेंट पद्धत (Mode):' : 'Payment Mode:'}
+        <div className={`${compactLayout ? 'md:col-span-4 p-1.5 gap-1 rounded-lg' : 'xl:col-span-4 p-3 gap-1.5 rounded-xl'} flex flex-col bg-white border border-[#CBD5E1]`}>
+          <div className="flex items-center justify-between gap-1">
+            <label className={`${compactLayout ? 'text-xs' : 'text-[15px]'} font-bold text-[#263746]`}>
+              {compactLayout ? (isMr ? 'पद्धत (Mode):' : 'Mode:') : isMr ? 'पेमेंट पद्धत (Mode):' : 'Payment Mode:'}
             </label>
             <span
-              className={`px-2.5 py-0.5 rounded-lg font-bold text-sm border shrink-0 ${
+              className={`${compactLayout ? 'px-1.5 py-0.5 text-[11px]' : 'px-2 py-0.5 text-xs sm:text-sm'} rounded-md font-bold border shrink-0 ${
                 billing.paymentStatus === 'Paid'
                   ? 'bg-[#DCFCE7] text-[#166534] border-[#166534]/40'
                   : billing.paymentStatus === 'Partial'
@@ -616,63 +725,91 @@ export const BillingCalculator: React.FC<BillingCalculatorProps> = ({
             >
               {billing.paymentStatus === 'Paid'
                 ? isMr
-                  ? '✓ पूर्ण जमा'
+                  ? '✓ जमा'
                   : '✓ Paid'
                 : billing.paymentStatus === 'Partial'
                 ? isMr
-                  ? '⚠ अंशतः जमा'
+                  ? '⚠ अंशतः'
                   : '⚠ Partial'
                 : isMr
                 ? '✕ बाकी'
                 : '✕ Unpaid'}
             </span>
           </div>
-          <select
-            value={billing.paymentMode}
-            onChange={(e) => {
-              const mode = e.target.value as BillingDetails['paymentMode'];
-              if (mode === 'Split Payment') {
-                setShowAdvancedDrawer(true);
-                if (!billing.splitPayments || billing.splitPayments.length === 0) {
-                  handleUpdateSplitRows([
-                    {
-                      mode: 'Cash',
-                      amount: Math.floor(billing.netPatientPayable / 2),
-                    },
-                    {
-                      mode: 'Google Pay',
-                      amount: Math.ceil(billing.netPatientPayable / 2),
-                    },
-                  ]);
-                  return;
+          <div className="flex items-center gap-1">
+            <select
+              value={billing.paymentMode}
+              onChange={(e) => {
+                const mode = e.target.value as BillingDetails['paymentMode'];
+                if (mode === 'Split Payment') {
+                  setShowAdvancedDrawer(true);
+                  if (!billing.splitPayments || billing.splitPayments.length === 0) {
+                    handleUpdateSplitRows([
+                      {
+                        mode: 'Cash',
+                        amount: Math.floor(billing.netPatientPayable / 2),
+                      },
+                      {
+                        mode: 'Google Pay',
+                        amount: Math.ceil(billing.netPatientPayable / 2),
+                      },
+                    ]);
+                    return;
+                  }
                 }
-              }
-              updateField({ paymentMode: mode });
-            }}
-            className="w-full min-h-[42px] px-3 py-1.5 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-base font-bold text-[#263746] focus:bg-white focus:ring-2 focus:ring-[#1D4ED8] cursor-pointer"
-          >
-            <option value="Cash">{isMr ? 'रोख (Cash)' : 'Cash'}</option>
-            <option value="Google Pay">Google Pay</option>
-            <option value="PhonePe">PhonePe</option>
-            <option value="Paytm">Paytm</option>
-            <option value="UPI ID / QR">
-              {isMr ? 'UPI ID / UPI QR' : 'UPI ID / QR'}
-            </option>
-            <option value="Split Payment">
-              {isMr ? 'स्प्लिट पेमेंट (Cash + UPI)' : 'Split Payment (Mixed)'}
-            </option>
-            <option value="Due / Pending">
-              {isMr ? 'उधारी / बाकी (Due)' : 'Due / Pending'}
-            </option>
-          </select>
+                updateField({ paymentMode: mode });
+              }}
+              className={`flex-1 min-w-0 ${compactLayout ? 'min-h-[32px] px-1.5 py-0.5 text-xs rounded-lg' : 'min-h-[40px] px-2.5 py-1.5 text-sm sm:text-base rounded-xl'} bg-[#F8FAFC] border border-[#CBD5E1] font-bold text-[#263746] focus:bg-white focus:ring-2 focus:ring-[#1D4ED8] cursor-pointer`}
+            >
+              <option value="Cash">{isMr ? 'रोख (Cash)' : 'Cash'}</option>
+              <option value="Google Pay">Google Pay</option>
+              <option value="PhonePe">PhonePe</option>
+              <option value="Paytm">Paytm</option>
+              <option value="UPI ID / QR">
+                {isMr ? 'UPI ID / UPI QR' : 'UPI ID / QR'}
+              </option>
+              <option value="Split Payment">
+                {isMr ? 'स्प्लिट (Cash + UPI)' : 'Split Payment (Mixed)'}
+              </option>
+              <option value="Due / Pending">
+                {isMr ? 'उधारी / बाकी (Due)' : 'Due / Pending'}
+              </option>
+            </select>
+            <button
+              type="button"
+              tabIndex={-1}
+              onClick={() => updateField({ paymentMode: 'Cash' })}
+              className={`${compactLayout ? 'min-h-[32px] px-1.5 text-[11px] rounded-lg' : 'min-h-[40px] px-2 text-xs rounded-lg'} font-bold border transition cursor-pointer shrink-0 ${
+                billing.paymentMode === 'Cash'
+                  ? 'bg-[#17324D] text-white border-[#17324D]'
+                  : 'bg-[#F8FAFC] text-[#263746] border-[#CBD5E1] hover:bg-[#E2E8F0]'
+              }`}
+              title="Cash"
+            >
+              Cash
+            </button>
+            <button
+              type="button"
+              tabIndex={-1}
+              onClick={() => updateField({ paymentMode: 'Google Pay' })}
+              className={`${compactLayout ? 'min-h-[32px] px-1.5 text-[11px] rounded-lg' : 'min-h-[40px] px-2 text-xs rounded-lg'} font-bold border transition cursor-pointer shrink-0 ${
+                billing.paymentMode === 'Google Pay' || billing.paymentMode === 'PhonePe'
+                  ? 'bg-[#17324D] text-white border-[#17324D]'
+                  : 'bg-[#F8FAFC] text-[#263746] border-[#CBD5E1] hover:bg-[#E2E8F0]'
+              }`}
+              title="Google Pay / UPI"
+            >
+              UPI
+            </button>
+          </div>
         </div>
 
         {/* Billing Note */}
-        <div className="xl:col-span-4 flex flex-col gap-1.5 bg-white p-3 rounded-xl border border-[#CBD5E1]">
-          <label className="text-[15px] font-bold text-[#263746] flex items-center gap-1.5">
-            <FileText className="w-4 h-4 text-[#4B5563]" />
+        <div className={`${compactLayout ? 'md:col-span-4 p-1.5 gap-1 rounded-lg' : 'xl:col-span-4 p-3 gap-1.5 rounded-xl'} flex flex-col bg-white border border-[#CBD5E1]`}>
+          <label className={`${compactLayout ? 'text-xs' : 'text-[15px]'} font-bold text-[#263746] flex items-center gap-1`}>
+            <FileText className="w-3.5 h-3.5 text-[#4B5563]" />
             <span>
-              {isMr ? 'बिल शेरा / टीप (Note):' : 'Billing Note / Remarks:'}
+              {compactLayout ? (isMr ? 'टीप (Note):' : 'Note:') : isMr ? 'बिल शेरा / टीप (Note):' : 'Billing Note / Remarks:'}
             </span>
           </label>
           <input
@@ -683,101 +820,111 @@ export const BillingCalculator: React.FC<BillingCalculatorProps> = ({
             }
             placeholder={
               isMr
-                ? "उदा. 'सवलत कारण', 'बाकी वसुली टीप'..."
-                : 'e.g. Discount reason, follow-up note...'
+                ? 'सवलत कारण / टीप...'
+                : 'Discount / follow-up note...'
             }
-            className="w-full min-h-[42px] px-3 py-1.5 bg-[#F8FAFC] focus:bg-white border border-[#CBD5E1] rounded-xl text-base text-[#263746] placeholder:text-[#64748B] focus:ring-2 focus:ring-[#1D4ED8]"
+            className={`w-full ${compactLayout ? 'min-h-[32px] px-2 py-0.5 text-xs rounded-lg' : 'min-h-[42px] px-3 py-1.5 text-base rounded-xl'} bg-[#F8FAFC] focus:bg-white border border-[#CBD5E1] text-[#263746] placeholder:text-[#64748B] focus:ring-2 focus:ring-[#1D4ED8]`}
           />
         </div>
       </div>
 
       {/* Live Financial Breakdown & Doctor Share Strip */}
-      <div className="p-3.5 bg-[#F8FAFC] border border-[#D4DEE6] rounded-xl space-y-2.5">
-        <div className="flex flex-wrap items-center gap-2 text-sm">
-          <span className="px-2.5 py-1 bg-white rounded-lg border border-[#CBD5E1] text-[#17324D] font-bold">
-            {isMr ? 'मूळ बिल:' : 'Bill:'} ₹{doctorCommPreview.gross}
-          </span>
-          {doctorCommPreview.discount > 0 && (
-            <span className="px-2.5 py-1 bg-[#EFF6FF] rounded-lg border border-[#1D4ED8]/30 text-[#1D4ED8] font-bold">
-              - {isMr ? 'सवलत:' : 'Disc:'} ₹{doctorCommPreview.discount}
+      <div className={`${compactLayout ? 'p-1.5 space-y-1.5' : 'p-3.5 space-y-2.5'} bg-[#F8FAFC] border border-[#D4DEE6] rounded-xl`}>
+        {!compactLayout && (
+          <div className="flex flex-wrap items-center gap-2 text-sm">
+            <span className="px-2.5 py-1 bg-white rounded-lg border border-[#CBD5E1] text-[#17324D] font-bold">
+              {isMr ? 'मूळ बिल:' : 'Bill:'} ₹{doctorCommPreview.gross}
             </span>
-          )}
-          {doctorCommPreview.concession > 0 && (
-            <span className="px-2.5 py-1 bg-purple-100 rounded-lg border border-purple-300 text-purple-900 font-bold">
-              - {isMr ? 'माफ:' : 'Waived:'} ₹{doctorCommPreview.concession}
-            </span>
-          )}
-          {doctorCommPreview.extraExpense > 0 && (
-            <span className="px-2.5 py-1 bg-[#FEF3C7] rounded-lg border border-[#92400E]/30 text-[#92400E] font-bold">
-              - {billing.expenseName || (isMr ? 'खर्च' : 'Extra Exp')}: ₹
-              {doctorCommPreview.extraExpense}
-            </span>
-          )}
-          {doctorCommPreview.directCost > 0 && (
-            <span className="px-2.5 py-1 bg-[#FEF3C7] rounded-lg border border-[#92400E]/30 text-[#92400E] font-bold">
-              - {isMr ? 'टेस्ट खर्च:' : 'Test Cost:'} ₹
-              {doctorCommPreview.directCost}
-            </span>
-          )}
-          {doctorCommPreview.otherDirectExpenses > 0 && (
-            <span className="px-2.5 py-1 bg-[#FEF3C7] rounded-lg border border-[#92400E]/30 text-[#92400E] font-bold">
-              - {isMr ? 'इतर थेट खर्च:' : 'Other Direct:'} ₹
-              {doctorCommPreview.otherDirectExpenses}
-            </span>
-          )}
-          {doctorCommPreview.outsourceCost > 0 && (
-            <span className="px-2.5 py-1 bg-violet-100 rounded-lg border border-violet-300 text-violet-900 font-bold">
-              - {isMr ? 'आउटसोर्स खर्च:' : 'Outsource:'} ₹
-              {doctorCommPreview.outsourceCost}
-            </span>
-          )}
-          <span className="px-3 py-1 bg-[#17324D] text-white rounded-lg font-black">
-            = {isMr ? 'कमिशन बेस:' : 'Net Comm. Base:'} ₹
-            {doctorCommPreview.isSelf
-              ? Math.max(
-                  0,
-                  doctorCommPreview.gross -
-                    doctorCommPreview.discount -
-                    doctorCommPreview.concession -
-                    doctorCommPreview.extraExpense -
-                    doctorCommPreview.directCost -
-                    doctorCommPreview.otherDirectExpenses -
-                    doctorCommPreview.outsourceCost
-                )
-              : doctorCommPreview.commissionBase}
-          </span>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
-          <div className="bg-white px-3 py-2 rounded-xl border border-[#CBD5E1] flex items-center justify-between">
-            <span className="text-sm font-bold text-[#4B5563]">
+            {doctorCommPreview.discount > 0 && (
+              <span className="px-2.5 py-1 bg-[#EFF6FF] rounded-lg border border-[#1D4ED8]/30 text-[#1D4ED8] font-bold">
+                - {isMr ? 'सवलत:' : 'Disc:'} ₹{doctorCommPreview.discount}
+              </span>
+            )}
+            {doctorCommPreview.concession > 0 && (
+              <span className="px-2.5 py-1 bg-purple-100 rounded-lg border border-purple-300 text-purple-900 font-bold">
+                - {isMr ? 'माफ:' : 'Waived:'} ₹{doctorCommPreview.concession}
+              </span>
+            )}
+            {doctorCommPreview.extraExpense > 0 && (
+              <span className="px-2.5 py-1 bg-[#FEF3C7] rounded-lg border border-[#92400E]/30 text-[#92400E] font-bold">
+                - {billing.expenseName || (isMr ? 'खर्च' : 'Extra Exp')}: ₹
+                {doctorCommPreview.extraExpense}
+              </span>
+            )}
+            {doctorCommPreview.directCost > 0 && (
+              <span className="px-2.5 py-1 bg-[#FEF3C7] rounded-lg border border-[#92400E]/30 text-[#92400E] font-bold">
+                - {isMr ? 'टेस्ट खर्च:' : 'Test Cost:'} ₹
+                {doctorCommPreview.directCost}
+              </span>
+            )}
+            {doctorCommPreview.otherDirectExpenses > 0 && (
+              <span className="px-2.5 py-1 bg-[#FEF3C7] rounded-lg border border-[#92400E]/30 text-[#92400E] font-bold">
+                - {isMr ? 'इतर थेट खर्च:' : 'Other Direct:'} ₹
+                {doctorCommPreview.otherDirectExpenses}
+              </span>
+            )}
+            {doctorCommPreview.outsourceCost > 0 && (
+              <span className="px-2.5 py-1 bg-violet-100 rounded-lg border border-violet-300 text-violet-900 font-bold">
+                - {isMr ? 'आउटसोर्स खर्च:' : 'Outsource:'} ₹
+                {doctorCommPreview.outsourceCost}
+              </span>
+            )}
+            <span className="px-3 py-1 bg-[#17324D] text-white rounded-lg font-black">
+              = {isMr ? 'कमिशन बेस:' : 'Net Comm. Base:'} ₹
               {doctorCommPreview.isSelf
-                ? isMr
-                  ? 'डॉक्टर हिस्सा (Self 0%):'
-                  : 'Doctor Share (Self 0%):'
-                : isMr
-                ? `डॉक्टर हिस्सा (${doctorCommPreview.commissionPercentage}%):`
-                : `Doctor Share (${doctorCommPreview.commissionPercentage}%):`}
+                ? Math.max(
+                    0,
+                    doctorCommPreview.gross -
+                      doctorCommPreview.discount -
+                      doctorCommPreview.concession -
+                      doctorCommPreview.extraExpense -
+                      doctorCommPreview.directCost -
+                      doctorCommPreview.otherDirectExpenses -
+                      doctorCommPreview.outsourceCost
+                  )
+                : doctorCommPreview.commissionBase}
             </span>
-            <strong className="font-mono text-base font-black text-[#1D4ED8]">
-              ₹{doctorCommPreview.commissionAmount}
-            </strong>
           </div>
-          <div className="bg-white px-3 py-2 rounded-xl border border-[#CBD5E1] flex items-center justify-between">
-            <span className="text-sm font-bold text-[#4B5563]">
-              {isMr
-                ? `लॅब हिस्सा (${doctorCommPreview.labPercentage}%):`
-                : `Lab Share (${doctorCommPreview.labPercentage}%):`}
+        )}
+
+        <div
+          className={`grid grid-cols-1 ${
+            showDoctorLabPercent ? 'sm:grid-cols-3' : 'sm:grid-cols-1'
+          } ${compactLayout ? 'gap-1.5' : 'gap-2.5 pt-1'}`}
+        >
+          {showDoctorLabPercent && (
+            <>
+              <div className={`bg-white rounded-lg border border-[#CBD5E1] flex items-center justify-between ${compactLayout ? 'px-2 py-1' : 'px-3 py-2 rounded-xl'}`}>
+                <span className={`${compactLayout ? 'text-xs' : 'text-sm'} font-bold text-[#4B5563]`}>
+                  {doctorCommPreview.isSelf
+                    ? isMr
+                      ? 'डॉक्टर (Self 0%):'
+                      : 'Dr (Self 0%):'
+                    : isMr
+                    ? `डॉक्टर (${doctorCommPreview.commissionPercentage}%):`
+                    : `Dr (${doctorCommPreview.commissionPercentage}%):`}
+                </span>
+                <strong className={`font-mono font-black text-[#1D4ED8] tabular-nums ${compactLayout ? 'text-xs' : 'text-base'}`}>
+                  ₹{doctorCommPreview.commissionAmount}
+                </strong>
+              </div>
+              <div className={`bg-white rounded-lg border border-[#CBD5E1] flex items-center justify-between ${compactLayout ? 'px-2 py-1' : 'px-3 py-2 rounded-xl'}`}>
+                <span className={`${compactLayout ? 'text-xs' : 'text-sm'} font-bold text-[#4B5563]`}>
+                  {isMr
+                    ? `लॅब (${doctorCommPreview.labPercentage}%):`
+                    : `Lab (${doctorCommPreview.labPercentage}%):`}
+                </span>
+                <strong className={`font-mono font-black text-[#0F766E] tabular-nums ${compactLayout ? 'text-xs' : 'text-base'}`}>
+                  ₹{doctorCommPreview.labShare}
+                </strong>
+              </div>
+            </>
+          )}
+          <div className={`bg-white rounded-lg border border-[#CBD5E1] flex items-center justify-between ${compactLayout ? 'px-2 py-1' : 'px-3 py-2 rounded-xl'}`}>
+            <span className={`${compactLayout ? 'text-xs' : 'text-sm'} font-bold text-[#4B5563]`}>
+              {isMr ? 'जमा / बाकी:' : 'Paid / Due:'}
             </span>
-            <strong className="font-mono text-base font-black text-[#0F766E]">
-              ₹{doctorCommPreview.labShare}
-            </strong>
-          </div>
-          <div className="bg-white px-3 py-2 rounded-xl border border-[#CBD5E1] flex items-center justify-between">
-            <span className="text-sm font-bold text-[#4B5563]">
-              {isMr ? 'जमा / शिल्लक बाकी:' : 'Paid / Outstanding:'}
-            </span>
-            <strong className="font-mono text-sm sm:text-base font-black text-[#263746]">
+            <strong className={`font-mono font-black text-[#263746] tabular-nums ${compactLayout ? 'text-xs' : 'text-sm sm:text-base'}`}>
               ₹{billing.paidAmount} /{' '}
               <span
                 className={

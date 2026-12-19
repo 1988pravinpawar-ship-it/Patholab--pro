@@ -170,7 +170,7 @@ export const WindowsInstallGuide: React.FC<WindowsInstallGuideProps> = ({
                     {isMr ? '१-क्लिक पूर्ण सेटअप (सर्वात सोपे व खात्रीशीर)' : '1-Click Complete Setup (Recommended)'}
                   </span>
                   <span className="px-2 py-0.5 rounded-full bg-emerald-700 text-white text-[10px] font-bold">
-                    v3.4 • WIN 7–11
+                    v4.1 • WIN 7–11
                   </span>
                 </div>
 

@@ -119,7 +119,9 @@ function loadDesktopConfig() {
   }
   return {
     onlineApiBase: 'https://ais-pre-m4kvrp52clvqga3xdtqvma-751381105889.asia-east1.run.app',
-    autoCheckUpdates: false,
+    autoCheckUpdates: true,
+    githubRepo: '',
+    githubUpdateFeedUrl: '',
     preferFixedLoopbackPort: 45821,
   };
 }
@@ -220,54 +222,133 @@ function createWindow() {
   });
 }
 
+let latestUpdateState = { status: 'idle', currentVersion: app.getVersion() };
+let updateCheckTimer = null;
+let isManualUpdateCheck = false;
+let isUpdateDownloaded = false;
+
 function sendUpdateStatus(payload) {
+  latestUpdateState = {
+    ...latestUpdateState,
+    ...payload,
+    currentVersion: app.getVersion(),
+    updatedAt: Date.now(),
+  };
   if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send('patholab:update-status', payload);
+    mainWindow.webContents.send('patholab:update-status', latestUpdateState);
   }
+}
+
+function getEffectiveUpdateFeedUrl() {
+  const raw = String(config.githubUpdateFeedUrl || '').trim();
+  if (raw && /^https?:\/\//i.test(raw)) {
+    return raw.endsWith('/') ? raw : `${raw}/`;
+  }
+  const repo = String(config.githubRepo || '').trim().replace(/^\/+|\/+$/g, '');
+  if (repo && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) {
+    return `https://github.com/${repo}/releases/latest/download/`;
+  }
+  return '';
+}
+
+function runSilentUpdateCheck() {
+  if (!autoUpdater || !app.isPackaged || isUpdateDownloaded) return;
+  autoUpdater.checkForUpdates().catch(() => {});
 }
 
 function initAutoUpdater() {
   if (!autoUpdater || !app.isPackaged) return;
 
+  const feedUrl = getEffectiveUpdateFeedUrl();
+  if (feedUrl) {
+    try {
+      autoUpdater.setFeedURL({ provider: 'generic', url: feedUrl });
+    } catch {
+      // fall back to resources/app-update.yml baked by electron-builder
+    }
+  }
+
   autoUpdater.autoDownload = true;
   autoUpdater.autoInstallOnAppQuit = false; // Ask user first so mid-work patient entries are never interrupted
+  autoUpdater.allowDowngrade = false;
 
   autoUpdater.on('checking-for-update', () => {
-    sendUpdateStatus({ status: 'checking' });
+    sendUpdateStatus({ status: 'checking', manual: isManualUpdateCheck, percent: 0, error: undefined });
   });
 
   autoUpdater.on('update-available', (info) => {
-    sendUpdateStatus({ status: 'available', version: info?.version });
+    sendUpdateStatus({
+      status: 'available',
+      version: info?.version,
+      manual: isManualUpdateCheck,
+      percent: 0,
+      error: undefined,
+    });
   });
 
-  autoUpdater.on('update-not-available', () => {
-    sendUpdateStatus({ status: 'up-to-date' });
+  autoUpdater.on('download-progress', (progress) => {
+    const pct = Math.min(100, Math.max(0, Math.round(Number(progress?.percent || 0))));
+    sendUpdateStatus({
+      status: 'downloading',
+      percent: pct,
+      manual: isManualUpdateCheck,
+      bytesPerSecond: progress?.bytesPerSecond,
+    });
+  });
+
+  autoUpdater.on('update-not-available', (info) => {
+    sendUpdateStatus({
+      status: 'up-to-date',
+      version: info?.version || app.getVersion(),
+      manual: isManualUpdateCheck,
+      percent: 100,
+      error: undefined,
+    });
+    isManualUpdateCheck = false;
   });
 
   autoUpdater.on('update-downloaded', async (info) => {
-    sendUpdateStatus({ status: 'downloaded', version: info?.version });
-    const choice = await dialog.showMessageBox(mainWindow, {
-      type: 'info',
-      buttons: ['Update & Restart Now', 'Later (Keep Working)'],
-      defaultId: 0,
-      cancelId: 1,
-      title: 'PathoLab Pro Update Ready',
-      message: `New version ${info?.version || ''} downloaded!`,
-      detail: 'All patient records, reports, billing, and lab settings remain 100% preserved in local storage. Restart now to apply the update?',
+    isUpdateDownloaded = true;
+    sendUpdateStatus({
+      status: 'downloaded',
+      version: info?.version,
+      manual: isManualUpdateCheck,
+      percent: 100,
+      error: undefined,
     });
-    if (choice.response === 0) {
-      autoUpdater.quitAndInstall();
+    isManualUpdateCheck = false;
+
+    // Show native OS dialog only if the app window is hidden/minimized (otherwise React modal handles it cleanly)
+    if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible() || mainWindow.isMinimized()) {
+      const choice = await dialog.showMessageBox({
+        type: 'info',
+        buttons: ['Update & Restart Now', 'Later (Keep Working)'],
+        defaultId: 0,
+        cancelId: 1,
+        title: 'PathoLab Pro Update Ready',
+        message: `New version ${info?.version || ''} downloaded!`,
+        detail: 'All patient records, reports, billing, and lab settings remain 100% preserved. Restart now to apply the update?',
+      });
+      if (choice.response === 0) {
+        autoUpdater.quitAndInstall(false, true);
+      }
     }
   });
 
   autoUpdater.on('error', (err) => {
-    sendUpdateStatus({ status: 'error', message: err?.message || 'Update check error' });
+    sendUpdateStatus({
+      status: 'error',
+      manual: isManualUpdateCheck,
+      message: err?.message || 'Update check error',
+    });
+    isManualUpdateCheck = false;
   });
 
-  if (config.autoCheckUpdates) {
-    setTimeout(() => {
-      autoUpdater.checkForUpdates().catch(() => {});
-    }, 5000);
+  if (config.autoCheckUpdates !== false) {
+    setTimeout(runSilentUpdateCheck, 8000);
+    if (updateCheckTimer) clearInterval(updateCheckTimer);
+    // Automatically poll every 30 minutes so all running PCs receive GitHub pushes automatically
+    updateCheckTimer = setInterval(runSilentUpdateCheck, 30 * 60 * 1000);
   }
 }
 
@@ -275,26 +356,63 @@ ipcMain.on('patholab:get-api-base', (event) => {
   event.returnValue = config.onlineApiBase;
 });
 
+ipcMain.on('patholab:get-update-feed', (event) => {
+  event.returnValue = getEffectiveUpdateFeedUrl();
+});
+
 ipcMain.handle('patholab:get-version', () => app.getVersion());
+
+ipcMain.handle('patholab:get-update-status', () => latestUpdateState);
 
 ipcMain.handle('patholab:check-updates', async () => {
   if (!autoUpdater || !app.isPackaged) {
-    return { status: 'unpackaged' };
+    return { status: 'unpackaged', currentVersion: app.getVersion() };
   }
+  if (isUpdateDownloaded) {
+    sendUpdateStatus({ status: 'downloaded', manual: true, percent: 100 });
+    return { status: 'downloaded', version: latestUpdateState.version, currentVersion: app.getVersion() };
+  }
+  isManualUpdateCheck = true;
   try {
     const result = await autoUpdater.checkForUpdates();
-    return { status: 'checked', version: result?.updateInfo?.version };
+    const remoteVer = result?.updateInfo?.version;
+    const isNewer = Boolean(remoteVer && remoteVer !== app.getVersion());
+    return {
+      status: isNewer ? 'available' : 'up-to-date',
+      version: remoteVer || app.getVersion(),
+      currentVersion: app.getVersion(),
+    };
   } catch (err) {
-    return { status: 'error', message: err?.message };
+    isManualUpdateCheck = false;
+    return {
+      status: 'error',
+      currentVersion: app.getVersion(),
+      message: err?.message || 'Could not reach GitHub update server',
+    };
   }
 });
 
 ipcMain.handle('patholab:install-update', () => {
   if (autoUpdater && app.isPackaged) {
-    autoUpdater.quitAndInstall();
+    setImmediate(() => {
+      autoUpdater.quitAndInstall(false, true);
+    });
     return true;
   }
   return false;
+});
+
+ipcMain.handle('patholab:set-auto-check-updates', (_event, enabled) => {
+  const next = Boolean(enabled);
+  config.autoCheckUpdates = next;
+  if (updateCheckTimer) {
+    clearInterval(updateCheckTimer);
+    updateCheckTimer = null;
+  }
+  if (next && autoUpdater && app.isPackaged) {
+    updateCheckTimer = setInterval(runSilentUpdateCheck, 30 * 60 * 1000);
+  }
+  return { ok: true, enabled: next };
 });
 
 ipcMain.handle('patholab:print-to-pdf', async (_event, options = {}) => {

@@ -36,6 +36,8 @@ import {
   getActiveTenantId,
   getPreV400UpgradeSnapshot,
   restorePreV400UpgradeSnapshot,
+  getPreV410UpgradeSnapshot,
+  restorePreV410UpgradeSnapshot,
   getStoredSettings,
   PreV400UpgradeSnapshot,
 } from '../utils/storage';
@@ -112,6 +114,7 @@ export const SystemGovernanceModal: React.FC<SystemGovernanceModalProps> = ({
     setSignatories(getStoredSignatories());
     setVersions(getStoredSoftwareVersions());
     setPreV4Snapshot(getPreV400UpgradeSnapshot());
+    setPreV41Snapshot(getPreV410UpgradeSnapshot());
     setPinStatusMsg(null);
     setConfirmPermDeleteId(null);
   }, [isOpen, initialTab, settings.backupSecurityMode]);
@@ -159,7 +162,9 @@ export const SystemGovernanceModal: React.FC<SystemGovernanceModalProps> = ({
   const [v4PilotResults, setV4PilotResults] = useState<V4ExperimentalTestResult[] | null>(null);
   const [isRunningV4Pilot, setIsRunningV4Pilot] = useState(false);
   const [preV4Snapshot, setPreV4Snapshot] = useState<PreV400UpgradeSnapshot | null>(() => getPreV400UpgradeSnapshot());
+  const [preV41Snapshot, setPreV41Snapshot] = useState<PreV400UpgradeSnapshot | null>(() => getPreV410UpgradeSnapshot());
   const [confirmV4Rollback, setConfirmV4Rollback] = useState(false);
+  const [confirmV41Rollback, setConfirmV41Rollback] = useState(false);
   const [v4RollbackMessage, setV4RollbackMessage] = useState<string | null>(null);
 
   if (!isOpen) return null;
@@ -465,6 +470,27 @@ export const SystemGovernanceModal: React.FC<SystemGovernanceModalProps> = ({
         isMr
           ? '⚠️ प्री-अपग्रेड स्नॅपशॉट उपलब्ध नाही किंवा Checksum जुळला नाही.'
           : '⚠️ Pre-v4.0.0 snapshot unavailable or checksum mismatch.'
+      );
+    }
+  };
+
+  const handleRestorePreV41Snapshot = () => {
+    const res = restorePreV410UpgradeSnapshot(settings.currentUser || 'Owner Rollback');
+    setConfirmV41Rollback(false);
+    if (res.ok) {
+      onReportsRestored(getStoredReports());
+      onUpdateSettings(getStoredSettings());
+      onFullDatabaseRefresh?.();
+      setV4RollbackMessage(
+        isMr
+          ? `✅ v4.0.0 प्री-अपग्रेड डेटा व्हॉल्ट रिस्टोअर झाला (${res.restoredReports} रिपोर्ट्स, ${res.restoredInvoices} बिले).`
+          : `✅ Pre-v4.1.0 (v4.0.0) Vault restored (${res.restoredReports} reports, ${res.restoredInvoices} bills).`
+      );
+    } else {
+      setV4RollbackMessage(
+        isMr
+          ? '⚠️ v4.0.0 स्नॅपशॉट उपलब्ध नाही किंवा Checksum जुळला नाही.'
+          : '⚠️ Pre-v4.1.0 snapshot unavailable or checksum mismatch.'
       );
     }
   };
@@ -1329,6 +1355,36 @@ export const SystemGovernanceModal: React.FC<SystemGovernanceModalProps> = ({
                       </span>
                     </button>
 
+                    {preV41Snapshot && !confirmV41Rollback && (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmV41Rollback(true)}
+                        className="flex items-center gap-1.5 px-3 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border border-emerald-300 rounded-xl font-black text-xs cursor-pointer"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        <span>{isMr ? 'v4.0.0 डेटावर परत जा' : 'Restore v4.0.0 Vault'}</span>
+                      </button>
+                    )}
+
+                    {confirmV41Rollback && (
+                      <div className="flex items-center gap-1.5 bg-emerald-100 border border-emerald-400 px-2.5 py-1 rounded-xl">
+                        <button
+                          type="button"
+                          onClick={handleRestorePreV41Snapshot}
+                          className="px-2.5 py-1 bg-emerald-700 text-white rounded-lg font-black text-[11px] cursor-pointer"
+                        >
+                          {isMr ? 'v4.0.0 पुष्टी (Restore)' : 'Confirm v4.0.0'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmV41Rollback(false)}
+                          className="px-2 py-1 bg-white text-slate-700 rounded-lg font-bold text-[11px] cursor-pointer"
+                        >
+                          {isMr ? 'रद्द' : 'Cancel'}
+                        </button>
+                      </div>
+                    )}
+
                     {preV4Snapshot && !confirmV4Rollback && (
                       <button
                         type="button"
@@ -1361,9 +1417,21 @@ export const SystemGovernanceModal: React.FC<SystemGovernanceModalProps> = ({
                   </div>
                 </div>
 
+                {preV41Snapshot && (
+                  <div className="p-2.5 bg-white border border-emerald-200 rounded-lg text-[11px] text-slate-800 flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-bold text-emerald-800">
+                      🛡️ {isMr ? 'v4.0.0 प्री-अपग्रेड व्हॉल्ट सुरक्षित (v4.1.0-Pilot पूर्वी):' : 'Pre-v4.1.0 (v4.0.0) Vault Preserved:'}{' '}
+                      {preV41Snapshot.reportsCount} Reports • {preV41Snapshot.invoicesCount} Bills • {preV41Snapshot.testsCount} Tests
+                    </span>
+                    <span className="font-mono text-[10px] text-slate-500">
+                      Captured: {new Date(preV41Snapshot.capturedAt).toLocaleString()} • Checksum: {preV41Snapshot.checksum.slice(0, 14)}...
+                    </span>
+                  </div>
+                )}
+
                 {preV4Snapshot && (
                   <div className="p-2.5 bg-white border border-indigo-200 rounded-lg text-[11px] text-slate-800 flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-bold text-emerald-800">
+                    <span className="font-bold text-indigo-800">
                       🛡️ {isMr ? 'v3.4.0 प्री-अपग्रेड व्हॉल्ट सुरक्षित:' : 'Pre-v4.0.0 Vault Preserved:'}{' '}
                       {preV4Snapshot.reportsCount} Reports • {preV4Snapshot.invoicesCount} Bills • {preV4Snapshot.testsCount} Tests
                     </span>

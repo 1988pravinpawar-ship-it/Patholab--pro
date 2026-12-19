@@ -163,7 +163,7 @@ export const BottomStatusBar: React.FC<BottomStatusBarProps> = ({
           </button>
         )}
         <span className="px-2 py-0.5 rounded bg-[#17324D] text-teal-200 border border-[#2B4C6F] font-mono font-bold text-xs">
-          v3.4
+          v4.1
         </span>
       </div>
     </footer>

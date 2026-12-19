@@ -5,6 +5,7 @@ import {
   deleteStoredExpense,
   checkExpenseDoubleDeductionRisk,
 } from '../utils/storage';
+import { DateInputDMY } from './DateInputDMY';
 import {
   Wallet,
   TrendingDown,
@@ -390,27 +391,30 @@ export const AccountsDayBook: React.FC<AccountsDayBookProps> = ({
             <div className="min-h-[42px] flex items-center gap-2 bg-[#F3F6F8] px-3 py-1.5 rounded-xl border border-[#D4DEE6] text-sm">
               <Calendar className="w-4 h-4 text-[#4B5563]" />
               <span className="font-bold text-[#263746]">{isMr ? 'तारीख:' : 'Date:'}</span>
-              <input
-                type="date"
+              <DateInputDMY
                 value={selectedDate}
-                onChange={(e) => setSelectedDate(e.target.value)}
-                className="bg-white px-2.5 py-1 border border-[#CBD5E1] rounded-lg text-base text-[#263746] font-mono font-bold focus:ring-2 focus:ring-[#1D4ED8] focus:outline-none"
+                onChange={setSelectedDate}
+                language={language}
+                compact={true}
+                className="w-36 font-bold"
               />
             </div>
           ) : (
             <div className="min-h-[42px] flex items-center gap-2 bg-[#F3F6F8] px-3 py-1.5 rounded-xl border border-[#D4DEE6] text-sm">
-              <input
-                type="date"
+              <DateInputDMY
                 value={startDate}
-                onChange={(e) => setStartDate(e.target.value)}
-                className="bg-white px-2 py-1 border border-[#CBD5E1] rounded-lg text-base font-mono font-bold text-[#263746]"
+                onChange={setStartDate}
+                language={language}
+                compact={true}
+                className="w-36 font-bold"
               />
               <span className="text-[#4B5563] font-bold">→</span>
-              <input
-                type="date"
+              <DateInputDMY
                 value={endDate}
-                onChange={(e) => setEndDate(e.target.value)}
-                className="bg-white px-2 py-1 border border-[#CBD5E1] rounded-lg text-base font-mono font-bold text-[#263746]"
+                onChange={setEndDate}
+                language={language}
+                compact={true}
+                className="w-36 font-bold"
               />
             </div>
           )}
@@ -647,11 +651,12 @@ export const AccountsDayBook: React.FC<AccountsDayBookProps> = ({
                   <label className="text-sm font-bold text-[#263746] block mb-1">
                     {isMr ? 'खर्चाची तारीख:' : 'Expense Date:'}
                   </label>
-                  <input
-                    type="date"
+                  <DateInputDMY
                     value={expDate}
-                    onChange={(e) => setExpDate(e.target.value)}
-                    className="w-full min-h-[42px] px-2.5 py-1.5 bg-white border border-[#CBD5E1] rounded-xl text-sm font-mono font-bold text-[#263746]"
+                    onChange={setExpDate}
+                    language={language}
+                    compact={true}
+                    className="w-full font-bold"
                   />
                 </div>
               </div>

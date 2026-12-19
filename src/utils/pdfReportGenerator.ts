@@ -1,5 +1,6 @@
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import {
+  BillPageSetup,
   LabInvoice,
   LabSettings,
   PatientLabReport,
@@ -10,9 +11,11 @@ import {
 } from '../types/pathology';
 import { getGenderFilteredNormalRange, parsePatientAgeYears } from './calculator';
 import { PaginatedReportPage } from './reportPagination';
-import { getDisplayTestName } from './testDisplay';
-import { capitalizeFirstLetter, capitalizeProperly } from './textFormatting';
+import { getBillShortTestName, getDisplayTestName } from './testDisplay';
+import { capitalizeProperly } from './textFormatting';
 import { APP_VERSION } from './appVersion';
+import { buildPatientDocumentFilename, cleanPatientNameForFilename, formatDateForFilename } from './documentFilename';
+import { formatResultMatchingRange } from './numberFormat';
 
 /**
  * Resolve Reference Range strictly respecting historical snapshots:
@@ -20,11 +23,14 @@ import { APP_VERSION } from './appVersion';
  * return explicit warning string so historical truth stays protected.
  */
 export function resolveHistoricalReportRange(
-  resultItem: Pick<TestResultValue, 'normalRange' | 'testId'>,
+  resultItem: Pick<TestResultValue, 'normalRange' | 'testId' | 'normalRangeBlank'>,
   gender: 'Male' | 'Female' | 'Other',
   ageYears?: number,
-  _master?: TestParameter
+  master?: TestParameter
 ): string {
+  if (resultItem.normalRangeBlank || master?.normalRangeBlank) {
+    return '';
+  }
   const saved = resultItem.normalRange;
   if (typeof saved !== 'string' || saved.trim() === '') {
     return 'Original Range Snapshot Unavailable';
@@ -252,7 +258,8 @@ export function buildWhatsAppReportText(
   report: PatientLabReport,
   settings: LabSettings,
   results: TestResultValue[],
-  testMasters: TestParameter[]
+  testMasters: TestParameter[],
+  pageConfig?: Partial<PrintPageSettings>
 ): string {
   const { patient } = report;
   const cleanName = capitalizeProperly(patient.fullName || 'Patient');
@@ -263,10 +270,14 @@ export function buildWhatsAppReportText(
     patient.ageUnit === 'years' ? 'Yrs' : patient.ageUnit
   } / ${patient.gender}`;
   const dateStr = patient.reportDate || patient.sampleCollectionDate || '';
+  const patientAgeYears = parsePatientAgeYears(patient.age, patient.ageUnit);
 
   const lines = [
-    `*${settings.labName || 'PathoLab Pro'}*`,
-    settings.phone ? `Contact: ${settings.phone}` : '',
+    `*${String(settings.labName || 'PathoLab Pro').toUpperCase()}*`,
+    settings.tagline ? settings.tagline : '',
+    settings.address || settings.phone
+      ? `${settings.address || ''}${settings.address && settings.phone ? ' • ' : ''}${settings.phone ? `Contact: ${settings.phone}` : ''}`
+      : '',
     '--------------------------------',
     '*PATHOLOGY REPORT*',
     `Patient Name: *${cleanName}*`,
@@ -285,31 +296,111 @@ export function buildWhatsAppReportText(
   });
 
   const useShort = settings.useShortTestNames !== false;
+  const subGroupHema = pageConfig?.subGroupHematology !== false;
+  const markAdded = pageConfig?.markAddedProfileTests !== false;
+  const showNotes = Boolean(pageConfig?.showTestNotes);
+
   grouped.forEach((items, cat) => {
-    lines.push(`\n*${capitalizeProperly(cat)}*`);
+    const cleanCat = String(cat || '').replace(/\s*\(CBC\)\s*/i, '').trim().toUpperCase();
+    lines.push(`\n*${cleanCat}*`);
     let lastSub: string | null = null;
     items.forEach((item) => {
-      const subHead = getHematologySubSectionHeading(item.testId, item.testName, cat);
+      const subHead = subGroupHema ? getHematologySubSectionHeading(item.testId, item.testName, cat) : null;
       if (subHead && subHead !== lastSub) {
         lastSub = subHead;
         lines.push(`_${subHead}_`);
       }
+      const master = testMasters.find((m) => m.id === item.testId);
+      const displayRange = resolveHistoricalReportRange(item, patient.gender, patientAgeYears, master);
       const flag = getPrintFlagSymbol(item, testMasters);
-      const flagTag = flag ? ` *[${flag}]*` : '';
+      const flagTag = flag ? ` *${flag}*` : '';
       const unitStr = item.unit && item.unit !== '-' ? ` ${item.unit}` : '';
-      const refStr = item.normalRange && item.normalRange !== '-' ? ` (Ref: ${item.normalRange})` : '';
+      const refStr = displayRange && displayRange !== '-' ? ` (Ref: ${displayRange})` : '';
+      const isAdded = Boolean(item.addedInsideProfile && markAdded);
       const dispName = getDisplayTestName(item.testId, item.testName, useShort);
-      lines.push(`• ${capitalizeProperly(dispName)}: *${item.result || '-'}${unitStr}*${flagTag}${refStr}`);
+      const outsourceTag = item.isOutsourced ? ' (Outsourced)' : '';
+      lines.push(
+        `• ${capitalizeProperly(dispName)}${isAdded ? ' *' : ''}${outsourceTag}: *${
+          item.result ? formatResultMatchingRange(item.result, displayRange) : '-'
+        }${unitStr}*${flagTag}${refStr}`
+      );
+      if (showNotes && item.customNote?.trim() && !item.customNote.includes('ऑटो-कॅल्क्युलेटेड')) {
+        lines.push(`   _Note: ${capitalizeProperly(item.customNote.trim())}_`);
+      }
     });
   });
 
   if (patient.clinicalHistory?.trim()) {
-    lines.push(`\nClinical Notes: ${capitalizeFirstLetter(patient.clinicalHistory.trim())}`);
+    lines.push(`\n*Clinical Notes:* ${capitalizeProperly(patient.clinicalHistory.trim())}`);
   }
   if (report.overallInterpretation?.trim()) {
-    lines.push(`\nRemarks: ${capitalizeFirstLetter(report.overallInterpretation.trim())}`);
+    lines.push(`\n*Interpretation / Remarks:* ${capitalizeProperly(report.overallInterpretation.trim())}`);
   }
-  lines.push('\n_Please correlate clinically with your physician._');
+  const techName = report.technicianName || settings.technicianName;
+  const pathName = report.pathologistName || settings.pathologistName;
+  if (techName || pathName) {
+    lines.push(`\n_Authorized By: ${[techName, pathName].filter(Boolean).join(' | ')}_`);
+  }
+  lines.push('_Laboratory results should be correlated clinically._');
+  return lines.join('\n');
+}
+
+export function buildWhatsAppBillText(params: {
+  report: PatientLabReport;
+  invoice: LabInvoice;
+  settings: LabSettings;
+  billRows: Array<{ srNo: number; name: string; rate: number; qty: number; amount: number }>;
+  amountInWords: string;
+  signatoryNameOverride?: string;
+  ageSexOverride?: string;
+}): string {
+  const { report, invoice, settings, billRows, amountInWords, signatoryNameOverride, ageSexOverride } = params;
+  const { patient } = report;
+  const refDoc = invoice.hideDoctorOnBill
+    ? '-'
+    : capitalizeProperly((invoice.doctorName || patient.referringDoctor || 'Self').replace('/ स्वतः', '').trim() || 'Self');
+  const ageSex =
+    ageSexOverride ||
+    invoice.ageSexDisplay ||
+    `${patient.age || '-'} ${patient.ageUnit === 'years' ? 'Yrs' : patient.ageUnit} / ${patient.gender}`;
+  const gross = invoice.totalAmount ?? billRows.reduce((s, r) => s + r.amount, 0);
+  const disc = invoice.discountAmount || 0;
+  const gst = invoice.gstAmount || 0;
+  const conc = invoice.concessionAmount || 0;
+  const net = invoice.netPayable ?? Math.max(0, gross - disc + gst);
+  const paid = invoice.paidAmount || 0;
+  const bal = invoice.balanceAmount ?? Math.max(0, net - conc - paid);
+  const paymentMode =
+    (invoice.paymentHistory && invoice.paymentHistory.length > 0
+      ? invoice.paymentHistory[invoice.paymentHistory.length - 1].paymentMode
+      : invoice.paymentMode || report.billing?.paymentMode) || 'Cash';
+  const sig = signatoryNameOverride ?? invoice.signatoryName ?? settings.technicianName ?? '';
+
+  const lines = [
+    `*${String(settings.labName || 'PATHOLOGY LABORATORY').toUpperCase()}*`,
+    settings.phone ? `Tel: ${settings.phone}` : '',
+    '--------------------------------',
+    `*${settings.enableGst ? 'TAX BILL / RECEIPT' : 'BILL / RECEIPT'}*`,
+    `Bill No: *#${invoice.billNumber}*  |  Date: ${invoice.billDate || patient.reportDate || '-'}`,
+    `Patient: *${capitalizeProperly(invoice.patientName || patient.fullName || '-')}*`,
+    `Patient ID: *#${invoice.patientId || patient.patientId || '1'}*`,
+    `Ref. Doctor: ${refDoc}`,
+    `Age / Sex: ${ageSex}`,
+    '--------------------------------',
+    ...billRows.map((r) => `${r.srNo}. ${r.name} — *Rs. ${r.amount}*`),
+    '--------------------------------',
+    `Gross Amount: Rs. ${gross}`,
+    disc > 0 ? `Discount: - Rs. ${disc}` : '',
+    gst > 0 ? `GST: + Rs. ${gst}` : '',
+    `*Net Payable: Rs. ${net}*`,
+    conc > 0 ? `Waived / Concession: Rs. ${conc}` : '',
+    `Paid Amount (${paymentMode}): *Rs. ${paid}*`,
+    `*Balance Due: Rs. ${bal}*`,
+    `_${amountInWords}_`,
+    sig ? `\nAuthorized Signatory: ${sig}` : '',
+    'Thank you for visiting!',
+  ].filter(Boolean);
+
   return lines.join('\n');
 }
 
@@ -618,7 +709,11 @@ export async function generateVectorPdfReport(
     return {
       blob: new Blob([pdfCopy], { type: 'application/pdf' }),
       bytes: pdfBytes,
-      filename: `PathoLab_Report_PID${patient.patientId || '1'}_${safeName}.pdf`,
+      filename: buildPatientDocumentFilename({
+        patientName: patient.fullName,
+        dateStr: patient.reportDate || patient.sampleCollectionDate,
+        ext: 'pdf',
+      }),
     };
   }
 
@@ -902,7 +997,7 @@ export async function generateVectorPdfReport(
         ctx.font = isAdded ? `700 ${nameFontPx}px ${mainFont}` : `600 ${nameFontPx}px ${mainFont}`;
         const dispTest = `${capitalizeProperly(getDisplayTestName(item.testId, item.testName, useShort) || '-')}${
           isAdded ? ' *' : ''
-        }`;
+        }${item.isOutsourced ? ' (Outsourced)' : ''}`;
         const nameLines = wrapCanvasText(ctx, dispTest, colNameW - 10);
         nameLines.forEach((line, idx) => {
           drawTrackedText(ctx, line, xName + 2, y + idx * rowStepPx, trackingPx);
@@ -910,7 +1005,10 @@ export async function generateVectorPdfReport(
 
         ctx.fillStyle = isAbn ? '#000000' : '#111827';
         ctx.font = isAbn ? `900 ${resFontPx}px ${mainFont}` : `400 ${nameFontPx}px ${mainFont}`;
-        const resDisplay = `${item.result || '-'}${flag ? `  ${flag}` : ''}`;
+        const formattedRes = item.result
+          ? formatResultMatchingRange(item.result, rangeStr)
+          : '-';
+        const resDisplay = `${formattedRes}${flag ? `  ${flag}` : ''}`;
         drawTrackedText(ctx, resDisplay, xRes, y, trackingPx);
 
         ctx.fillStyle = '#111827';
@@ -921,7 +1019,11 @@ export async function generateVectorPdfReport(
 
         ctx.fillStyle = '#000000';
         ctx.font = `400 ${unitFontPx}px ${mainFont}`;
-        const rangeLines = wrapCanvasText(ctx, rangeStr || '-', contentW - (xRange - leftPx) - 4);
+        const finalRangeText =
+          item.normalRangeBlank || master?.normalRangeBlank ? '' : rangeStr || '-';
+        const rangeLines = finalRangeText
+          ? wrapCanvasText(ctx, finalRangeText, contentW - (xRange - leftPx) - 4)
+          : [];
         rangeLines.slice(0, 2).forEach((line, idx) => {
           ctx.fillText(line, xRange, y + idx * Math.round(20 * fontScale * lineScale));
         });
@@ -931,14 +1033,13 @@ export async function generateVectorPdfReport(
         if (
           pageConfig.showTestNotes &&
           item.customNote?.trim() &&
-          !item.customNote.includes('ऑटो-कॅल्क्युलेटेड') &&
-          !/[\u0900-\u097F]/.test(item.customNote)
+          !item.customNote.includes('ऑटो-कॅल्क्युलेटेड')
         ) {
           ctx.fillStyle = '#111827';
           ctx.font = `400 ${Math.round(15 * fontScale)}px ${mainFont}`;
           const noteLines = wrapCanvasText(
             ctx,
-            `Note: ${capitalizeFirstLetter(item.customNote.trim())}`,
+            `Note: ${capitalizeProperly(item.customNote.trim())}`,
             colNameW - 10
           );
           noteLines.slice(0, 2).forEach((line, idx) => {
@@ -966,7 +1067,7 @@ export async function generateVectorPdfReport(
         ctx.fillText('Clinical Notes / Patient History:', leftPx + 12, innerY);
         innerY += 22;
         ctx.font = `400 17px ${mainFont}`;
-        wrapCanvasText(ctx, capitalizeFirstLetter(patient.clinicalHistory.trim()), innerW)
+        wrapCanvasText(ctx, capitalizeProperly(patient.clinicalHistory.trim()), innerW)
           .slice(0, 4)
           .forEach((line) => {
             ctx.fillText(line, leftPx + 12, innerY);
@@ -978,7 +1079,7 @@ export async function generateVectorPdfReport(
         ctx.fillText('Interpretation / Remarks:', leftPx + 12, innerY);
         innerY += 22;
         ctx.font = `600 17px ${mainFont}`;
-        wrapCanvasText(ctx, capitalizeFirstLetter(report.overallInterpretation.trim()), innerW)
+        wrapCanvasText(ctx, capitalizeProperly(report.overallInterpretation.trim()), innerW)
           .slice(0, 4)
           .forEach((line) => {
             ctx.fillText(line, leftPx + 12, innerY);
@@ -1087,7 +1188,7 @@ export async function generateVectorPdfReport(
 
     if (pageConfig.showDisclaimer) {
       const disc =
-        pageConfig.disclaimerText?.trim() && !/[\u0900-\u097F]/.test(pageConfig.disclaimerText)
+        pageConfig.disclaimerText?.trim()
           ? pageConfig.disclaimerText.trim()
           : 'Laboratory results should be correlated clinically. Please contact the lab for any clarification. • Authorized Computer Generated Report';
       ctx.fillStyle = '#111827';
@@ -1107,18 +1208,23 @@ export async function generateVectorPdfReport(
     });
   }
 
+  const cleanTitleName = cleanPatientNameForFilename(patient.fullName);
+  const cleanTitleDate = formatDateForFilename(patient.reportDate || patient.sampleCollectionDate);
   const pdfBytes = await assemblePdfWithPdfLib(pageImages, {
-    title: `${capitalizeProperly(patient.fullName || 'Patient')} - Pathology Report (PID #${patient.patientId || '1'})`,
-    subject: `Pathology Lab Report - ${patient.reportDate || ''}`,
+    title: `${cleanTitleName} ${cleanTitleDate}`,
+    subject: `Pathology Report - ${cleanTitleDate}`,
     author: settings.labName || 'PathoLab Pro',
   });
   const pdfCopy = pdfBytes.buffer.slice(pdfBytes.byteOffset, pdfBytes.byteOffset + pdfBytes.byteLength) as ArrayBuffer;
   const blob = new Blob([pdfCopy], { type: 'application/pdf' });
-  const safeName = (patient.fullName || 'Patient').replace(/[^a-zA-Z0-9\u0900-\u097F_-]+/g, '_');
   return {
     blob,
     bytes: pdfBytes,
-    filename: `PathoLab_Report_PID${patient.patientId || '1'}_${safeName}.pdf`,
+    filename: buildPatientDocumentFilename({
+      patientName: patient.fullName,
+      dateStr: patient.reportDate || patient.sampleCollectionDate,
+      ext: 'pdf',
+    }),
   };
 }
 
@@ -1129,42 +1235,141 @@ export async function generateInvoicePdf(params: {
   billRows: Array<{ srNo: number; name: string; subtext?: string; rate: number; qty: number; amount: number }>;
   amountInWords: string;
   pageConfig?: Partial<PrintPageSettings>;
+  billPageSetup?: Partial<BillPageSetup>;
+  signatoryNameOverride?: string;
+  termsText?: string;
+  ageSexOverride?: string;
 }): Promise<{ blob: Blob; bytes: Uint8Array; filename: string }> {
-  const { report, invoice, settings, billRows, amountInWords, pageConfig } = params;
+  const {
+    report,
+    invoice,
+    settings,
+    billRows,
+    amountInWords,
+    pageConfig,
+    billPageSetup,
+    signatoryNameOverride,
+    termsText,
+    ageSexOverride,
+  } = params;
   const { patient } = report;
 
-  const isA4 = pageConfig?.pageSize === 'A4';
+  const fmt = billPageSetup?.format || (pageConfig?.pageSize === 'A4' ? 'A4' : 'A5');
   const mmToPt = 2.83465;
-  const pageWidthMm = isA4 ? 210 : 148;
-  const pageHeightMm = isA4 ? 297 : 210;
+  const pageWidthMm = Math.max(
+    50,
+    Math.min(
+      350,
+      billPageSetup?.widthMm ||
+        (fmt === '80mm' ? 80 : fmt === '58mm' ? 58 : fmt === 'A4' ? 210 : 148)
+    )
+  );
+  const isThermalNarrow = pageWidthMm < 115;
+  const isA4 = pageWidthMm >= 190;
+
+  const normalizeBillItemName = (rawName: string): string => {
+    const trimmed = String(rawName || '').trim();
+    if (/complete blood count\s*\(cbc\s*profile\)/i.test(trimmed)) {
+      return 'Complete Blood Count (CBC)';
+    }
+    return getBillShortTestName(undefined, trimmed) || trimmed;
+  };
+
+  const patientDisplayName = capitalizeProperly(invoice.patientName || patient.fullName || '-');
+  const pidDisplay = invoice.patientId || patient.patientId || '1';
+  const refDoctorText = invoice.hideDoctorOnBill
+    ? '-'
+    : capitalizeProperly(
+        (invoice.doctorName || patient.referringDoctor || 'Self')
+          .replace('/ स्वतः', '')
+          .trim() || 'Self'
+      );
+  const ageGenderText =
+    ageSexOverride ||
+    invoice.ageSexDisplay ||
+    `${patient.age || '-'} ${patient.ageUnit === 'years' ? 'Yrs' : patient.ageUnit} / ${patient.gender}`;
+
+  const grossTotal = invoice.totalAmount ?? billRows.reduce((s, r) => s + r.amount, 0);
+  const discountVal = invoice.discountAmount || 0;
+  const gstVal = invoice.gstAmount || 0;
+  const netPayable = invoice.netPayable ?? Math.max(0, grossTotal - discountVal + gstVal);
+  const concessionVal = invoice.concessionAmount || 0;
+  const retainedVal = invoice.overpaymentRetained || 0;
+  const totalPaid = invoice.paidAmount || 0;
+  const balanceDue = invoice.balanceAmount ?? Math.max(0, netPayable - concessionVal - totalPaid);
+  const paymentMode =
+    (invoice.paymentHistory && invoice.paymentHistory.length > 0
+      ? invoice.paymentHistory[invoice.paymentHistory.length - 1].paymentMode
+      : invoice.paymentMode || report.billing?.paymentMode) || 'Cash';
+  const signatoryDisplay =
+    signatoryNameOverride !== undefined
+      ? signatoryNameOverride
+      : invoice.signatoryName !== undefined
+      ? invoice.signatoryName
+      : settings.technicianName || '';
+  const termsDisplay = termsText || invoice.termsText || 'Bring this bill / PID for report collection.';
+
+  const computedThermalHeightMm = Math.max(
+    130,
+    115 + billRows.length * 8 + (discountVal > 0 ? 6 : 0) + (gstVal > 0 ? 6 : 0)
+  );
+  const pageHeightMm = billPageSetup?.autoHeight
+    ? isThermalNarrow
+      ? computedThermalHeightMm
+      : Math.max(140, 130 + billRows.length * 9)
+    : Math.max(
+        80,
+        Math.min(
+          420,
+          billPageSetup?.heightMm ||
+            (fmt === '80mm' || fmt === '58mm'
+              ? computedThermalHeightMm
+              : fmt === 'A4'
+              ? 297
+              : 210)
+        )
+      );
+
   const widthPt = pageWidthMm * mmToPt;
   const heightPt = pageHeightMm * mmToPt;
   const pxW = Math.round(pageWidthMm * 6);
   const pxH = Math.round(pageHeightMm * 6);
-  const leftPx = 48;
-  const contentW = pxW - 96;
+  const leftPx = Math.max(10, Math.round((billPageSetup?.marginLeftMm ?? (isThermalNarrow ? 3 : isA4 ? 9 : 7)) * 6));
+  const rightMarginPx = Math.max(10, Math.round((billPageSetup?.marginRightMm ?? (isThermalNarrow ? 3 : isA4 ? 9 : 7)) * 6));
+  const topPx = Math.max(12, Math.round((billPageSetup?.marginTopMm ?? (isThermalNarrow ? 3 : 6)) * 6));
+  const bottomMarginPx = Math.max(12, Math.round((billPageSetup?.marginBottomMm ?? (isThermalNarrow ? 3 : 6)) * 6));
+  const contentW = Math.max(140, pxW - leftPx - rightMarginPx);
+  const rightPx = leftPx + contentW;
+  const fontScale = Math.max(0.75, Math.min(1.4, (billPageSetup?.fontSizePt || (isThermalNarrow ? 9.5 : isA4 ? 10.5 : 10)) / 10));
   const mainFont = resolvePdfCssFontStack(pageConfig?.fontFamily);
   const monoFont = 'Arial, Helvetica, sans-serif';
   const trackingPx = Number(pageConfig?.letterSpacingPx || 0);
 
   if (typeof document === 'undefined') {
     const bytes = await generateSelectableVectorPdfTestSample({
-      title: `${settings.labName || 'PATHOLOGY LAB'} — OFFICIAL BILL #${invoice.billNumber}`,
+      title: `${settings.labName || 'PATHOLOGY LAB'} — ${settings.enableGst ? 'TAX BILL / RECEIPT' : 'BILL / RECEIPT'} #${invoice.billNumber}`,
       lines: [
-        `Bill No: #${invoice.billNumber} | Date: ${invoice.billDate}`,
-        `Patient: ${patient.fullName} (PID #${patient.patientId}) | Gender: ${patient.gender}`,
-        ...billRows.map((r) => `${r.srNo}. ${r.name}  x${r.qty}  Rs.${r.amount}`),
-        `Net Payable: Rs.${invoice.netPayable} | Paid: Rs.${invoice.paidAmount} | Balance: Rs.${invoice.balanceAmount}`,
-        `In Words: ${amountInWords}`,
-      ],
+        `Page: ${pageWidthMm}mm x ${pageHeightMm}mm (${fmt})`,
+        `Bill No: #${invoice.billNumber} | Date: ${invoice.billDate || patient.reportDate || '-'}`,
+        `Patient: ${patientDisplayName} | Patient ID: #${pidDisplay}`,
+        `Ref. Doctor: ${refDoctorText} | Age / Sex: ${ageGenderText}`,
+        ...billRows.map((r) => `${r.srNo}. ${normalizeBillItemName(r.name)}  Rs. ${r.amount}`),
+        `Gross Amount: Rs.${grossTotal} | Discount: Rs.${discountVal} | Net Payable: Rs.${netPayable} | Paid Amount: Rs.${totalPaid} | Balance Due: Rs.${balanceDue}`,
+        `Amount in Words: ${amountInWords}`,
+        signatoryDisplay ? `Authorized Signatory: ${signatoryDisplay}` : '',
+      ].filter(Boolean),
     });
-    const safeBill = (invoice.billNumber || patient.patientId || 'Bill').replace(/[^a-zA-Z0-9_-]+/g, '_');
     return {
       bytes,
       blob: new Blob([bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer], {
         type: 'application/pdf',
       }),
-      filename: `PathoLab_Bill_${safeBill}_${(patient.fullName || 'Patient').replace(/[^a-zA-Z0-9_-]+/g, '_')}.pdf`,
+      filename: buildPatientDocumentFilename({
+        patientName: invoice.patientName || patient.fullName,
+        dateStr: invoice.billDate || patient.reportDate || patient.sampleCollectionDate,
+        ext: 'pdf',
+        isBill: true,
+      }),
     };
   }
 
@@ -1176,111 +1381,482 @@ export async function generateInvoicePdf(params: {
   ctx.fillRect(0, 0, pxW, pxH);
   ctx.textBaseline = 'top';
 
-  let y = 44;
-  ctx.fillStyle = '#000000';
-  ctx.font = `900 ${isA4 ? 30 : 24}px ${mainFont}`;
-  drawTrackedText(ctx, String(settings.labName || 'PATHOLOGY LABORATORY').toUpperCase(), leftPx, y, trackingPx);
-  y += isA4 ? 36 : 28;
-  ctx.font = `600 16px ${mainFont}`;
-  ctx.fillStyle = '#111827';
-  ctx.fillText(`${settings.address || ''} • Tel: ${settings.phone || ''}`, leftPx, y);
-  y += 22;
+  const fitText = (text: string, maxW: number): string => {
+    let str = String(text || '');
+    if (ctx.measureText(str).width <= maxW) return str;
+    while (str.length > 1 && ctx.measureText(`${str}…`).width > maxW) {
+      str = str.slice(0, -1);
+    }
+    return `${str.trimEnd()}…`;
+  };
 
-  ctx.fillStyle = '#000000';
-  ctx.font = `900 18px ${monoFont}`;
-  ctx.fillText(`BILL / RECEIPT #${invoice.billNumber}`, leftPx, y);
-  ctx.textAlign = 'right';
-  ctx.fillText(`Date: ${invoice.billDate || patient.reportDate || '-'}`, leftPx + contentW, y);
-  ctx.textAlign = 'left';
-  y += 26;
+  let y = topPx;
 
-  ctx.strokeStyle = '#000000';
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(leftPx, y);
-  ctx.lineTo(leftPx + contentW, y);
-  ctx.stroke();
-  y += 14;
+  if (isThermalNarrow) {
+    // Stacked Narrow Roll (58mm / 80mm / Custom <115mm)
+    const centerX = leftPx + contentW / 2;
+    ctx.fillStyle = '#000000';
+    ctx.textAlign = 'center';
+    ctx.font = `900 ${Math.round(18 * fontScale)}px ${mainFont}`;
+    wrapCanvasText(ctx, String(settings.labName || 'PATHOLOGY LABORATORY').toUpperCase(), contentW).forEach((ln) => {
+      ctx.fillText(ln, centerX, y);
+      y += Math.round(21 * fontScale);
+    });
+    if (settings.address || settings.phone) {
+      ctx.font = `500 ${Math.round(12 * fontScale)}px ${mainFont}`;
+      ctx.fillStyle = '#111827';
+      wrapCanvasText(ctx, [settings.address, settings.phone ? `Tel: ${settings.phone}` : ''].filter(Boolean).join(' • '), contentW).forEach((ln) => {
+        ctx.fillText(ln, centerX, y);
+        y += Math.round(15 * fontScale);
+      });
+    }
+    y += 4;
+    ctx.fillStyle = '#F1F5F9';
+    ctx.fillRect(leftPx, y, contentW, 24);
+    ctx.strokeStyle = '#000000';
+    ctx.lineWidth = 1.2;
+    ctx.strokeRect(leftPx, y, contentW, 24);
+    ctx.fillStyle = '#000000';
+    ctx.font = `900 ${Math.round(12 * fontScale)}px ${mainFont}`;
+    ctx.fillText(settings.enableGst ? 'TAX BILL / RECEIPT' : 'BILL / RECEIPT', centerX, y + 6);
+    y += 30;
 
-  ctx.font = `700 18px ${mainFont}`;
-  ctx.fillText(`Patient: ${capitalizeProperly(patient.fullName || '-')}`, leftPx, y);
-  ctx.textAlign = 'right';
-  ctx.fillText(`PID: #${patient.patientId || '1'}`, leftPx + contentW, y);
-  ctx.textAlign = 'left';
-  y += 26;
-
-  ctx.font = `600 16px ${mainFont}`;
-  ctx.fillText(
-    `Age / Sex: ${patient.age || '-'} ${patient.ageUnit === 'years' ? 'Yrs' : patient.ageUnit} / ${patient.gender}`,
-    leftPx,
-    y
-  );
-  y += 26;
-
-  const billScaleLarge = (pageConfig?.billBarcodeScale || 'standard') === 'large';
-  drawCanvasBarcode(
-    ctx,
-    invoice.billNumber || patient.patientId || '1',
-    leftPx,
-    y,
-    billScaleLarge ? 38 : 28,
-    pageConfig?.showBarcodeLabel === false ? '' : `BILL #${invoice.billNumber}`,
-    billScaleLarge ? 240 : 170
-  );
-  y += billScaleLarge ? 62 : 52;
-
-  ctx.strokeStyle = '#000000';
-  ctx.lineWidth = 1.5;
-  ctx.beginPath();
-  ctx.moveTo(leftPx, y);
-  ctx.lineTo(leftPx + contentW, y);
-  ctx.stroke();
-  y += 8;
-
-  ctx.font = `800 16px ${mainFont}`;
-  ctx.fillText('Sr', leftPx, y);
-  ctx.fillText('Particulars', leftPx + 42, y);
-  ctx.textAlign = 'right';
-  ctx.fillText('Amount', leftPx + contentW, y);
-  ctx.textAlign = 'left';
-  y += 24;
-
-  ctx.beginPath();
-  ctx.moveTo(leftPx, y);
-  ctx.lineTo(leftPx + contentW, y);
-  ctx.stroke();
-  y += 10;
-
-  ctx.font = `500 16px ${mainFont}`;
-  for (const row of billRows) {
-    if (y > pxH - 220) break;
-    ctx.fillText(String(row.srNo), leftPx, y);
-    drawTrackedText(ctx, row.name.slice(0, 48), leftPx + 42, y, trackingPx);
-    ctx.textAlign = 'right';
-    ctx.fillText(`Rs.${row.amount}`, leftPx + contentW, y);
     ctx.textAlign = 'left';
-    y += 26;
+    ctx.font = `700 ${Math.round(12.5 * fontScale)}px ${monoFont}`;
+    ctx.fillText(`Bill: #${invoice.billNumber}`, leftPx, y);
+    ctx.textAlign = 'right';
+    ctx.fillText(`${invoice.billDate || patient.reportDate || '-'}`, rightPx, y);
+    ctx.textAlign = 'left';
+    y += Math.round(17 * fontScale);
+
+    ctx.strokeStyle = '#000000';
+    ctx.beginPath();
+    ctx.moveTo(leftPx, y);
+    ctx.lineTo(rightPx, y);
+    ctx.stroke();
+    y += 6;
+
+    ctx.font = `700 ${Math.round(12.5 * fontScale)}px ${mainFont}`;
+    ctx.fillText(fitText(`Patient: ${patientDisplayName}`, contentW), leftPx, y);
+    y += Math.round(16 * fontScale);
+    ctx.font = `600 ${Math.round(12 * fontScale)}px ${mainFont}`;
+    ctx.fillText(fitText(`Ref. Dr: ${refDoctorText}`, contentW), leftPx, y);
+    y += Math.round(16 * fontScale);
+    ctx.fillText(fitText(`PID: #${pidDisplay} | ${ageGenderText}`, contentW), leftPx, y);
+    y += Math.round(18 * fontScale);
+
+    // Table header
+    const srW = Math.round(contentW * 0.12);
+    const amtW = Math.round(contentW * 0.28);
+    const nameW = contentW - srW - amtW;
+    ctx.fillStyle = '#F1F5F9';
+    ctx.fillRect(leftPx, y, contentW, 24);
+    ctx.strokeRect(leftPx, y, contentW, 24);
+    ctx.fillStyle = '#000000';
+    ctx.font = `900 ${Math.round(12 * fontScale)}px ${mainFont}`;
+    ctx.fillText('Sr', leftPx + 4, y + 6);
+    ctx.fillText('Test Name', leftPx + srW + 4, y + 6);
+    ctx.textAlign = 'right';
+    ctx.fillText('Amt', rightPx - 4, y + 6);
+    ctx.textAlign = 'left';
+    y += 24;
+
+    billRows.forEach((row) => {
+      const displayItem = normalizeBillItemName(row.name);
+      ctx.font = `700 ${Math.round(12 * fontScale)}px ${monoFont}`;
+      ctx.fillText(String(row.srNo), leftPx + 4, y + 5);
+      ctx.font = `600 ${Math.round(12 * fontScale)}px ${mainFont}`;
+      ctx.fillText(fitText(displayItem, nameW - 6), leftPx + srW + 4, y + 5);
+      ctx.textAlign = 'right';
+      ctx.font = `700 ${Math.round(12 * fontScale)}px ${monoFont}`;
+      ctx.fillText(`Rs.${row.amount}`, rightPx - 4, y + 5);
+      ctx.textAlign = 'left';
+      y += Math.round(22 * fontScale);
+      ctx.strokeStyle = '#CBD5E1';
+      ctx.beginPath();
+      ctx.moveTo(leftPx, y);
+      ctx.lineTo(rightPx, y);
+      ctx.stroke();
+    });
+    y += 8;
+
+    const thermalTotals: Array<{ label: string; value: string; bold?: boolean }> = [
+      { label: 'Gross Amount:', value: `Rs. ${grossTotal}` },
+      { label: 'Discount:', value: discountVal > 0 ? `- Rs. ${discountVal}` : 'Rs. 0' },
+      ...(gstVal > 0 ? [{ label: `GST (${settings.gstRate || 0}%):`, value: `+ Rs. ${gstVal}` }] : []),
+      { label: 'Net Payable:', value: `Rs. ${netPayable}`, bold: true },
+      ...(concessionVal > 0 ? [{ label: 'Waived:', value: `Rs. ${concessionVal}` }] : []),
+      { label: `Paid (${paymentMode}):`, value: `Rs. ${totalPaid}`, bold: true },
+      { label: 'Balance Due:', value: `Rs. ${balanceDue}`, bold: true },
+    ];
+    thermalTotals.forEach((tr) => {
+      ctx.fillStyle = '#000000';
+      ctx.font = `${tr.bold ? 900 : 600} ${Math.round((tr.bold ? 13 : 12) * fontScale)}px ${mainFont}`;
+      ctx.fillText(tr.label, leftPx, y);
+      ctx.textAlign = 'right';
+      ctx.font = `${tr.bold ? 900 : 700} ${Math.round((tr.bold ? 13 : 12) * fontScale)}px ${monoFont}`;
+      ctx.fillText(tr.value, rightPx, y);
+      ctx.textAlign = 'left';
+      y += Math.round(18 * fontScale);
+    });
+
+    y += 4;
+    ctx.font = `700 ${Math.round(11 * fontScale)}px ${mainFont}`;
+    wrapCanvasText(ctx, amountInWords || `Rupees ${Math.round(netPayable)} Only`, contentW).forEach((ln) => {
+      ctx.fillText(ln, leftPx, y);
+      y += Math.round(14 * fontScale);
+    });
+    y += 10;
+    ctx.strokeStyle = '#000000';
+    ctx.beginPath();
+    ctx.moveTo(leftPx, y);
+    ctx.lineTo(rightPx, y);
+    ctx.stroke();
+    y += 8;
+    ctx.textAlign = 'center';
+    ctx.font = `800 ${Math.round(12 * fontScale)}px ${mainFont}`;
+    ctx.fillText(signatoryDisplay ? `Auth Sign: ${signatoryDisplay}` : 'Authorized Signatory', centerX, y);
+    y += Math.round(16 * fontScale);
+    ctx.font = `500 ${Math.round(11.5 * fontScale)}px ${mainFont}`;
+    ctx.fillText('Thank you for visiting!', centerX, y);
+  } else {
+    // 1. HEADER: Left Lab Identity + Right Bordered BILL/RECEIPT Box & Non-overlapping Barcode
+    const boxW = isA4 ? 260 : 226;
+    const boxX = rightPx - boxW;
+    const boxY = topPx;
+    const boxStripH = 24;
+    const boxH = 74;
+
+    ctx.fillStyle = '#F1F5F9';
+    ctx.fillRect(boxX, boxY, boxW, boxStripH);
+    ctx.strokeStyle = '#000000';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(boxX, boxY, boxW, boxH);
+    ctx.beginPath();
+    ctx.moveTo(boxX, boxY + boxStripH);
+    ctx.lineTo(boxX + boxW, boxY + boxStripH);
+    ctx.stroke();
+
+    ctx.fillStyle = '#000000';
+    ctx.font = `900 ${Math.round(13 * fontScale)}px ${mainFont}`;
+    ctx.textAlign = 'center';
+    ctx.fillText(settings.enableGst ? 'TAX BILL / RECEIPT' : 'BILL / RECEIPT', boxX + boxW / 2, boxY + 6);
+
+    ctx.textAlign = 'right';
+    ctx.font = `900 ${Math.round(15 * fontScale)}px ${monoFont}`;
+    ctx.fillText(`Bill No: #${invoice.billNumber}`, boxX + boxW - 10, boxY + 31);
+    ctx.font = `600 ${Math.round(13.5 * fontScale)}px ${monoFont}`;
+    ctx.fillStyle = '#111827';
+    ctx.fillText(`Date: ${invoice.billDate || patient.reportDate || '-'}`, boxX + boxW - 10, boxY + 51);
+    ctx.textAlign = 'left';
+
+    let rightHeaderBottom = boxY + boxH;
+    if (pageConfig?.showQRCode !== false) {
+      const billScaleLarge = (pageConfig?.billBarcodeScale || 'standard') === 'large';
+      const bcW = billScaleLarge ? 204 : 172;
+      const bcH = billScaleLarge ? 28 : 22;
+      const bcX = rightPx - bcW;
+      const bcY = boxY + boxH + 8;
+      drawCanvasBarcode(ctx, invoice.billNumber || pidDisplay || '1', bcX, bcY, bcH, '', bcW);
+      rightHeaderBottom = bcY + bcH;
+    }
+
+    const maxLeftW = boxX - leftPx - 18;
+    let leftY = topPx;
+    ctx.fillStyle = '#000000';
+    ctx.font = `900 ${Math.round((isA4 ? 28 : 24) * fontScale)}px ${mainFont}`;
+    const labLines = wrapCanvasText(ctx, String(settings.labName || 'PATHOLOGY LABORATORY').toUpperCase(), maxLeftW);
+    labLines.forEach((line) => {
+      drawTrackedText(ctx, line, leftPx, leftY, trackingPx);
+      leftY += Math.round((isA4 ? 32 : 27) * fontScale);
+    });
+
+    if (settings.tagline) {
+      ctx.font = `700 ${Math.round(14.5 * fontScale)}px ${mainFont}`;
+      ctx.fillStyle = '#111827';
+      wrapCanvasText(ctx, settings.tagline, maxLeftW).forEach((line) => {
+        ctx.fillText(line, leftPx, leftY);
+        leftY += Math.round(19 * fontScale);
+      });
+    }
+
+    const addrPhone = [settings.address, settings.phone ? `Tel: ${settings.phone}` : ''].filter(Boolean).join(' • ');
+    if (addrPhone) {
+      ctx.font = `500 ${Math.round(14 * fontScale)}px ${mainFont}`;
+      ctx.fillStyle = '#111827';
+      wrapCanvasText(ctx, addrPhone, maxLeftW).forEach((line) => {
+        ctx.fillText(line, leftPx, leftY);
+        leftY += Math.round(18 * fontScale);
+      });
+    }
+
+    const regText = `Reg: ${settings.regNumber || '-'}${settings.enableGst && settings.gstin ? ` | GSTIN: ${settings.gstin}` : ''}`;
+    ctx.font = `600 ${Math.round(13.5 * fontScale)}px ${monoFont}`;
+    ctx.fillStyle = '#111827';
+    wrapCanvasText(ctx, regText, maxLeftW).forEach((line) => {
+      ctx.fillText(line, leftPx, leftY);
+      leftY += Math.round(18 * fontScale);
+    });
+
+    y = Math.max(leftY + 8, rightHeaderBottom + 10);
+    ctx.strokeStyle = '#000000';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(leftPx, y);
+    ctx.lineTo(rightPx, y);
+    ctx.stroke();
+    y += 14;
+
+    // 2. COMPACT 2-COLUMN PATIENT & DOCTOR BOX
+    const patientBoxH = 62;
+    const midX = leftPx + Math.round(contentW * 0.54);
+    ctx.strokeStyle = '#000000';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(leftPx, y, contentW, patientBoxH);
+    ctx.beginPath();
+    ctx.moveTo(midX, y);
+    ctx.lineTo(midX, y + patientBoxH);
+    ctx.stroke();
+
+    const drawLabelValue = (xPos: number, yPos: number, maxW: number, label: string, value: string, fs = 15.5) => {
+      const scaledFs = Math.round(fs * fontScale);
+      ctx.fillStyle = '#111827';
+      ctx.font = `600 ${scaledFs}px ${mainFont}`;
+      ctx.fillText(label, xPos, yPos);
+      const labelW = ctx.measureText(label).width;
+      ctx.fillStyle = '#000000';
+      ctx.font = `700 ${scaledFs}px ${mainFont}`;
+      ctx.fillText(fitText(value, Math.max(40, maxW - labelW)), xPos + labelW, yPos);
+    };
+
+    drawLabelValue(leftPx + 12, y + 10, midX - leftPx - 22, 'Patient: ', patientDisplayName);
+    drawLabelValue(leftPx + 12, y + 36, midX - leftPx - 22, 'Ref. Doctor: ', refDoctorText);
+    drawLabelValue(midX + 12, y + 10, rightPx - midX - 22, 'Patient ID: ', `#${pidDisplay}`);
+    drawLabelValue(midX + 12, y + 36, rightPx - midX - 22, 'Age / Sex: ', ageGenderText);
+
+    y += patientBoxH + 14;
+
+    const totalsRows: Array<{ label: string; value: string; highlight?: boolean; strong?: boolean }> = [
+      { label: 'Gross Amount:', value: `Rs. ${grossTotal}` },
+      { label: 'Discount:', value: discountVal > 0 ? `- Rs. ${discountVal}` : 'Rs. 0' },
+    ];
+    if (gstVal > 0) {
+      totalsRows.push({ label: `GST (${settings.gstRate || 0}%):`, value: `+ Rs. ${gstVal}` });
+    }
+    totalsRows.push({ label: 'Net Payable:', value: `Rs. ${netPayable}`, highlight: true, strong: true });
+    if (concessionVal > 0) {
+      totalsRows.push({
+        label: `Waived (${invoice.concessionBeneficiary || 'Concession'}):`,
+        value: `Rs. ${concessionVal}`,
+      });
+    }
+    if (retainedVal > 0) {
+      totalsRows.push({ label: 'Retained Extra:', value: `Rs. ${retainedVal}` });
+    }
+    totalsRows.push({ label: 'Paid Amount:', value: `Rs. ${totalPaid}`, strong: true });
+    totalsRows.push({ label: 'Balance Due:', value: `Rs. ${balanceDue}`, strong: true });
+
+    const totRowH = Math.round(27 * fontScale);
+    const totalsBoxH = totalsRows.length * totRowH;
+
+    const leftColW = Math.round(contentW * 0.53);
+    ctx.font = `700 ${Math.round(14.5 * fontScale)}px ${mainFont}`;
+    const wordsLines = wrapCanvasText(ctx, amountInWords || `Rupees ${Math.round(netPayable)} Only`, leftColW - 20);
+    const wordsBoxH = Math.max(52, 26 + wordsLines.length * 18);
+    const leftColTotalH = wordsBoxH + 48;
+
+    const summaryBlockH = Math.max(totalsBoxH, leftColTotalH);
+    const footerY = pxH - bottomMarginPx - 44;
+    const summaryY = footerY - summaryBlockH - 18;
+    const maxTableY = summaryY - 16;
+
+    const colSrW = isA4 ? 68 : 54;
+    const colAmtW = isA4 ? 172 : 136;
+    const colNameW = contentW - colSrW - colAmtW;
+    const colNameX = leftPx + colSrW;
+    const colAmtX = colNameX + colNameW;
+    const hdrH = 32;
+
+    ctx.fillStyle = '#F1F5F9';
+    ctx.fillRect(leftPx, y, contentW, hdrH);
+    ctx.strokeStyle = '#000000';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(leftPx, y, contentW, hdrH);
+    ctx.beginPath();
+    ctx.moveTo(colNameX, y);
+    ctx.lineTo(colNameX, y + hdrH);
+    ctx.moveTo(colAmtX, y);
+    ctx.lineTo(colAmtX, y + hdrH);
+    ctx.stroke();
+
+    ctx.fillStyle = '#000000';
+    ctx.font = `900 ${Math.round(15.5 * fontScale)}px ${mainFont}`;
+    ctx.textAlign = 'center';
+    ctx.fillText('Sr.', leftPx + colSrW / 2, y + 8);
+    ctx.textAlign = 'left';
+    ctx.fillText('Test Name', colNameX + 12, y + 8);
+    ctx.textAlign = 'right';
+    ctx.fillText('Amount', rightPx - 12, y + 8);
+    ctx.textAlign = 'left';
+    y += hdrH;
+
+    const rowH = billRows.length > 14 ? 25 : 29;
+    const tableBodyTop = y;
+    let renderedRows = 0;
+
+    for (const row of billRows) {
+      if (y + rowH > maxTableY) break;
+      renderedRows++;
+      const displayItem = normalizeBillItemName(row.name);
+      const textOffsetY = rowH >= 29 ? 7 : 5;
+
+      ctx.fillStyle = '#000000';
+      ctx.font = `700 ${Math.round(15 * fontScale)}px ${monoFont}`;
+      ctx.textAlign = 'center';
+      ctx.fillText(String(row.srNo), leftPx + colSrW / 2, y + textOffsetY);
+
+      ctx.textAlign = 'left';
+      ctx.font = `600 ${Math.round(15 * fontScale)}px ${mainFont}`;
+      drawTrackedText(ctx, fitText(displayItem, colNameW - 22), colNameX + 12, y + textOffsetY, trackingPx);
+
+      ctx.textAlign = 'right';
+      ctx.font = `700 ${Math.round(15 * fontScale)}px ${monoFont}`;
+      ctx.fillText(`Rs. ${row.amount}`, rightPx - 12, y + textOffsetY);
+      ctx.textAlign = 'left';
+
+      y += rowH;
+      ctx.strokeStyle = '#CBD5E1';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(leftPx, y);
+      ctx.lineTo(rightPx, y);
+      ctx.stroke();
+    }
+
+    if (renderedRows > 0) {
+      ctx.strokeStyle = '#000000';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(leftPx, tableBodyTop, contentW, y - tableBodyTop);
+      ctx.beginPath();
+      ctx.moveTo(colNameX, tableBodyTop);
+      ctx.lineTo(colNameX, y);
+      ctx.moveTo(colAmtX, tableBodyTop);
+      ctx.lineTo(colAmtX, y);
+      ctx.stroke();
+    }
+
+    ctx.fillStyle = '#F8FAFC';
+    ctx.fillRect(leftPx, summaryY, leftColW, wordsBoxH);
+    ctx.strokeStyle = '#000000';
+    ctx.lineWidth = 1.4;
+    ctx.strokeRect(leftPx, summaryY, leftColW, wordsBoxH);
+
+    ctx.fillStyle = '#111827';
+    ctx.font = `700 ${Math.round(12 * fontScale)}px ${mainFont}`;
+    ctx.fillText('AMOUNT IN WORDS:', leftPx + 10, summaryY + 7);
+    ctx.fillStyle = '#000000';
+    ctx.font = `800 ${Math.round(14 * fontScale)}px ${mainFont}`;
+    wordsLines.forEach((line, idx) => {
+      ctx.fillText(line, leftPx + 10, summaryY + 24 + idx * 18);
+    });
+
+    const infoY = summaryY + wordsBoxH + 10;
+    ctx.fillStyle = '#000000';
+    ctx.font = `700 ${Math.round(14.5 * fontScale)}px ${mainFont}`;
+    ctx.fillText('Payment Mode: ', leftPx, infoY);
+    const pmLabelW = ctx.measureText('Payment Mode: ').width;
+    ctx.font = `500 ${Math.round(14.5 * fontScale)}px ${mainFont}`;
+    ctx.fillText(paymentMode, leftPx + pmLabelW, infoY);
+
+    ctx.fillStyle = '#000000';
+    ctx.font = `700 ${Math.round(13.5 * fontScale)}px ${mainFont}`;
+    ctx.fillText('Terms: ', leftPx, infoY + 20);
+    const termLabelW = ctx.measureText('Terms: ').width;
+    ctx.fillStyle = '#111827';
+    ctx.font = `500 ${Math.round(13.5 * fontScale)}px ${mainFont}`;
+    ctx.fillText(fitText(termsDisplay, leftColW - termLabelW), leftPx + termLabelW, infoY + 20);
+
+    const totalsW = Math.round(contentW * 0.43);
+    const totalsX = rightPx - totalsW;
+    let ty = summaryY;
+
+    totalsRows.forEach((tr, idx) => {
+      if (tr.highlight) {
+        ctx.fillStyle = '#F1F5F9';
+        ctx.fillRect(totalsX, ty, totalsW, totRowH);
+      }
+      ctx.fillStyle = '#000000';
+      ctx.font = `${tr.highlight ? 900 : tr.strong ? 700 : 600} ${Math.round((tr.highlight ? 16 : 14.5) * fontScale)}px ${mainFont}`;
+      ctx.textAlign = 'left';
+      ctx.fillText(fitText(tr.label, totalsW - 110), totalsX + 10, ty + 6);
+
+      ctx.textAlign = 'right';
+      ctx.font = `${tr.highlight || tr.strong ? 900 : 700} ${Math.round((tr.highlight ? 16 : 14.5) * fontScale)}px ${monoFont}`;
+      ctx.fillText(tr.value, totalsX + totalsW - 10, ty + 6);
+      ctx.textAlign = 'left';
+
+      if (idx < totalsRows.length - 1) {
+        ctx.strokeStyle = tr.highlight || totalsRows[idx + 1]?.highlight ? '#000000' : '#94A3B8';
+        ctx.lineWidth = tr.highlight || totalsRows[idx + 1]?.highlight ? 1.2 : 1;
+        ctx.beginPath();
+        ctx.moveTo(totalsX, ty + totRowH);
+        ctx.lineTo(totalsX + totalsW, ty + totRowH);
+        ctx.stroke();
+      }
+      ty += totRowH;
+    });
+
+    ctx.strokeStyle = '#000000';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(totalsX, summaryY, totalsW, totalsBoxH);
+
+    ctx.strokeStyle = '#000000';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(leftPx, footerY - 12);
+    ctx.lineTo(rightPx, footerY - 12);
+    ctx.stroke();
+
+    ctx.fillStyle = '#111827';
+    ctx.font = `600 ${Math.round(14 * fontScale)}px ${mainFont}`;
+    ctx.textAlign = 'left';
+    ctx.fillText('Thank you for visiting!', leftPx, footerY + 10);
+
+    const sigBoxW = 166;
+    const sigCenterX = rightPx - sigBoxW / 2;
+    ctx.strokeStyle = '#000000';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(rightPx - sigBoxW, footerY + 6);
+    ctx.lineTo(rightPx, footerY + 6);
+    ctx.stroke();
+
+    ctx.fillStyle = '#000000';
+    ctx.font = `900 ${Math.round(14 * fontScale)}px ${mainFont}`;
+    ctx.textAlign = 'center';
+    ctx.fillText('Authorized Signatory', sigCenterX, footerY + 11);
+    if (signatoryDisplay) {
+      ctx.fillStyle = '#111827';
+      ctx.font = `500 ${Math.round(12.5 * fontScale)}px ${mainFont}`;
+      ctx.fillText(signatoryDisplay, sigCenterX, footerY + 29);
+    }
+    ctx.textAlign = 'left';
   }
 
-  y += 12;
-  ctx.beginPath();
-  ctx.moveTo(leftPx, y);
-  ctx.lineTo(leftPx + contentW, y);
-  ctx.stroke();
-  y += 14;
-
-  ctx.font = `700 17px ${mainFont}`;
-  ctx.fillText(`Gross: Rs.${invoice.totalAmount}  |  Discount: Rs.${invoice.discountAmount || 0}`, leftPx, y);
-  y += 24;
-  ctx.font = `900 20px ${mainFont}`;
-  ctx.fillText(`Net Payable: Rs.${invoice.netPayable}  |  Paid: Rs.${invoice.paidAmount}  |  Balance: Rs.${invoice.balanceAmount}`, leftPx, y);
-  y += 28;
-  ctx.font = `600 15px ${mainFont}`;
-  ctx.fillText(`In Words: ${amountInWords}`, leftPx, y);
-
-  const footerY = pxH - 80;
-  ctx.font = `700 16px ${mainFont}`;
-  ctx.fillText(`Authorized Signatory: ${settings.technicianName || 'Cashier'}`, leftPx, footerY);
+  if (invoice.status === 'Cancelled') {
+    ctx.save();
+    ctx.translate(pxW / 2, pxH / 2);
+    ctx.rotate(-0.22);
+    ctx.strokeStyle = 'rgba(185, 28, 28, 0.28)';
+    ctx.lineWidth = 5;
+    ctx.strokeRect(-140, -34, 280, 68);
+    ctx.fillStyle = 'rgba(185, 28, 28, 0.28)';
+    ctx.font = `900 40px ${mainFont}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('CANCELLED', 0, 0);
+    ctx.restore();
+  }
 
   const jpegDataUrl = canvas.toDataURL('image/jpeg', 0.92);
   const bytes = await assemblePdfWithPdfLib(
@@ -1294,17 +1870,20 @@ export async function generateInvoicePdf(params: {
       },
     ],
     {
-      title: `Bill #${invoice.billNumber} - ${patient.fullName}`,
+      title: `Bill #${invoice.billNumber} - ${patientDisplayName}`,
       subject: 'Pathology Laboratory Official Bill / Receipt',
       author: settings.labName || 'PathoLab Pro',
     }
   );
   const pdfCopy = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
-  const safeBill = (invoice.billNumber || patient.patientId || 'Bill').replace(/[^a-zA-Z0-9_-]+/g, '_');
-  const safeName = (patient.fullName || 'Patient').replace(/[^a-zA-Z0-9\u0900-\u097F_-]+/g, '_');
   return {
     blob: new Blob([pdfCopy], { type: 'application/pdf' }),
     bytes,
-    filename: `PathoLab_Bill_${safeBill}_${safeName}.pdf`,
+    filename: buildPatientDocumentFilename({
+      patientName: invoice.patientName || patient.fullName,
+      dateStr: invoice.billDate || patient.reportDate || patient.sampleCollectionDate,
+      ext: 'pdf',
+      isBill: true,
+    }),
   };
 }

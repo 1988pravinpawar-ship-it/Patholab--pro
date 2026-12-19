@@ -439,7 +439,7 @@ export const UserGuideModal: React.FC<UserGuideModalProps> = ({ language }) => {
             {/* Modal Footer */}
             <div className="p-4 bg-slate-100 border-t border-slate-200 flex justify-between items-center">
               <span className="text-[11px] text-slate-500 font-mono">
-                PathoLab Pro v3.4 Desktop Edition
+                PathoLab Pro v4.1 Desktop Edition
               </span>
               <button
                 onClick={() => setIsOpen(false)}

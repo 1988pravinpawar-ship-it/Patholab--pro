@@ -992,13 +992,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
                 <p className="text-xs text-[#4B5563] mt-0.5">
                   {isMr
-                    ? 'ऑफलाइन सुरक्षिततेसाठी डीफॉल्ट बंद; वरच्या Setup मेनूमधून कधीही मॅन्युअल तपासता येते.'
-                    : 'Off by default for strict offline privacy; manual check always available in Setup menu.'}
+                    ? 'डीफॉल्ट चालू: सुरू होताना व दर ३० मिनिटांनी GitHub वरून आपोआप अपडेट तपासून पॉप-अप दाखवले जाते.'
+                    : 'On by default: checks GitHub on startup and every 30 minutes, then shows a safe update popup.'}
                 </p>
               </div>
               <input
                 type="checkbox"
-                checked={Boolean(formData.autoCheckUpdates)}
+                checked={formData.autoCheckUpdates !== false}
                 onChange={(e) => handleChange('autoCheckUpdates', e.target.checked)}
                 className="w-5 h-5 accent-[#0F766E] rounded cursor-pointer shrink-0"
               />

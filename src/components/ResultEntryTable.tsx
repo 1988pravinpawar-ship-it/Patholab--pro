@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
+import { DateInputDMY } from './DateInputDMY';
 import {
   TestParameter,
   TestResultValue,
@@ -30,6 +31,14 @@ import {
 } from '../utils/pdfReportGenerator';
 import { ResultFileUploader } from './ResultFileUploader';
 import { SpellingAssistBar } from './SpellingAssistBar';
+import { InlineOptionCombobox } from './InlineOptionCombobox';
+import { InlineRefRangeEditor, RangeSyncPayload } from './InlineRefRangeEditor';
+import { InlineUnitEditor, InlineTestNameEditor } from './InlineFieldPopover';
+import {
+  formatIndianCommaString,
+  formatResultMatchingRange,
+  rangeUsesCommaFormatting,
+} from '../utils/numberFormat';
 import {
   AlertCircle,
   CheckCircle2,
@@ -75,6 +84,25 @@ interface ResultEntryTableProps {
   language: 'mr' | 'en';
   screenLayout?: ScreenLayoutMode;
   useShortTestNames?: boolean;
+  onSaveParameterOptions?: (testId: string, testName: string, options: string[]) => void;
+  onSyncParameterRange?: (
+    testId: string,
+    testName: string,
+    newRange: string,
+    isBlank: boolean
+  ) => void;
+  onSyncParameterRangeMulti?: (
+    testId: string,
+    testName: string,
+    payload: RangeSyncPayload
+  ) => void;
+  onSyncParameterUnit?: (testId: string, testName: string, newUnit: string) => void;
+  onSyncParameterTestName?: (
+    testId: string,
+    oldTestName: string,
+    newName: string,
+    newMarathiName: string
+  ) => void;
 }
 
 export const ResultEntryTable: React.FC<ResultEntryTableProps> = ({
@@ -96,6 +124,11 @@ export const ResultEntryTable: React.FC<ResultEntryTableProps> = ({
   language,
   screenLayout = 'compact',
   useShortTestNames = true,
+  onSaveParameterOptions,
+  onSyncParameterRange,
+  onSyncParameterRangeMulti,
+  onSyncParameterUnit,
+  onSyncParameterTestName,
 }) => {
   const [expandedTextTestIndex, setExpandedTextTestIndex] = useState<number | null>(null);
   const [showQuickAddModal, setShowQuickAddModal] = useState(false);
@@ -118,6 +151,17 @@ export const ResultEntryTable: React.FC<ResultEntryTableProps> = ({
 
   const didAutoFocusRef = useRef(false);
 
+  const scrollFieldIntoCenterView = (el: HTMLElement | null) => {
+    if (!el || typeof el.scrollIntoView !== 'function') return;
+    try {
+      el.scrollIntoView({ behavior: 'auto', block: 'center', inline: 'nearest' });
+    } catch {
+      try {
+        el.scrollIntoView(false);
+      } catch {}
+    }
+  };
+
   useEffect(() => {
     if (didAutoFocusRef.current || results.length === 0) return;
     const timer = window.setTimeout(() => {
@@ -133,7 +177,8 @@ export const ResultEntryTable: React.FC<ResultEntryTableProps> = ({
         inputs.find((el) => 'value' in el && String((el as HTMLInputElement).value || '').trim() === '') ||
         inputs[0];
       if (firstEmpty) {
-        firstEmpty.focus();
+        firstEmpty.focus({ preventScroll: true });
+        scrollFieldIntoCenterView(firstEmpty);
         if ('select' in firstEmpty && typeof (firstEmpty as HTMLInputElement).select === 'function') {
           (firstEmpty as HTMLInputElement).select();
         }
@@ -148,6 +193,7 @@ export const ResultEntryTable: React.FC<ResultEntryTableProps> = ({
   const [customPresets, setCustomPresets] = useState<Record<string, string[]>>(getStoredTestPresets);
   const [viewLayout, setViewLayout] = useState<'simple' | 'grouped' | 'excel' | 'adaptive'>('simple');
   const [guidedGroupIndex, setGuidedGroupIndex] = useState(0);
+  const [showFeeCostCols, setShowFeeCostCols] = useState(false);
 
   const categoryGroups = useMemo(() => {
     const groups: string[] = [];
@@ -200,11 +246,26 @@ export const ResultEntryTable: React.FC<ResultEntryTableProps> = ({
   const handleResultChange = (index: number, val: string) => {
     const current = results[index];
     const master = masterMap.get(current.testId);
-    const newStatus = evaluateResultStatus(val, master, patientGender, patientAgeYears);
-    const numeric = parseFloat(val.replace(/,/g, ''));
+    const displayRange = getGenderFilteredNormalRange(
+      current.normalRange,
+      patientGender,
+      patientAgeYears,
+      master
+    );
+    const effectiveVal = formatResultMatchingRange(val, displayRange);
+    const evalMaster =
+      current.normalRangeBlank || master?.normalRangeBlank
+        ? undefined
+        : master;
+    const newStatus = current.normalRangeBlank
+      ? effectiveVal.trim()
+        ? 'normal'
+        : 'pending'
+      : evaluateResultStatus(effectiveVal, evalMaster, patientGender, patientAgeYears);
+    const numeric = parseFloat(effectiveVal.replace(/,/g, ''));
 
     onUpdateResult(index, {
-      result: val,
+      result: effectiveVal,
       numericResult: isNaN(numeric) ? null : numeric,
       status: newStatus,
     });
@@ -218,7 +279,8 @@ export const ResultEntryTable: React.FC<ResultEntryTableProps> = ({
     const pos = allInputs.findIndex((el) => el.id === curId);
     const nextEl = pos >= 0 ? allInputs[pos + delta] : null;
     if (nextEl) {
-      nextEl.focus();
+      nextEl.focus({ preventScroll: true });
+      scrollFieldIntoCenterView(nextEl);
       if ('select' in nextEl && typeof (nextEl as HTMLInputElement).select === 'function') {
         (nextEl as HTMLInputElement).select();
       }
@@ -368,31 +430,31 @@ export const ResultEntryTable: React.FC<ResultEntryTableProps> = ({
       case 'high':
         return (
           <span
-            className="inline-flex items-center gap-1 font-bold text-sm text-[#B91C1C] bg-[#FEE2E2] px-2.5 py-1 rounded-md border border-red-300 shrink-0 select-none"
+            className="inline-flex items-center gap-0.5 font-bold text-[11px] leading-none text-[#B91C1C] bg-[#FEE2E2] px-1.5 py-1 rounded border border-red-300 shrink-0 select-none"
             title={isMr ? 'उच्च स्तर (High)' : 'High Value'}
           >
             <span aria-hidden="true">▲</span>
-            <span>HIGH</span>
+            <span>H</span>
           </span>
         );
       case 'low':
         return (
           <span
-            className="inline-flex items-center gap-1 font-bold text-sm text-[#1D4ED8] bg-[#EFF6FF] px-2.5 py-1 rounded-md border border-blue-300 shrink-0 select-none"
+            className="inline-flex items-center gap-0.5 font-bold text-[11px] leading-none text-[#1D4ED8] bg-[#EFF6FF] px-1.5 py-1 rounded border border-blue-300 shrink-0 select-none"
             title={isMr ? 'कमी स्तर (Low)' : 'Low Value'}
           >
             <span aria-hidden="true">▼</span>
-            <span>LOW</span>
+            <span>L</span>
           </span>
         );
       case 'critical':
         return (
           <span
-            className="inline-flex items-center gap-1 font-black text-sm text-white bg-[#B91C1C] px-2.5 py-1 rounded-md border border-red-900 shrink-0 animate-pulse select-none shadow-xs"
+            className="inline-flex items-center gap-0.5 font-black text-[11px] leading-none text-white bg-[#B91C1C] px-1.5 py-1 rounded border border-red-900 shrink-0 animate-pulse select-none shadow-xs"
             title={isMr ? 'अतिगंभीर / पॅनिक स्तर (Critical)' : 'Critical Panic Value'}
           >
-            <AlertTriangle className="w-3.5 h-3.5 text-amber-200" />
-            <span>CRITICAL</span>
+            <AlertTriangle className="w-3 h-3 text-amber-200" />
+            <span>CRIT</span>
           </span>
         );
       default:
@@ -523,21 +585,21 @@ export const ResultEntryTable: React.FC<ResultEntryTableProps> = ({
         </div>
       )}
 
-      {/* Clean Clinical Contrast Header Bar */}
-      <div className="p-3.5 sm:p-4 bg-[#17324D] text-white border-b border-[#102438] flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center flex-wrap gap-2">
-          <h3 className="font-bold text-white text-lg sm:text-xl font-['Mukta']">
+      {/* Clean Clinical Contrast Header Bar (Compact Proportions) */}
+      <div className="px-3 py-2 bg-[#17324D] text-white border-b border-[#102438] flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center flex-wrap gap-1.5">
+          <h3 className="font-bold text-white text-sm sm:text-base font-['Mukta']">
             {isMr ? 'तपासणी निकाल नोंदणी' : 'Test Results Entry'}
           </h3>
 
-          <span className="text-sm font-bold px-2.5 py-1 rounded-lg bg-white/15 text-white border border-white/20">
+          <span className="text-xs font-bold px-2 py-0.5 rounded-md bg-white/15 text-white border border-white/20">
             {results.length} {isMr ? 'चाचण्या' : 'tests'}
           </span>
 
           {results.length > 0 && (
             <>
               <span
-                className={`inline-flex items-center gap-1.5 font-bold px-2.5 py-1 rounded-lg text-sm border ${
+                className={`inline-flex items-center gap-1 font-bold px-2 py-0.5 rounded-md text-xs border ${
                   filledCount > 0
                     ? 'bg-[#DCFCE7] text-[#166534] border-emerald-400'
                     : 'bg-[#FEF3C7] text-[#92400E] border-amber-400'
@@ -548,12 +610,12 @@ export const ResultEntryTable: React.FC<ResultEntryTableProps> = ({
                   {filledCount}/{results.length}
                 </span>
                 <span className="hidden sm:inline">
-                  {isMr ? 'भरले (प्रिंट)' : 'filled'}
+                  {isMr ? 'भरले' : 'filled'}
                 </span>
               </span>
 
               <span
-                className="inline-flex items-center gap-1.5 font-bold text-[#17324D] bg-white px-3 py-1 rounded-lg border border-[#D4DEE6] text-sm"
+                className="inline-flex items-center gap-1 font-bold text-[#17324D] bg-white px-2 py-0.5 rounded-md border border-[#D4DEE6] text-xs"
                 title={
                   isMr
                     ? 'चाचणी हटवल्यास रक्कम आपोआप मायनस होईल'
@@ -566,7 +628,7 @@ export const ResultEntryTable: React.FC<ResultEntryTableProps> = ({
 
               {totalCosts > 0 && (
                 <span
-                  className="inline-flex items-center gap-1 font-bold text-[#92400E] bg-[#FEF3C7] px-2.5 py-1 rounded-lg border border-amber-300 text-sm"
+                  className="inline-flex items-center gap-1 font-bold text-[#92400E] bg-[#FEF3C7] px-2 py-0.5 rounded-md border border-amber-300 text-xs"
                   title={
                     isMr
                       ? 'रिएजंट/लॅब खर्च (एकूण बिलातून वजा)'
@@ -577,68 +639,63 @@ export const ResultEntryTable: React.FC<ResultEntryTableProps> = ({
                   <strong className="font-mono">-₹{totalCosts}</strong>
                 </span>
               )}
-
-              <span className="hidden xl:inline-flex items-center gap-1.5 text-sm text-[#DCFCE7] bg-[#166534] px-2.5 py-1 rounded-lg border border-emerald-400/50 font-semibold">
-                <CheckCircle2 className="w-4 h-4 text-emerald-200" />
-                <span>{isMr ? 'ऑटो-वजावट सक्रिय' : 'Auto-deduct active'}</span>
-              </span>
             </>
           )}
         </div>
 
-        <div className="flex items-center flex-wrap gap-2">
-          <div className="flex items-center gap-1 bg-[#102438] p-1 rounded-xl border border-white/15 text-sm font-bold">
+        <div className="flex items-center flex-wrap gap-1.5">
+          <div className="flex items-center gap-0.5 bg-[#102438] p-0.5 rounded-lg border border-white/15 text-xs font-bold">
             <button
               type="button"
               tabIndex={-1}
               onClick={() => setViewLayout('simple')}
-              className={`min-h-[38px] px-3 py-1.5 rounded-lg transition cursor-pointer ${
+              className={`min-h-[28px] px-2 py-0.5 rounded transition cursor-pointer ${
                 viewLayout === 'simple'
                   ? 'bg-white text-[#17324D] shadow-xs font-extrabold'
                   : 'text-slate-200 hover:text-white hover:bg-white/10'
               }`}
               title={isMr ? 'सरळ सलग टेबल' : 'Simple Table'}
             >
-              {isMr ? '१. टेबल' : 'Table'}
+              {isMr ? 'टेबल' : 'Table'}
             </button>
             <button
               type="button"
               tabIndex={-1}
               onClick={() => setViewLayout('grouped')}
-              className={`min-h-[38px] px-3 py-1.5 rounded-lg transition cursor-pointer ${
+              className={`min-h-[28px] px-2 py-0.5 rounded transition cursor-pointer ${
                 viewLayout === 'grouped'
                   ? 'bg-[#0F766E] text-white shadow-xs font-extrabold'
                   : 'text-slate-200 hover:text-white hover:bg-white/10'
               }`}
               title={isMr ? 'विभागांनुसार गट (Grouped Sections)' : 'Grouped Sections'}
             >
-              {isMr ? '२. गट' : 'Grouped'}
+              {isMr ? 'गट' : 'Grouped'}
             </button>
             <button
               type="button"
               tabIndex={-1}
               onClick={() => setViewLayout('excel')}
-              className={`min-h-[38px] px-3 py-1.5 rounded-lg transition cursor-pointer ${
+              className={`min-h-[28px] px-2 py-0.5 rounded transition cursor-pointer ${
                 viewLayout === 'excel'
                   ? 'bg-[#0F766E] text-white shadow-xs font-extrabold'
                   : 'text-slate-200 hover:text-white hover:bg-white/10'
               }`}
               title={isMr ? 'एक्सेल-सारखा ग्रिड (Excel Grid)' : 'Excel Grid'}
             >
-              {isMr ? '३. एक्सेल' : 'Excel'}
+              {isMr ? 'एक्सेल' : 'Excel'}
             </button>
             <button
               type="button"
               tabIndex={-1}
               onClick={() => setViewLayout('adaptive')}
-              className={`min-h-[38px] px-3 py-1.5 rounded-lg transition cursor-pointer ${
+              className={`min-h-[28px] px-2 py-0.5 rounded transition cursor-pointer ${
                 viewLayout === 'adaptive'
                   ? 'bg-[#0F766E] text-white shadow-xs font-extrabold'
                   : 'text-slate-200 hover:text-white hover:bg-white/10'
               }`}
               title={isMr ? 'स्मार्ट ॲडॅप्टिव्ह' : 'Smart Adaptive'}
             >
-              {isMr ? '४. स्मार्ट' : 'Smart'}
+              {isMr ? 'स्मार्ट' : 'Smart'}
             </button>
           </div>
 
@@ -647,17 +704,35 @@ export const ResultEntryTable: React.FC<ResultEntryTableProps> = ({
               type="button"
               tabIndex={-1}
               onClick={() => setShowSequenceModal(true)}
-              className="min-h-[42px] flex items-center gap-1.5 px-3.5 py-2 bg-white/15 hover:bg-white/25 text-white text-sm font-bold rounded-xl border border-white/20 transition cursor-pointer"
+              className="min-h-[30px] flex items-center gap-1 px-2.5 py-1 bg-white/15 hover:bg-white/25 text-white text-xs font-bold rounded-lg border border-white/20 transition cursor-pointer"
               title={
                 isMr
                   ? 'चाचण्यांचा क्रम खाली-वर करा किंवा मूळ मेडिकल सिक्वेन्स लावा'
                   : 'Reorder test sequence'
               }
             >
-              <ArrowUpDown className="w-4 h-4 text-sky-200" />
-              <span>{isMr ? 'सिक्वेन्स' : 'Order'}</span>
+              <ArrowUpDown className="w-3.5 h-3.5 text-sky-200" />
+              <span>{isMr ? 'क्रम' : 'Order'}</span>
             </button>
           )}
+
+          <button
+            type="button"
+            tabIndex={-1}
+            onClick={() => setShowFeeCostCols((prev) => !prev)}
+            className={`min-h-[28px] flex items-center gap-1 px-2 py-0.5 text-xs font-bold rounded-lg border transition cursor-pointer ${
+              showFeeCostCols
+                ? 'bg-[#FEF3C7] text-[#92400E] border-amber-400'
+                : 'bg-white/15 hover:bg-white/25 text-white border-white/20'
+            }`}
+            title={
+              isMr
+                ? 'शुल्क (Fee) आणि खर्च (Cost) कॉलम दाखवा / लपवा'
+                : 'Show / Hide Fee and Cost columns'
+            }
+          >
+            <span>₹ {isMr ? (showFeeCostCols ? 'शुल्क लपवा' : 'शुल्क/खर्च') : showFeeCostCols ? 'Hide Fee' : 'Fee/Cost'}</span>
+          </button>
 
           <ResultFileUploader onImportResults={handleMachineImport} language={language} />
 
@@ -666,15 +741,15 @@ export const ResultEntryTable: React.FC<ResultEntryTableProps> = ({
               type="button"
               tabIndex={-1}
               onClick={handleAutoComputeRatios}
-              className="min-h-[42px] flex items-center gap-1.5 px-3.5 py-2 bg-[#FEF3C7] hover:bg-amber-200 text-[#92400E] text-sm font-bold rounded-xl border border-amber-400 transition cursor-pointer"
+              className="min-h-[30px] flex items-center gap-1 px-2.5 py-1 bg-[#FEF3C7] hover:bg-amber-200 text-[#92400E] text-xs font-bold rounded-lg border border-amber-400 transition cursor-pointer"
               title={
                 isMr
                   ? 'MCV, MCH, MCHC, VLDL, LDL, BUN हे रेशो आपोआप कॅल्क्युलेट करा'
                   : 'Auto compute clinical ratios'
               }
             >
-              <Zap className="w-4 h-4" />
-              <span>{isMr ? 'रेशो कॅल्क्युलेट' : 'Auto Ratios'}</span>
+              <Zap className="w-3.5 h-3.5" />
+              <span>{isMr ? 'रेशो' : 'Ratios'}</span>
             </button>
           )}
 
@@ -682,10 +757,10 @@ export const ResultEntryTable: React.FC<ResultEntryTableProps> = ({
             type="button"
             tabIndex={-1}
             onClick={() => openQuickAddModal()}
-            className="min-h-[42px] flex items-center gap-1.5 px-4 py-2 bg-[#0F766E] hover:bg-[#115E59] text-white text-sm sm:text-[15px] font-bold rounded-xl border border-teal-400/40 shadow-xs transition cursor-pointer"
+            className="min-h-[30px] flex items-center gap-1 px-2.5 py-1 bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-bold rounded-lg border border-teal-400/40 shadow-xs transition cursor-pointer"
             title={isMr ? 'जागेवरच नवीन टेस्ट टाईप करा' : 'Type custom test on the spot'}
           >
-            <Plus className="w-4 h-4" />
+            <Plus className="w-3.5 h-3.5" />
             <span>{isMr ? 'नवीन टेस्ट' : 'Add Test'}</span>
           </button>
         </div>
@@ -910,26 +985,30 @@ export const ResultEntryTable: React.FC<ResultEntryTableProps> = ({
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse">
                 <thead>
-                  <tr className="bg-[#F3F6F8] text-[#17324D] font-bold border-b-2 border-[#D4DEE6] text-sm sm:text-[15px]">
-                    <th className="py-3 px-2 w-28 text-center">{isMr ? 'क्रम (Seq)' : 'Seq #'}</th>
-                    <th className="py-3 px-2.5 min-w-[200px]">
-                      {isMr ? 'चाचणीचे नाव (Test Name)' : 'Test Name'}
+                  <tr className="bg-[#F3F6F8] text-[#17324D] font-bold border-b border-[#CBD5E1] text-xs">
+                    <th className="py-1.5 px-1.5 w-[108px] text-center">{isMr ? 'क्रम' : 'Seq'}</th>
+                    <th className="py-1.5 px-2 min-w-[165px]">
+                      {isMr ? 'चाचणीचे नाव (Test)' : 'Test Name'}
                     </th>
-                    <th className="py-3 px-2.5 min-w-[260px]">
-                      {isMr ? 'निकाल व पर्याय (Result) *' : 'Result & Quick Options *'}
+                    <th className="py-1.5 px-2 min-w-[205px]">
+                      {isMr ? 'निकाल (Result) *' : 'Result *'}
                     </th>
-                    <th className="py-3 px-2 w-24">{isMr ? 'एकक (Unit)' : 'Unit'}</th>
-                    <th className="py-3 px-2 w-40">
-                      {isMr ? 'नॉर्मल श्रेणी (Ref. Range)' : 'Reference Range'}
+                    <th className="py-1.5 px-1.5 w-20">{isMr ? 'एकक' : 'Unit'}</th>
+                    <th className="py-1 px-1.5 w-36">
+                      {isMr ? 'नॉर्मल रेंज (सर्वत्र अपडेट)' : 'Ref. Range'}
                     </th>
-                    <th className="py-3 px-2 w-24 text-right">{isMr ? 'शुल्क (₹)' : 'Fee (₹)'}</th>
-                    <th
-                      className="py-3 px-2 w-24 text-right text-[#92400E] bg-[#FEF3C7]/60"
-                      title={isMr ? 'या चाचणीचा रिएजंट/लॅब खर्च (Cost)' : 'Test reagent cost'}
-                    >
-                      {isMr ? 'खर्च (₹)' : 'Cost (₹)'}
-                    </th>
-                    <th className="py-3 px-2 w-12 text-center"></th>
+                    {showFeeCostCols && (
+                      <>
+                        <th className="py-1 px-1.5 w-18 text-right">{isMr ? 'शुल्क' : 'Fee'}</th>
+                        <th
+                          className="py-1 px-1.5 w-18 text-right text-[#92400E] bg-[#FEF3C7]/60"
+                          title={isMr ? 'या चाचणीचा रिएजंट/लॅब खर्च (Cost)' : 'Test reagent cost'}
+                        >
+                          {isMr ? 'खर्च' : 'Cost'}
+                        </th>
+                      </>
+                    )}
+                    <th className="py-1 px-1 w-8 text-center"></th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#E9EEF2]">
@@ -947,13 +1026,13 @@ export const ResultEntryTable: React.FC<ResultEntryTableProps> = ({
                         {viewLayout === 'grouped' &&
                           (index === 0 || results[index - 1].category !== item.category) && (
                             <tr className="bg-[#E9EEF2] text-[#17324D] font-extrabold border-y border-[#D4DEE6]">
-                              <td colSpan={8} className="py-2.5 px-3.5 text-base font-['Mukta']">
+                              <td colSpan={showFeeCostCols ? 8 : 6} className="py-1.5 px-3 text-sm font-['Mukta']">
                                 <div className="flex items-center justify-between">
                                   <span className="flex items-center gap-2 text-[#17324D]">
-                                    <span className="w-2.5 h-2.5 rounded-full bg-[#0F766E]"></span>
+                                    <span className="w-2 h-2 rounded-full bg-[#0F766E]"></span>
                                     <span>{item.category}</span>
                                   </span>
-                                  <span className="text-sm text-[#263746] font-bold bg-white px-2.5 py-0.5 rounded-lg border border-[#D4DEE6]">
+                                  <span className="text-xs text-[#263746] font-bold bg-white px-2 py-0.5 rounded border border-[#D4DEE6]">
                                     {results.filter((r) => r.category === item.category).length}{' '}
                                     {isMr ? 'चाचण्या' : 'tests'}
                                   </span>
@@ -982,8 +1061,8 @@ export const ResultEntryTable: React.FC<ResultEntryTableProps> = ({
                             return (
                               <tr className="bg-[#F8FAFC] border-y border-[#E2E8F0]">
                                 <td
-                                  colSpan={8}
-                                  className="py-1.5 px-4 text-xs font-extrabold uppercase tracking-wider text-[#0F766E]"
+                                  colSpan={showFeeCostCols ? 8 : 6}
+                                  className="py-1 px-4 text-xs font-extrabold uppercase tracking-wider text-[#0F766E]"
                                 >
                                   {curSub}
                                 </td>
@@ -992,7 +1071,7 @@ export const ResultEntryTable: React.FC<ResultEntryTableProps> = ({
                           })()}
 
                         <tr
-                          className={`hover:bg-[#F3F6F8]/70 transition ${
+                          className={`hover:bg-[#F3F6F8]/80 transition focus-within:bg-[#FFFBEB] focus-within:ring-2 focus-within:ring-inset focus-within:ring-[#D97706] ${
                             item.status === 'high' || item.status === 'critical'
                               ? 'bg-[#FEE2E2]/35'
                               : item.status === 'low'
@@ -1000,37 +1079,37 @@ export const ResultEntryTable: React.FC<ResultEntryTableProps> = ({
                               : ''
                           } ${viewLayout === 'excel' ? 'border-b border-[#CBD5E1]' : ''}`}
                         >
-                          {/* Sequence */}
-                          <td className="py-2.5 px-1.5 text-center align-top">
-                            <div className="flex items-center justify-center gap-1">
-                              <div className="flex flex-col gap-1">
+                          {/* Sequence (Compact Horizontal) */}
+                          <td className="py-1 px-1 text-center align-middle">
+                            <div className="flex items-center justify-center gap-0.5">
+                              <div className="flex flex-col gap-0.5">
                                 <button
                                   type="button"
                                   tabIndex={-1}
                                   onClick={() => handleMoveUp(index)}
                                   disabled={index === 0}
-                                  className={`p-1 rounded transition cursor-pointer ${
+                                  className={`p-0.5 rounded transition cursor-pointer ${
                                     index === 0
                                       ? 'opacity-25 cursor-not-allowed text-[#4B5563]'
                                       : 'bg-[#F3F6F8] hover:bg-[#0F766E] hover:text-white text-[#263746] border border-[#CBD5E1]'
                                   }`}
                                   title={isMr ? 'ही टेस्ट वर घ्या (Move Up)' : 'Move Up'}
                                 >
-                                  <ArrowUp className="w-3.5 h-3.5" />
+                                  <ArrowUp className="w-2.5 h-2.5" />
                                 </button>
                                 <button
                                   type="button"
                                   tabIndex={-1}
                                   onClick={() => handleMoveDown(index)}
                                   disabled={index === results.length - 1}
-                                  className={`p-1 rounded transition cursor-pointer ${
+                                  className={`p-0.5 rounded transition cursor-pointer ${
                                     index === results.length - 1
                                       ? 'opacity-25 cursor-not-allowed text-[#4B5563]'
                                       : 'bg-[#F3F6F8] hover:bg-[#0F766E] hover:text-white text-[#263746] border border-[#CBD5E1]'
                                   }`}
                                   title={isMr ? 'ही टेस्ट खाली घ्या (Move Down)' : 'Move Down'}
                                 >
-                                  <ArrowDown className="w-3.5 h-3.5" />
+                                  <ArrowDown className="w-2.5 h-2.5" />
                                 </button>
                               </div>
 
@@ -1059,63 +1138,59 @@ export const ResultEntryTable: React.FC<ResultEntryTableProps> = ({
                                     (e.target as HTMLInputElement).blur();
                                   }
                                 }}
-                                className="w-11 min-h-[40px] text-center font-mono font-bold text-sm py-1 px-1 bg-[#F3F6F8] hover:bg-white focus:bg-white border border-[#CBD5E1] focus:border-[#1D4ED8] rounded-lg text-[#263746]"
+                                className="pl-compact-input w-8 h-7 text-center font-mono font-bold text-xs py-0 px-0.5 bg-[#F3F6F8] hover:bg-white focus:bg-white border border-[#CBD5E1] focus:border-[#1D4ED8] rounded text-[#263746]"
                                 title={
                                   isMr
                                     ? 'क्रम नंबर बदलून Enter दाबा'
                                     : 'Edit sequence number and press Enter'
                                 }
                               />
-                              <label
-                                className="inline-flex items-center gap-1 text-[11px] font-bold text-[#263746] cursor-pointer mt-1"
+                              <input
+                                type="checkbox"
+                                tabIndex={-1}
+                                checked={item.printIncluded !== false}
+                                onChange={(e) =>
+                                  onUpdateResult(index, { printIncluded: e.target.checked })
+                                }
                                 title={isMr ? 'रिपोर्ट प्रिंटमध्ये समाविष्ट करा' : 'Include row in Print / PDF'}
-                              >
-                                <input
-                                  type="checkbox"
-                                  tabIndex={-1}
-                                  checked={item.printIncluded !== false}
-                                  onChange={(e) =>
-                                    onUpdateResult(index, { printIncluded: e.target.checked })
-                                  }
-                                  className="w-3.5 h-3.5 accent-[#0F766E] rounded cursor-pointer"
-                                />
-                                <span>{isMr ? 'प्रिंट' : 'Print'}</span>
-                              </label>
+                                className="w-3.5 h-3.5 accent-[#0F766E] rounded cursor-pointer ml-0.5"
+                              />
                             </div>
                           </td>
 
-                          {/* Test Name */}
-                          <td className="py-2.5 px-2.5 align-top">
-                            <input
-                              type="text"
-                              tabIndex={-1}
-                              value={getDisplayTestName(
+                          {/* Test Name (Inline Popover Editor + Global Sync) */}
+                          <td className="py-1 px-1.5 align-middle">
+                            <InlineTestNameEditor
+                              displayName={getDisplayTestName(
                                 item.testId,
                                 item.testName,
                                 useShortTestNames
                               )}
-                              onChange={(e) => {
-                                const normalized = normalizeLiveInput(e.target.value);
+                              fullName={item.testName}
+                              marathiName={item.marathiName || item.testName}
+                              isMr={isMr}
+                              onSave={(newName, newMarathiName) => {
+                                const capped = capitalizeProperly(newName);
+                                const cappedMr = newMarathiName || capped;
                                 onUpdateResult(index, {
-                                  testName: normalized,
-                                  marathiName: normalized,
+                                  testName: capped,
+                                  marathiName: cappedMr,
                                 });
+                                if (onSyncParameterTestName) {
+                                  onSyncParameterTestName(
+                                    item.testId,
+                                    item.testName,
+                                    capped,
+                                    cappedMr
+                                  );
+                                }
                               }}
-                              onBlur={() => {
-                                const capped = capitalizeProperly(item.testName);
-                                onUpdateResult(index, { testName: capped, marathiName: capped });
-                              }}
-                              className="min-h-[42px] font-bold text-[#263746] text-base sm:text-[17px] bg-transparent border border-transparent hover:border-[#CBD5E1] focus:border-[#1D4ED8] w-full focus:bg-white px-2 py-1 rounded-lg"
-                              title={isMr ? 'नाव बदलण्यासाठी क्लिक करा' : 'Click to edit test name'}
                             />
-                            <div className="text-sm text-[#4B5563] pl-2 flex items-center flex-wrap gap-2 mt-0.5">
-                              {!useShortTestNames && item.marathiName !== item.testName && (
-                                <span className="font-medium">{item.marathiName}</span>
-                              )}
-                              <span className="text-[#0F766E] font-semibold">{item.category}</span>
+                            <div className="text-[10px] text-[#64748B] pl-1 flex items-center flex-wrap gap-1.5 leading-none mt-0.5">
+                              <span className="text-[#64748B] font-medium truncate max-w-[165px]">{item.category}</span>
                               {item.printIncluded === false && (
-                                <span className="px-2 py-0.5 rounded bg-slate-200 text-slate-700 text-xs font-bold">
-                                  {isMr ? 'प्रिंटमधून वगळले' : 'Excluded from Print'}
+                                <span className="px-1.5 py-0 rounded bg-slate-200 text-slate-700 text-[10px] font-bold">
+                                  {isMr ? 'वगळले' : 'Hidden'}
                                 </span>
                               )}
 
@@ -1167,16 +1242,18 @@ export const ResultEntryTable: React.FC<ResultEntryTableProps> = ({
                                     <option value="Sent / Expected">Expected</option>
                                     <option value="Received">Received ✓</option>
                                   </select>
-                                  <input
-                                    type="date"
+                                  <DateInputDMY
                                     value={item.outsourceExpectedDate || ''}
-                                    onChange={(e) =>
+                                    onChange={(iso) =>
                                       onUpdateResult(index, {
-                                        outsourceExpectedDate: e.target.value,
+                                        outsourceExpectedDate: iso,
                                       })
                                     }
-                                    title={isMr ? 'अपेक्षित तारीख' : 'Expected Date'}
-                                    className="min-h-[36px] px-2 bg-white rounded border border-amber-300 text-sm font-mono text-[#263746]"
+                                    title={isMr ? 'अपेक्षित तारीख (DD-MM-YYYY)' : 'Expected Date (DD-MM-YYYY)'}
+                                    language={language}
+                                    compact={true}
+                                    allowClear={true}
+                                    className="w-36 border-amber-300"
                                   />
                                   <input
                                     type="text"
@@ -1211,7 +1288,7 @@ export const ResultEntryTable: React.FC<ResultEntryTableProps> = ({
                                       outsourceSentDate: new Date().toISOString().slice(0, 10),
                                     })
                                   }
-                                  className="text-sm text-[#1D4ED8] hover:text-[#17324D] font-semibold cursor-pointer underline hover:no-underline"
+                                  className="text-[11px] text-[#1D4ED8] hover:text-[#17324D] font-semibold cursor-pointer underline hover:no-underline"
                                   title={
                                     isMr
                                       ? 'ही टेस्ट बाहेरील लॅबकडे पाठवली असल्यास आउटसोर्स म्हणून चिन्हांकित करा'
@@ -1225,15 +1302,43 @@ export const ResultEntryTable: React.FC<ResultEntryTableProps> = ({
                           </td>
 
                           {/* Result Input */}
-                          <td className="py-2.5 px-2.5 align-top">
+                          <td className="py-0.5 px-1.5 align-middle">
                             {(() => {
                               const master = masterMap.get(item.testId);
                               const fieldType =
                                 item.fieldType ||
                                 getParameterFieldType(master, item.testName, item.category);
-                              const paramDropdownOptions =
-                                item.dropdownOptions ||
-                                getParameterDropdownOptions(master, item.testName);
+                              const resolvedRange =
+                                item.normalRangeBlank || master?.normalRangeBlank
+                                  ? ''
+                                  : getGenderFilteredNormalRange(
+                                      item.normalRange,
+                                      patientGender,
+                                      patientAgeYears,
+                                      master
+                                    );
+                              const usesComma = rangeUsesCommaFormatting(resolvedRange);
+                              const masterCustomOpts = master?.dropdownOptionsCustomized
+                                ? Array.isArray(master.dropdownOptions)
+                                  ? master.dropdownOptions
+                                  : []
+                                : item.dropdownOptions && item.dropdownOptions.length > 0
+                                ? item.dropdownOptions
+                                : getParameterDropdownOptions(master, item.testName);
+                              const numericCustomOpts =
+                                master?.dropdownOptionsCustomized
+                                  ? Array.isArray(master.dropdownOptions)
+                                    ? master.dropdownOptions
+                                    : []
+                                  : Array.isArray(item.dropdownOptions)
+                                  ? item.dropdownOptions
+                                  : [];
+                              const persistOptionsForRow = (nextOpts: string[]) => {
+                                onUpdateResult(index, { dropdownOptions: nextOpts });
+                                if (onSaveParameterOptions) {
+                                  onSaveParameterOptions(item.testId, item.testName, nextOpts);
+                                }
+                              };
                               const prevResult =
                                 patientIdOrName && savedReports
                                   ? findPreviousResultForParameter(
@@ -1245,24 +1350,43 @@ export const ResultEntryTable: React.FC<ResultEntryTableProps> = ({
                                     )
                                   : null;
 
+                              const displayedNumericValue = usesComma
+                                ? formatIndianCommaString(item.result)
+                                : item.result;
+
                               return (
-                                <div className="space-y-1.5">
-                                  {fieldType === 'Numeric' && (
-                                    <div className="space-y-1">
-                                      <div className="flex items-center flex-wrap gap-2">
-                                        <input
+                                <div className="space-y-0.5">
+                                  {(fieldType === 'Numeric' || fieldType === 'Calculated') && (
+                                    <div className="space-y-0.5">
+                                      <div className="flex items-center flex-wrap gap-1.5">
+                                        <InlineOptionCombobox
                                           id={`result-input-${index}`}
-                                          type="text"
+                                          value={displayedNumericValue}
+                                          options={numericCustomOpts}
+                                          isNumeric={true}
                                           inputMode="decimal"
-                                          autoComplete="off"
-                                          value={item.result}
-                                          onChange={(e) => {
-                                            const val = e.target.value;
-                                            const master = masterMap.get(item.testId);
+                                          isMr={isMr}
+                                          autoOpenOnFocus={numericCustomOpts.length > 0}
+                                          onFocusScroll={scrollFieldIntoCenterView}
+                                          onAdvanceNext={() => {
+                                            if (!focusStepInput(index, 1)) {
+                                              const saveBtn =
+                                                document.getElementById('bottom-save-button') ||
+                                                document.getElementById('fast-save-button');
+                                              if (saveBtn) saveBtn.focus();
+                                            }
+                                          }}
+                                          onAdvancePrev={() => {
+                                            focusStepInput(index, -1);
+                                          }}
+                                          onSelectOption={(picked) => applyQuickResult(index, picked)}
+                                          onUpdateOptions={persistOptionsForRow}
+                                          onChange={(rawVal) => {
+                                            const stripped = rawVal.replace(/,/g, '');
                                             const allowNeg = Boolean(master?.allowNegativeValue);
                                             const regex = allowNeg ? /^-?\d*\.?\d*$/ : /^\d*\.?\d*$/;
-                                            if (!regex.test(val)) {
-                                              if (val.includes('-') && !allowNeg) {
+                                            if (!regex.test(stripped)) {
+                                              if (stripped.includes('-') && !allowNeg) {
                                                 setRowValidationErrors((prev) => ({
                                                   ...prev,
                                                   [index]: isMr
@@ -1272,8 +1396,12 @@ export const ResultEntryTable: React.FC<ResultEntryTableProps> = ({
                                               }
                                               return;
                                             }
-                                            if (val !== '' && val !== '-' && !val.endsWith('.')) {
-                                              const check = validateNumericInputValue(val, master);
+                                            if (
+                                              stripped !== '' &&
+                                              stripped !== '-' &&
+                                              !stripped.endsWith('.')
+                                            ) {
+                                              const check = validateNumericInputValue(stripped, master);
                                               if (!check.isValid) {
                                                 setRowValidationErrors((prev) => ({
                                                   ...prev,
@@ -1288,224 +1416,109 @@ export const ResultEntryTable: React.FC<ResultEntryTableProps> = ({
                                               delete next[index];
                                               return next;
                                             });
-                                            handleResultChange(index, val);
+                                            handleResultChange(index, stripped);
                                           }}
-                                          onKeyDown={(e) => handleResultKeyDown(e, index)}
-                                          onFocus={(e) => e.target.select()}
-                                          placeholder="0.00"
-                                          className={`w-32 min-h-[44px] px-3 py-2 rounded-lg text-base sm:text-[17px] font-mono font-bold transition border-2 focus:outline-none focus:ring-2 focus:ring-[#1D4ED8] ${
+                                          placeholder={
+                                            fieldType === 'Calculated'
+                                              ? isMr
+                                                ? 'ऑटो / अंक'
+                                                : 'Auto'
+                                              : '0.00'
+                                          }
+                                          rightAdornment={
+                                            fieldType === 'Calculated' ? (
+                                              <Calculator
+                                                className="w-3 h-3 text-[#1D4ED8]"
+                                                aria-hidden="true"
+                                              />
+                                            ) : undefined
+                                          }
+                                          inputClassName={`pl-compact-input scroll-my-24 w-32 h-7 pl-2 py-0.5 rounded-md text-xs sm:text-sm font-mono font-bold transition border focus:outline-none focus:ring-2 focus:ring-[#D97706] focus:border-[#D97706] ${
                                             item.status === 'high'
                                               ? 'border-red-400 bg-[#FEE2E2] text-[#B91C1C]'
                                               : item.status === 'low'
                                               ? 'border-blue-400 bg-[#EFF6FF] text-[#1D4ED8]'
                                               : item.status === 'critical'
                                               ? 'border-[#B91C1C] bg-[#FEE2E2] text-[#B91C1C] ring-2 ring-red-400'
+                                              : fieldType === 'Calculated'
+                                              ? 'border-blue-300 bg-[#EFF6FF]/70 text-[#17324D]'
                                               : 'border-[#CBD5E1] bg-white text-[#263746]'
                                           }`}
                                           title={
-                                            isMr
-                                              ? 'संख्यात्मक निकाल प्रविष्ट करा (Enter ने पुढील ओळीवर जा)'
-                                              : 'Enter numeric value (Press Enter for next row)'
+                                            fieldType === 'Calculated'
+                                              ? isMr
+                                                ? 'आपोआप मोजले जाते किंवा थेट टाइप करा'
+                                                : 'Auto-calculated or type directly'
+                                              : isMr
+                                              ? 'संख्यात्मक निकाल टाका (▾ मधून पर्याय जोडता येतील)'
+                                              : 'Enter numeric value (click ▾ to add custom options)'
                                           }
                                         />
                                         {renderStatusBadge(item.status)}
-                                        {item.unit && (
-                                          <span className="text-sm font-mono text-[#4B5563] font-semibold">
-                                            {item.unit}
-                                          </span>
-                                        )}
                                       </div>
                                       {rowValidationErrors[index] && (
-                                        <div className="text-xs font-bold text-[#B91C1C]">
-                                          ⚠️ {rowValidationErrors[index]}
-                                        </div>
-                                      )}
-                                    </div>
-                                  )}
-
-                                  {fieldType === 'Dropdown' && (
-                                    <div className="space-y-1.5">
-                                      <div className="flex items-center flex-wrap gap-2">
-                                        <select
-                                          id={`result-input-${index}`}
-                                          value={item.result}
-                                          onChange={(e) => applyQuickResult(index, e.target.value)}
-                                          onKeyDown={(e) => handleResultKeyDown(e, index)}
-                                          className={`w-52 sm:w-56 min-h-[44px] px-3 py-2 rounded-lg text-base font-bold transition border-2 focus:outline-none focus:ring-2 focus:ring-[#1D4ED8] bg-white cursor-pointer ${
-                                            item.result
-                                              ? 'text-[#263746] border-[#0F766E]'
-                                              : 'text-[#4B5563] border-[#CBD5E1]'
-                                          }`}
-                                        >
-                                          <option value="">
-                                            {isMr ? '-- पर्याय निवडा --' : '-- Select Option --'}
-                                          </option>
-                                          {paramDropdownOptions.map((opt) => (
-                                            <option
-                                              key={opt}
-                                              value={opt}
-                                              className="text-[#263746] font-medium"
-                                            >
-                                              {opt}
-                                            </option>
-                                          ))}
-                                        </select>
-                                        {renderStatusBadge(item.status)}
-                                        <button
-                                          type="button"
-                                          tabIndex={-1}
-                                          onClick={() => setQuickOptionModalTestIndex(index)}
-                                          className="min-h-[42px] px-3 py-1.5 rounded-lg border border-[#CBD5E1] bg-[#F3F6F8] hover:bg-[#E9EEF2] text-[#17324D] text-sm font-bold cursor-pointer"
-                                          title={
-                                            isMr
-                                              ? 'सर्व शब्द पर्याय पहा किंवा नवीन जोडा'
-                                              : 'All options & custom presets'
-                                          }
-                                        >
-                                          {isMr ? 'पर्याय' : 'Presets'}
-                                        </button>
-                                      </div>
-                                      <div className="flex items-center gap-1.5 flex-wrap">
-                                        {paramDropdownOptions.slice(0, 4).map((opt) => (
-                                          <button
-                                            key={opt}
-                                            type="button"
-                                            tabIndex={-1}
-                                            onClick={() => applyQuickResult(index, opt)}
-                                            className={`min-h-[36px] text-sm px-2.5 py-1 rounded-lg font-bold border transition cursor-pointer ${
-                                              item.result === opt
-                                                ? 'bg-[#0F766E] text-white border-[#0F766E]'
-                                                : 'bg-[#F3F6F8] hover:bg-[#E9EEF2] text-[#263746] border-[#CBD5E1]'
-                                            }`}
-                                          >
-                                            {opt}
-                                          </button>
-                                        ))}
-                                      </div>
-                                    </div>
-                                  )}
-
-                                  {fieldType === 'Positive/Negative' && (
-                                    <div className="flex items-center gap-1.5 flex-wrap">
-                                      {paramDropdownOptions.map((opt, optIdx) => {
-                                        const isPos =
-                                          opt.toLowerCase().includes('positive') ||
-                                          opt.toLowerCase().includes('reactive');
-                                        const isNeg =
-                                          opt.toLowerCase().includes('negative') ||
-                                          opt.toLowerCase().includes('non-reactive');
-                                        const isSelected = item.result === opt;
-
-                                        return (
-                                          <button
-                                            key={opt}
-                                            type="button"
-                                            id={optIdx === 0 ? `result-input-${index}` : undefined}
-                                            onClick={() => applyQuickResult(index, opt)}
-                                            className={`min-h-[42px] px-3.5 py-1.5 rounded-lg text-sm sm:text-[15px] font-bold transition cursor-pointer border ${
-                                              isSelected
-                                                ? isPos
-                                                  ? 'bg-[#B91C1C] text-white border-[#B91C1C] shadow-xs'
-                                                  : isNeg
-                                                  ? 'bg-[#166534] text-white border-[#166534] shadow-xs'
-                                                  : 'bg-[#0F766E] text-white border-[#0F766E] shadow-xs'
-                                                : isPos
-                                                ? 'bg-[#FEE2E2] hover:bg-red-200 text-[#B91C1C] border-red-300'
-                                                : isNeg
-                                                ? 'bg-[#DCFCE7] hover:bg-emerald-200 text-[#166534] border-emerald-300'
-                                                : 'bg-[#F3F6F8] hover:bg-[#E9EEF2] text-[#263746] border-[#CBD5E1]'
-                                            }`}
-                                          >
-                                            {opt}
-                                          </button>
-                                        );
-                                      })}
-                                      {renderStatusBadge(item.status)}
-                                    </div>
-                                  )}
-
-                                  {fieldType === 'Calculated' && (
-                                    <div className="space-y-1">
-                                      <div className="flex items-center flex-wrap gap-2">
-                                        <div className="relative flex items-center">
-                                          <input
-                                            id={`result-input-${index}`}
-                                            type="text"
-                                            inputMode="decimal"
-                                            autoComplete="off"
-                                            value={item.result}
-                                            onChange={(e) => {
-                                              const val = e.target.value;
-                                              const calcMaster = masterMap.get(item.testId);
-                                              if (val !== '' && val !== '-' && !val.endsWith('.')) {
-                                                const check = validateNumericInputValue(val, calcMaster);
-                                                if (!check.isValid) {
-                                                  setRowValidationErrors((prev) => ({
-                                                    ...prev,
-                                                    [index]: check.error || 'Invalid numeric value',
-                                                  }));
-                                                  return;
-                                                }
-                                              }
-                                              setRowValidationErrors((prev) => {
-                                                if (!(index in prev)) return prev;
-                                                const next = { ...prev };
-                                                delete next[index];
-                                                return next;
-                                              });
-                                              handleResultChange(index, val);
-                                            }}
-                                            onFocus={(e) => e.target.select()}
-                                            onKeyDown={(e) => handleResultKeyDown(e, index)}
-                                            placeholder={isMr ? 'ऑटो / अंक' : 'Auto / Value'}
-                                            className={`w-36 sm:w-40 min-h-[44px] pl-3 pr-9 py-2 rounded-lg font-mono font-bold text-base sm:text-lg transition border-2 focus:outline-none focus:ring-2 focus:ring-[#1D4ED8] ${
-                                              item.status === 'high'
-                                                ? 'border-red-400 bg-[#FEE2E2] text-[#B91C1C]'
-                                                : item.status === 'low'
-                                                ? 'border-blue-400 bg-[#EFF6FF] text-[#1D4ED8]'
-                                                : item.status === 'critical'
-                                                ? 'border-[#B91C1C] bg-[#FEE2E2] text-[#B91C1C] ring-2 ring-red-400'
-                                                : 'border-blue-300 bg-[#EFF6FF]/70 text-[#17324D]'
-                                            }`}
-                                            title={
-                                              isMr
-                                                ? 'आपोआप मोजले जाते किंवा मशीन रिपोर्टवरून थेट टाइप करा'
-                                                : 'Auto-calculated or type analyzer value directly'
-                                            }
-                                          />
-                                          <Calculator
-                                            className="w-4 h-4 text-[#1D4ED8] absolute right-2.5 pointer-events-none"
-                                            aria-hidden="true"
-                                          />
-                                        </div>
-                                        {renderStatusBadge(item.status)}
-                                        {item.unit && item.unit !== '-' && (
-                                          <span className="text-sm font-mono text-[#4B5563] font-semibold">
-                                            {item.unit}
-                                          </span>
-                                        )}
-                                      </div>
-                                      {rowValidationErrors[index] && (
-                                        <div className="text-xs font-bold text-[#B91C1C]">
+                                        <div className="text-[11px] font-bold text-[#B91C1C]">
                                           ⚠️ {rowValidationErrors[index]}
                                         </div>
                                       )}
                                       {item.calculationWarning && (
-                                        <div className="text-sm text-[#B91C1C] font-bold flex items-center gap-1.5">
-                                          <AlertTriangle className="w-4 h-4 text-[#B91C1C]" />
+                                        <div className="text-[11px] text-[#B91C1C] font-bold flex items-center gap-1">
+                                          <AlertTriangle className="w-3.5 h-3.5 text-[#B91C1C]" />
                                           <span>{item.calculationWarning}</span>
                                         </div>
                                       )}
                                     </div>
                                   )}
 
+                                  {(fieldType === 'Dropdown' || fieldType === 'Positive/Negative') && (
+                                    <div className="flex items-center flex-wrap gap-1.5">
+                                      <InlineOptionCombobox
+                                        id={`result-input-${index}`}
+                                        value={item.result}
+                                        options={masterCustomOpts}
+                                        isMr={isMr}
+                                        autoOpenOnFocus={true}
+                                        onFocusScroll={scrollFieldIntoCenterView}
+                                        onAdvanceNext={() => {
+                                          if (!focusStepInput(index, 1)) {
+                                            const saveBtn =
+                                              document.getElementById('bottom-save-button') ||
+                                              document.getElementById('fast-save-button');
+                                            if (saveBtn) saveBtn.focus();
+                                          }
+                                        }}
+                                        onAdvancePrev={() => {
+                                          focusStepInput(index, -1);
+                                        }}
+                                        onChange={(val) =>
+                                          handleResultChange(index, normalizeLiveInput(val))
+                                        }
+                                        onSelectOption={(opt) => applyQuickResult(index, opt)}
+                                        onUpdateOptions={persistOptionsForRow}
+                                        placeholder={isMr ? 'पर्याय निवडा / टाईप करा' : 'Select or type...'}
+                                        inputClassName={`pl-compact-input scroll-my-24 w-48 h-7 pl-2 py-0.5 rounded-md text-xs sm:text-sm font-bold transition border focus:outline-none focus:ring-2 focus:ring-[#D97706] focus:border-[#D97706] bg-white ${
+                                          item.result
+                                            ? 'text-[#166534] border-[#86EFAC]'
+                                            : 'text-[#4B5563] border-[#CBD5E1]'
+                                        }`}
+                                        title={
+                                          isMr
+                                            ? 'यादी आपोआप उघडेल; ↑/↓ ने निवडा, Enter ने पुढे जा किंवा आतच Add/Edit/Delete करा'
+                                            : 'List auto-opens on focus; ↑/↓ + Enter to pick, or edit/add/delete right inside'
+                                        }
+                                      />
+                                      {renderStatusBadge(item.status)}
+                                    </div>
+                                  )}
+
                                   {fieldType === 'TextArea' && (
-                                    <div className="space-y-1.5">
-                                      <div className="flex items-start gap-2">
+                                    <div className="space-y-1">
+                                      <div className="flex items-start gap-1.5">
                                         <textarea
                                           id={`result-input-${index}`}
-                                          rows={3}
+                                          rows={2}
                                           value={item.result}
+                                          onFocus={(e) => scrollFieldIntoCenterView(e.currentTarget)}
                                           onChange={(e) =>
                                             handleResultChange(
                                               index,
@@ -1523,36 +1536,36 @@ export const ResultEntryTable: React.FC<ResultEntryTableProps> = ({
                                               ? 'मायक्रोस्कोपी / स्मिअर नोंदी टाका किंवा टेम्पलेट निवडा...'
                                               : 'Enter observations or select Templates...'
                                           }
-                                          className="w-full max-w-md min-h-[96px] px-3 py-2 bg-white border-2 border-[#CBD5E1] rounded-lg text-base text-[#263746] font-mono focus:outline-none focus:ring-2 focus:ring-[#1D4ED8] leading-relaxed"
+                                          className="scroll-my-24 w-full max-w-md min-h-[48px] px-2 py-1 bg-white border border-[#CBD5E1] rounded-md text-xs text-[#263746] font-mono focus:outline-none focus:ring-2 focus:ring-[#0F766E] leading-snug"
                                         />
-                                        <div className="flex flex-col gap-1.5 shrink-0">
+                                        <div className="flex flex-col gap-1 shrink-0">
                                           <button
                                             type="button"
                                             tabIndex={-1}
                                             onClick={() => setTemplateModalTestIndex(index)}
-                                            className="min-h-[42px] px-3 py-2 bg-[#EFF6FF] hover:bg-blue-100 text-[#1D4ED8] border border-blue-300 rounded-lg text-sm font-bold flex items-center gap-1.5 transition cursor-pointer"
+                                            className="px-2 py-1 bg-[#EFF6FF] hover:bg-blue-100 text-[#1D4ED8] border border-blue-300 rounded text-[11px] font-bold flex items-center gap-1 transition cursor-pointer"
                                             title={
                                               isMr
                                                 ? 'मानक क्लिनिकल टेम्पलेट निवडा'
                                                 : 'Select clinical template'
                                             }
                                           >
-                                            <FileCode className="w-4 h-4" />
-                                            <span>{isMr ? 'टेम्पलेट्स' : 'Templates'}</span>
+                                            <FileCode className="w-3 h-3" />
+                                            <span>{isMr ? 'टेम्पलेट' : 'Templates'}</span>
                                           </button>
                                           <button
                                             type="button"
                                             tabIndex={-1}
                                             onClick={() => setExpandedTextTestIndex(index)}
-                                            className="min-h-[42px] px-3 py-2 bg-[#F3F6F8] hover:bg-[#E9EEF2] text-[#17324D] border border-[#CBD5E1] rounded-lg text-sm font-bold flex items-center gap-1.5 transition cursor-pointer"
+                                            className="px-2 py-1 bg-[#F3F6F8] hover:bg-[#E9EEF2] text-[#17324D] border border-[#CBD5E1] rounded text-[11px] font-bold flex items-center gap-1 transition cursor-pointer"
                                             title={
                                               isMr
                                                 ? 'पूर्ण मजकूर पहा व संपादित करा'
                                                 : 'View / Edit Full Text'
                                             }
                                           >
-                                            <Maximize2 className="w-4 h-4" />
-                                            <span>{isMr ? 'मोठे पहा' : 'Expand'}</span>
+                                            <Maximize2 className="w-3 h-3" />
+                                            <span>{isMr ? 'मोठे' : 'Expand'}</span>
                                           </button>
                                         </div>
                                       </div>
@@ -1566,38 +1579,35 @@ export const ResultEntryTable: React.FC<ResultEntryTableProps> = ({
                                   )}
 
                                   {fieldType === 'Text' && (
-                                    <div className="space-y-1">
-                                      <div className="flex items-center flex-wrap gap-2">
-                                        <input
+                                    <div className="space-y-0.5">
+                                      <div className="flex items-center flex-wrap gap-1.5">
+                                        <InlineOptionCombobox
                                           id={`result-input-${index}`}
-                                          type="text"
-                                          autoComplete="off"
                                           value={item.result}
-                                          onChange={(e) =>
-                                            handleResultChange(
-                                              index,
-                                              normalizeLiveInput(e.target.value)
-                                            )
+                                          options={masterCustomOpts}
+                                          isMr={isMr}
+                                          autoOpenOnFocus={masterCustomOpts.length > 0}
+                                          onFocusScroll={scrollFieldIntoCenterView}
+                                          onAdvanceNext={() => {
+                                            if (!focusStepInput(index, 1)) {
+                                              const saveBtn =
+                                                document.getElementById('bottom-save-button') ||
+                                                document.getElementById('fast-save-button');
+                                              if (saveBtn) saveBtn.focus();
+                                            }
+                                          }}
+                                          onAdvancePrev={() => {
+                                            focusStepInput(index, -1);
+                                          }}
+                                          onChange={(val) =>
+                                            handleResultChange(index, normalizeLiveInput(val))
                                           }
-                                          onBlur={() =>
-                                            handleResultChange(
-                                              index,
-                                              normalizeLiveInput(item.result || '')
-                                            )
-                                          }
-                                          onKeyDown={(e) => handleResultKeyDown(e, index)}
+                                          onSelectOption={(opt) => applyQuickResult(index, opt)}
+                                          onUpdateOptions={persistOptionsForRow}
                                           placeholder="e.g. 1-2 /HPF, Absent"
-                                          className="w-44 sm:w-52 min-h-[44px] px-3 py-2 rounded-lg text-base font-mono font-bold bg-white border-2 border-[#CBD5E1] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8] text-[#263746]"
+                                          inputClassName="pl-compact-input scroll-my-24 w-44 h-7 pl-2 py-0.5 rounded-md text-xs sm:text-sm font-mono font-bold bg-white border border-[#CBD5E1] focus:outline-none focus:ring-2 focus:ring-[#D97706] focus:border-[#D97706] text-[#263746]"
                                         />
                                         {renderStatusBadge(item.status)}
-                                        <button
-                                          type="button"
-                                          tabIndex={-1}
-                                          onClick={() => setQuickOptionModalTestIndex(index)}
-                                          className="min-h-[42px] px-3 py-1.5 rounded-lg border border-[#CBD5E1] bg-[#F3F6F8] hover:bg-[#E9EEF2] text-[#17324D] text-sm font-bold cursor-pointer"
-                                        >
-                                          {isMr ? 'पर्याय' : 'Presets'}
-                                        </button>
                                       </div>
                                       <SpellingAssistBar
                                         value={item.result}
@@ -1609,12 +1619,12 @@ export const ResultEntryTable: React.FC<ResultEntryTableProps> = ({
                                   )}
 
                                   {prevResult && (
-                                    <div className="flex items-center flex-wrap gap-2 text-sm text-[#263746] font-mono bg-[#F3F6F8] px-2.5 py-1.5 rounded-lg border border-[#D4DEE6] w-fit">
-                                      <History className="w-4 h-4 text-[#4B5563]" />
+                                    <div className="inline-flex items-center gap-1.5 text-[10px] text-[#4B5563] font-mono bg-[#F3F6F8] px-1.5 py-0.5 rounded border border-[#E2E8F0] leading-none">
+                                      <History className="w-3 h-3 text-[#64748B]" />
                                       <span>
                                         {isMr ? 'मागील:' : 'Prev:'}{' '}
                                         <strong className="text-[#17324D] font-bold">
-                                          {prevResult.value}
+                                          {formatResultMatchingRange(prevResult.value, resolvedRange)}
                                         </strong>{' '}
                                         ({prevResult.date})
                                       </span>
@@ -1622,10 +1632,10 @@ export const ResultEntryTable: React.FC<ResultEntryTableProps> = ({
                                         type="button"
                                         tabIndex={-1}
                                         onClick={() => copyPreviousResult(index, prevResult.value)}
-                                        className="min-h-[34px] text-sm text-[#1D4ED8] hover:text-[#17324D] font-bold cursor-pointer inline-flex items-center gap-1 bg-white px-2.5 py-1 rounded-md border border-blue-300"
+                                        className="text-[10px] text-[#1D4ED8] hover:text-[#17324D] font-bold cursor-pointer inline-flex items-center gap-0.5 bg-white px-1 py-0.5 rounded border border-blue-200"
                                         title={isMr ? 'मागील निकाल कॉपी करा' : 'Copy previous result'}
                                       >
-                                        <Copy className="w-3.5 h-3.5" />
+                                        <Copy className="w-2.5 h-2.5" />
                                         <span>{isMr ? 'कॉपी' : 'Copy'}</span>
                                       </button>
                                     </div>
@@ -1635,102 +1645,151 @@ export const ResultEntryTable: React.FC<ResultEntryTableProps> = ({
                             })()}
                           </td>
 
-                          {/* Unit */}
-                          <td className="py-2.5 px-2 align-top text-[#263746] font-mono text-sm">
-                            <input
-                              type="text"
-                              tabIndex={-1}
+                          {/* Unit (Inline Popover Editor + Custom List + Global Sync) */}
+                          <td className="py-0.5 px-1 align-middle text-[#263746] font-mono text-xs">
+                            <InlineUnitEditor
                               value={item.unit}
-                              onChange={(e) => onUpdateResult(index, { unit: e.target.value })}
-                              placeholder="Unit"
-                              className="w-20 min-h-[42px] px-2 py-1 bg-transparent border border-transparent hover:border-[#CBD5E1] focus:border-[#1D4ED8] focus:bg-white rounded-lg text-[#263746] font-semibold text-sm sm:text-[15px]"
+                              testName={getDisplayTestName(
+                                item.testId,
+                                item.testName,
+                                useShortTestNames
+                              )}
+                              isMr={isMr}
+                              onSave={(newUnit) => {
+                                onUpdateResult(index, { unit: newUnit });
+                                if (onSyncParameterUnit) {
+                                  onSyncParameterUnit(item.testId, item.testName, newUnit);
+                                }
+                              }}
                             />
                           </td>
 
-                          {/* Normal Range */}
-                          <td className="py-2.5 px-2 align-top">
+                          {/* Normal Range (Inline Male/Female/Child/General Editor + Global Sync + Blank Allowed) */}
+                          <td className="py-0.5 px-1 align-middle">
                             {(() => {
                               const master = masterMap.get(item.testId);
-                              const displayRange = getGenderFilteredNormalRange(
-                                item.normalRange,
-                                patientGender,
-                                patientAgeYears,
-                                master
+                              const isIntentionallyBlank = Boolean(
+                                item.normalRangeBlank || master?.normalRangeBlank
                               );
+                              const resolvedDisplayRange = isIntentionallyBlank
+                                ? ''
+                                : getGenderFilteredNormalRange(
+                                    item.normalRange,
+                                    patientGender,
+                                    patientAgeYears,
+                                    master
+                                  );
                               const rangeConfigured = isParameterRangeConfigured(
                                 master,
                                 patientGender,
                                 patientAgeYears
                               );
                               const missingConfig =
-                                !rangeConfigured && (!displayRange || !displayRange.trim() || displayRange.trim() === '-');
+                                !isIntentionallyBlank &&
+                                !rangeConfigured &&
+                                (!resolvedDisplayRange ||
+                                  !resolvedDisplayRange.trim() ||
+                                  resolvedDisplayRange.trim() === '-');
+
                               return (
-                                <div className="space-y-1">
-                                  <input
-                                    type="text"
-                                    tabIndex={-1}
-                                    value={displayRange}
-                                    onChange={(e) =>
-                                      onUpdateResult(index, { normalRange: e.target.value })
-                                    }
-                                    placeholder="e.g. 70 - 100"
-                                    className="w-36 sm:w-40 min-h-[42px] px-2 py-1 text-sm sm:text-[15px] font-semibold text-[#263746] bg-transparent border border-transparent hover:border-[#CBD5E1] focus:bg-white focus:border-[#1D4ED8] rounded-lg"
-                                    title={isMr ? 'नॉर्मल श्रेणी बदला' : 'Edit normal range'}
-                                  />
-                                  {missingConfig && (
-                                    <div className="text-[11px] font-bold text-[#92400E] bg-[#FEF3C7] px-2 py-0.5 rounded border border-amber-300 leading-tight max-w-[170px]">
-                                      {isMr
-                                        ? 'संदर्भ श्रेणी लॅबने निश्चित करणे आवश्यक'
-                                        : 'Reference range requires laboratory configuration'}
-                                    </div>
+                                <InlineRefRangeEditor
+                                  displayValue={resolvedDisplayRange}
+                                  testName={getDisplayTestName(
+                                    item.testId,
+                                    item.testName,
+                                    useShortTestNames
                                   )}
-                                </div>
+                                  master={master}
+                                  isBlank={isIntentionallyBlank}
+                                  missingConfig={missingConfig}
+                                  isMr={isMr}
+                                  onSave={(payload) => {
+                                    if (onSyncParameterRangeMulti) {
+                                      onSyncParameterRangeMulti(
+                                        item.testId,
+                                        item.testName,
+                                        payload
+                                      );
+                                    } else if (onSyncParameterRange) {
+                                      const picked =
+                                        payload.isBlank
+                                          ? ''
+                                          : (patientGender === 'Female' && payload.femaleRange) ||
+                                            (patientGender === 'Male' && payload.maleRange) ||
+                                            payload.generalRange ||
+                                            payload.maleRange ||
+                                            payload.femaleRange ||
+                                            payload.childrenRange;
+                                      onSyncParameterRange(
+                                        item.testId,
+                                        item.testName,
+                                        picked,
+                                        payload.isBlank
+                                      );
+                                    } else {
+                                      const picked =
+                                        payload.isBlank
+                                          ? ''
+                                          : payload.generalRange ||
+                                            payload.maleRange ||
+                                            payload.femaleRange ||
+                                            payload.childrenRange;
+                                      onUpdateResult(index, {
+                                        normalRange: picked,
+                                        normalRangeBlank: payload.isBlank,
+                                      });
+                                    }
+                                  }}
+                                />
                               );
                             })()}
                           </td>
 
-                          {/* Fee */}
-                          <td className="py-2.5 px-2 text-right align-top">
-                            <div className="flex items-center justify-end gap-1">
-                              <span className="text-[#4B5563] text-sm font-bold">₹</span>
-                              <input
-                                type="number"
-                                tabIndex={-1}
-                                value={item.fee}
-                                onChange={(e) =>
-                                  onUpdateResult(index, { fee: parseFloat(e.target.value) || 0 })
-                                }
-                                className="w-20 min-h-[42px] px-2 py-1 text-right text-base bg-transparent border border-dashed border-[#CBD5E1] focus:border-[#1D4ED8] focus:bg-white rounded-lg font-mono font-bold text-[#263746]"
-                                title={isMr ? 'रुग्णाकडून आकारायचे शुल्क (Fee)' : 'Patient Fee'}
-                              />
-                            </div>
-                          </td>
+                          {/* Fee & Cost (Hidden by default; toggled via header button) */}
+                          {showFeeCostCols && (
+                            <>
+                              <td className="py-0.5 px-1 text-right align-middle">
+                                <div className="flex items-center justify-end gap-0.5">
+                                  <span className="text-[#4B5563] text-xs font-bold">₹</span>
+                                  <input
+                                    type="number"
+                                    tabIndex={-1}
+                                    value={item.fee}
+                                    onChange={(e) =>
+                                      onUpdateResult(index, { fee: parseFloat(e.target.value) || 0 })
+                                    }
+                                    className="pl-compact-input w-14 h-7 px-1 py-0.5 text-right text-xs bg-transparent border border-dashed border-[#CBD5E1] focus:border-[#1D4ED8] focus:bg-white rounded font-mono font-bold text-[#263746]"
+                                    title={isMr ? 'रुग्णाकडून आकारायचे शुल्क (Fee)' : 'Patient Fee'}
+                                  />
+                                </div>
+                              </td>
 
-                          {/* Cost */}
-                          <td className="py-2.5 px-2 text-right bg-[#FEF3C7]/35 align-top">
-                            <div className="flex items-center justify-end gap-1">
-                              <span className="text-[#92400E] text-sm font-bold">₹</span>
-                              <input
-                                type="number"
-                                tabIndex={-1}
-                                min="0"
-                                value={item.cost ?? 0}
-                                onChange={(e) =>
-                                  onUpdateResult(index, { cost: parseFloat(e.target.value) || 0 })
-                                }
-                                placeholder="0"
-                                className="w-20 min-h-[42px] px-2 py-1 text-right text-base bg-white/80 border border-dashed border-amber-400 focus:border-[#1D4ED8] rounded-lg font-mono font-bold text-[#92400E]"
-                                title={
-                                  isMr
-                                    ? 'या चाचणीचा रिएजंट/लॅब खर्च (Cost)'
-                                    : 'Test reagent/material cost'
-                                }
-                              />
-                            </div>
-                          </td>
+                              <td className="py-0.5 px-1 text-right bg-[#FEF3C7]/35 align-middle">
+                                <div className="flex items-center justify-end gap-0.5">
+                                  <span className="text-[#92400E] text-xs font-bold">₹</span>
+                                  <input
+                                    type="number"
+                                    tabIndex={-1}
+                                    min="0"
+                                    value={item.cost ?? 0}
+                                    onChange={(e) =>
+                                      onUpdateResult(index, { cost: parseFloat(e.target.value) || 0 })
+                                    }
+                                    placeholder="0"
+                                    className="pl-compact-input w-14 h-7 px-1 py-0.5 text-right text-xs bg-white/80 border border-dashed border-amber-400 focus:border-[#1D4ED8] rounded font-mono font-bold text-[#92400E]"
+                                    title={
+                                      isMr
+                                        ? 'या चाचणीचा रिएजंट/लॅब खर्च (Cost)'
+                                        : 'Test reagent/material cost'
+                                    }
+                                  />
+                                </div>
+                              </td>
+                            </>
+                          )}
 
                           {/* Delete */}
-                          <td className="py-2.5 px-1.5 text-center align-top">
+                          <td className="py-1 px-1 text-center align-middle">
                             <button
                               type="button"
                               tabIndex={-1}
@@ -1740,9 +1799,9 @@ export const ResultEntryTable: React.FC<ResultEntryTableProps> = ({
                                   ? `ही चाचणी हटवा (शुल्क ₹${item.fee} वजा होईल)`
                                   : `Remove test (Fee ₹${item.fee} auto deducted)`
                               }
-                              className="min-w-[42px] min-h-[42px] inline-flex items-center justify-center p-2 text-[#4B5563] hover:text-[#B91C1C] hover:bg-[#FEE2E2] rounded-lg transition cursor-pointer"
+                              className="w-7 h-7 inline-flex items-center justify-center p-1 text-[#4B5563] hover:text-[#B91C1C] hover:bg-[#FEE2E2] rounded transition cursor-pointer"
                             >
-                              <Trash2 className="w-5 h-5" />
+                              <Trash2 className="w-4 h-4" />
                             </button>
                           </td>
                         </tr>
@@ -1751,24 +1810,32 @@ export const ResultEntryTable: React.FC<ResultEntryTableProps> = ({
                   })}
                 </tbody>
                 <tfoot>
-                  <tr className="bg-[#F3F6F8] border-t-2 border-[#D4DEE6] font-bold text-base text-[#17324D]">
-                    <td colSpan={5} className="py-3 px-3 text-right">
-                      <span className="text-[#4B5563] font-semibold mr-3">
+                  <tr className="bg-[#F3F6F8] border-t border-[#CBD5E1] font-bold text-xs text-[#17324D]">
+                    <td colSpan={showFeeCostCols ? 5 : 4} className="py-1.5 px-2 text-right">
+                      <span className="text-[#4B5563] font-semibold mr-2">
                         {isMr ? `एकूण चाचण्या: ${results.length}` : `Total: ${results.length} tests`}
                       </span>
-                      <span>{isMr ? 'एकूण शुल्क (Gross Fee):' : 'Gross Fee:'}</span>
+                      <span>{isMr ? 'एकूण शुल्क:' : 'Gross Fee:'}</span>
                     </td>
-                    <td className="py-3 px-2 text-right font-mono font-extrabold text-[#17324D]">
-                      ₹{totalFees}
-                    </td>
-                    <td
-                      className="py-3 px-2 text-right font-mono font-extrabold text-[#92400E] bg-[#FEF3C7]/60"
-                      title={
-                        isMr ? 'सर्व चाचण्यांचा एकूण रिएजंट/लॅब खर्च (Cost)' : 'Total Test Cost'
-                      }
-                    >
-                      ₹{totalCosts}
-                    </td>
+                    {showFeeCostCols ? (
+                      <>
+                        <td className="py-1.5 px-1.5 text-right font-mono font-extrabold text-[#17324D]">
+                          ₹{totalFees}
+                        </td>
+                        <td
+                          className="py-1.5 px-1.5 text-right font-mono font-extrabold text-[#92400E] bg-[#FEF3C7]/60"
+                          title={
+                            isMr ? 'सर्व चाचण्यांचा एकूण रिएजंट/लॅब खर्च (Cost)' : 'Total Test Cost'
+                          }
+                        >
+                          ₹{totalCosts}
+                        </td>
+                      </>
+                    ) : (
+                      <td className="py-1.5 px-1.5 text-left font-mono font-extrabold text-[#166534]">
+                        ₹{totalFees}
+                      </td>
+                    )}
                     <td></td>
                   </tr>
                 </tfoot>

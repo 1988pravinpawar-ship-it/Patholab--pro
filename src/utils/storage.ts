@@ -23,7 +23,11 @@ import {
   SoftwareVersionRecord,
   BillCorrectionAudit,
   DeliveryRecord,
-  ScreenLayoutPreferences
+  ScreenLayoutPreferences,
+  BillPageSetup,
+  BillPrintOverrideSnapshot,
+  BillItem,
+  BillingDetails,
 } from '../types/pathology';
 import { DEFAULT_TESTS, DEFAULT_LAB_SETTINGS } from '../data/defaultTests';
 import { getParameterFieldType, getParameterDropdownOptions } from './fieldTypes';
@@ -36,6 +40,8 @@ import {
   MIGRATION_V340_KEY,
   MIGRATION_V400_KEY,
   PRE_V400_SNAPSHOT_KEY,
+  MIGRATION_V410_KEY,
+  PRE_V410_SNAPSHOT_KEY,
   USER_LAYOUT_PREFIX,
   USER_THEME_PREFIX,
   USER_FONTSIZE_PREFIX,
@@ -198,7 +204,13 @@ export function getStoredTests(): TestParameter[] {
   const enrich = (t: TestParameter): TestParameter => ({
     ...t,
     fieldType: t.fieldType || getParameterFieldType(t, t.name, t.category),
-    dropdownOptions: t.dropdownOptions && t.dropdownOptions.length > 0 ? t.dropdownOptions : getParameterDropdownOptions(t, t.name),
+    dropdownOptions: t.dropdownOptionsCustomized
+      ? Array.isArray(t.dropdownOptions)
+        ? t.dropdownOptions
+        : []
+      : t.dropdownOptions && t.dropdownOptions.length > 0
+      ? t.dropdownOptions
+      : getParameterDropdownOptions(t, t.name),
   });
   try {
     const data = localStorage.getItem(STORAGE_KEYS.TESTS);
@@ -403,7 +415,7 @@ const SAMPLE_REPORTS: PatientLabReport[] = [
     ],
     billing: {
       grossAmount: 750,
-      expenseName: 'लॅब प्रक्रिया व इतर खर्च',
+      expenseName: 'Lab Processing Expense',
       expensePercentage: 0,
       expenseAmount: 0,
       expenseType: 'percentage',
@@ -473,7 +485,7 @@ export function normalizeStoredReport(raw: any, idx = 0): PatientLabReport {
   const normalizedBilling = {
     ...rawBilling,
     grossAmount: rawBilling.grossAmount ?? 0,
-    expenseName: rawBilling.expenseName ?? 'लॅब प्रक्रिया व इतर खर्च',
+    expenseName: rawBilling.expenseName ?? 'Lab Processing Expense',
     expensePercentage: rawBilling.expensePercentage ?? 0,
     expenseAmount: rawBilling.expenseAmount ?? 0,
     expenseType: rawBilling.expenseType ?? 'percentage',
@@ -2451,15 +2463,17 @@ export function syncInvoiceFromReport(report: PatientLabReport): LabInvoice {
   }
   const now = new Date();
 
-  const items = report.results.map((r, idx) => ({
-    srNo: idx + 1,
-    testId: r.testId,
-    name: r.testName,
-    rate: r.fee || 0,
-    quantity: 1,
-    discount: 0,
-    netAmount: r.fee || 0,
-  }));
+  const items: BillItem[] = existingInv?.customItemsEdited && existingInv.items?.length > 0
+    ? existingInv.items
+    : report.results.map((r, idx) => ({
+        srNo: idx + 1,
+        testId: r.testId,
+        name: r.testName,
+        rate: r.fee || 0,
+        quantity: 1,
+        discount: 0,
+        netAmount: r.fee || 0,
+      }));
 
   const existingPayments = existingInv ? [...(existingInv.paymentHistory || [])] : [];
   let totalPaidFromHistory = existingPayments.reduce((sum, p) => sum + (p.amount || 0), 0);
@@ -2576,6 +2590,11 @@ export function syncInvoiceFromReport(report: PatientLabReport): LabInvoice {
     cancellationReason: existingInv?.cancellationReason,
     cancelledAt: existingInv?.cancelledAt,
     notes: report.billing.billingInstructions,
+    customItemsEdited: existingInv?.customItemsEdited,
+    signatoryName: existingInv?.signatoryName,
+    termsText: existingInv?.termsText,
+    ageSexDisplay: existingInv?.ageSexDisplay,
+    amountInWordsOverride: existingInv?.amountInWordsOverride,
   };
 
   let updatedList: LabInvoice[];
@@ -2693,6 +2712,291 @@ export function correctInvoiceWithAudit(
     field: 'Bill Correction',
     oldValue: `Net ₹${old.netPayable} (Dis ₹${old.discountAmount})`,
     newValue: `Net ₹${newNet} (Dis ₹${updates.discountAmount})`,
+    editedBy: updates.editedBy,
+    reason: updates.reason,
+  });
+
+  return updated;
+}
+
+export const DEFAULT_BILL_PAGE_SETUP: BillPageSetup = {
+  format: 'A5',
+  widthMm: 148,
+  heightMm: 210,
+  autoHeight: false,
+  marginTopMm: 6,
+  marginRightMm: 7,
+  marginBottomMm: 6,
+  marginLeftMm: 7,
+  fontSizePt: 10,
+  autoSaveWordOnPrint: true,
+};
+
+export function getStoredBillPageSettings(): BillPageSetup {
+  try {
+    const data = localStorage.getItem(STORAGE_KEYS.BILL_PAGE_SETTINGS);
+    if (data) {
+      const parsed = JSON.parse(data);
+      return { ...DEFAULT_BILL_PAGE_SETUP, ...parsed };
+    }
+  } catch (e) {
+    console.error('Failed to load bill page settings:', e);
+  }
+  return DEFAULT_BILL_PAGE_SETUP;
+}
+
+export function saveStoredBillPageSettings(settings: BillPageSetup): void {
+  try {
+    writeStorageAndShadow(STORAGE_KEYS.BILL_PAGE_SETTINGS, JSON.stringify(settings));
+  } catch (e) {
+    console.error('Failed to save bill page settings:', e);
+  }
+}
+
+export function getStoredBillPrintOverrides(): Record<string, BillPrintOverrideSnapshot> {
+  try {
+    const data = localStorage.getItem(STORAGE_KEYS.BILL_PRINT_OVERRIDES);
+    if (data) {
+      const parsed = JSON.parse(data);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, BillPrintOverrideSnapshot>;
+      }
+    }
+  } catch (e) {
+    console.error('Failed to load bill print overrides:', e);
+  }
+  return {};
+}
+
+export function getBillPrintOverride(invoiceId: string): BillPrintOverrideSnapshot | null {
+  if (!invoiceId) return null;
+  const all = getStoredBillPrintOverrides();
+  return all[invoiceId] || null;
+}
+
+export function saveBillPrintOverride(snapshot: BillPrintOverrideSnapshot): void {
+  try {
+    const all = getStoredBillPrintOverrides();
+    all[snapshot.invoiceId] = snapshot;
+    writeStorageAndShadow(STORAGE_KEYS.BILL_PRINT_OVERRIDES, JSON.stringify(all));
+  } catch (e) {
+    console.error('Failed to save bill print override:', e);
+  }
+}
+
+export function clearBillPrintOverride(invoiceId: string): void {
+  try {
+    const all = getStoredBillPrintOverrides();
+    if (invoiceId in all) {
+      delete all[invoiceId];
+      writeStorageAndShadow(STORAGE_KEYS.BILL_PRINT_OVERRIDES, JSON.stringify(all));
+    }
+  } catch (e) {
+    console.error('Failed to clear bill print override:', e);
+  }
+}
+
+export function applyFullInvoiceEditWithAccounts(
+  invoiceId: string,
+  updates: {
+    billNumber: string;
+    billDate: string;
+    patientId: string;
+    patientName: string;
+    ageSexText: string;
+    doctorName: string;
+    hideDoctorOnBill?: boolean;
+    rows: Array<{ srNo: number; name: string; rate: number; qty: number; amount: number }>;
+    grossAmount: number;
+    discountAmount: number;
+    concessionAmount: number;
+    gstAmount: number;
+    netPayable: number;
+    paidAmount: number;
+    balanceAmount: number;
+    paymentMode: string;
+    amountInWords: string;
+    signatoryName: string;
+    termsText?: string;
+    reason: string;
+    editedBy: string;
+  }
+): LabInvoice | null {
+  const all = getStoredInvoices();
+  const idx = all.findIndex((i) => i.id === invoiceId);
+  if (idx < 0) return null;
+
+  const old = all[idx];
+  const oldMonth = (old.billDate || '').slice(0, 7);
+  const newMonth = (updates.billDate || '').slice(0, 7);
+  if (oldMonth && isAccountMonthClosed(oldMonth)) {
+    throw new Error(`ACCOUNT_MONTH_CLOSED:${oldMonth}`);
+  }
+  if (newMonth && isAccountMonthClosed(newMonth)) {
+    throw new Error(`ACCOUNT_MONTH_CLOSED:${newMonth}`);
+  }
+
+  const now = new Date();
+  const cleanGross = Math.max(0, Math.round((Number(updates.grossAmount) || 0) * 100) / 100);
+  const cleanDiscount = Math.max(0, Math.round((Number(updates.discountAmount) || 0) * 100) / 100);
+  const cleanConcession = Math.max(0, Math.round((Number(updates.concessionAmount) || 0) * 100) / 100);
+  const cleanGst = Math.max(0, Math.round((Number(updates.gstAmount) || 0) * 100) / 100);
+  const cleanNet = Math.max(0, Math.round((Number(updates.netPayable) || 0) * 100) / 100);
+  const cleanPaid = Math.max(0, Math.round((Number(updates.paidAmount) || 0) * 100) / 100);
+  const cleanBalance = Math.max(0, Math.round((Number(updates.balanceAmount) || 0) * 100) / 100);
+
+  const nextStatus: LabInvoice['status'] =
+    old.status === 'Cancelled'
+      ? 'Cancelled'
+      : cleanBalance === 0
+      ? 'Paid'
+      : cleanPaid > 0
+      ? 'Partial'
+      : 'Unpaid';
+
+  let nextPaymentHistory = [...(old.paymentHistory || [])];
+  if (cleanPaid !== old.paidAmount) {
+    if (cleanPaid === 0) {
+      nextPaymentHistory = [];
+    } else if (nextPaymentHistory.length === 1) {
+      nextPaymentHistory = [
+        {
+          ...nextPaymentHistory[0],
+          amount: cleanPaid,
+          paymentDate: updates.billDate || nextPaymentHistory[0].paymentDate,
+          paymentMode: (updates.paymentMode === 'UPI ID / QR' ? 'UPI QR' : updates.paymentMode) as PaymentRecord['paymentMode'],
+        },
+      ];
+    } else {
+      nextPaymentHistory = [
+        {
+          id: `pay-${Date.now()}`,
+          receiptNumber: nextPaymentHistory[0]?.receiptNumber || getNextReceiptNumber(),
+          receiptReprintCount: 0,
+          paymentDate: updates.billDate || now.toISOString().slice(0, 10),
+          amount: cleanPaid,
+          paymentMode: (updates.paymentMode === 'UPI ID / QR' ? 'UPI QR' : updates.paymentMode) as PaymentRecord['paymentMode'],
+          receivedBy: updates.editedBy,
+          notes: `Adjusted in Full Bill Edit: ${updates.reason}`,
+          createdAt: now.toISOString(),
+        },
+      ];
+    }
+  }
+
+  const nextItems: BillItem[] = updates.rows.map((r, i) => ({
+    srNo: r.srNo || i + 1,
+    testId: old.items?.[i]?.testId || `custom-bill-row-${i + 1}`,
+    name: r.name.trim() || `Item ${i + 1}`,
+    rate: Number(r.rate ?? r.amount) || 0,
+    quantity: Math.max(1, Number(r.qty) || 1),
+    discount: 0,
+    netAmount: Number(r.amount) || 0,
+  }));
+
+  const auditEntry: BillCorrectionAudit = {
+    id: `corr-${Date.now()}`,
+    editedAt: now.toISOString(),
+    editedBy: updates.editedBy,
+    reason: `Full Bill Edit (Accounts Updated): ${updates.reason}`,
+    oldTotal: old.totalAmount,
+    newTotal: cleanGross,
+    oldDiscount: old.discountAmount,
+    newDiscount: cleanDiscount,
+    oldNetPayable: old.netPayable,
+    newNetPayable: cleanNet,
+  };
+
+  const updated: LabInvoice = {
+    ...old,
+    billNumber: updates.billNumber.trim() || old.billNumber,
+    billDate: updates.billDate.trim() || old.billDate,
+    patientId: updates.patientId.trim() || old.patientId,
+    patientName: updates.patientName.trim() || old.patientName,
+    doctorName: updates.doctorName.trim() || 'Self',
+    hideDoctorOnBill: updates.hideDoctorOnBill ?? old.hideDoctorOnBill,
+    items: nextItems,
+    totalAmount: cleanGross,
+    discountAmount: cleanDiscount,
+    concessionAmount: cleanConcession,
+    gstAmount: cleanGst,
+    netPayable: cleanNet,
+    paidAmount: cleanPaid,
+    balanceAmount: cleanBalance,
+    paymentMode: updates.paymentMode || old.paymentMode,
+    paymentHistory: nextPaymentHistory,
+    status: nextStatus,
+    correctionAudit: [auditEntry, ...(old.correctionAudit || [])],
+    customItemsEdited: true,
+    signatoryName: updates.signatoryName.trim(),
+    termsText: updates.termsText?.trim() || undefined,
+    ageSexDisplay: updates.ageSexText.trim() || undefined,
+    amountInWordsOverride: updates.amountInWords.trim() || undefined,
+  };
+
+  all[idx] = updated;
+  saveStoredInvoices(all);
+  clearBillPrintOverride(invoiceId);
+
+  const reports = getStoredReports();
+  const repIdx = reports.findIndex((r) => r.id === old.reportId || r.id === invoiceId);
+  if (repIdx >= 0) {
+    const rep = reports[repIdx];
+    const allowedBillingModes: Array<BillingDetails['paymentMode']> = [
+      'Cash',
+      'Google Pay',
+      'PhonePe',
+      'Paytm',
+      'UPI ID / QR',
+      'Split Payment',
+      'Due / Pending',
+    ];
+    const resolvedBillingMode: BillingDetails['paymentMode'] = allowedBillingModes.includes(
+      updates.paymentMode as BillingDetails['paymentMode']
+    )
+      ? (updates.paymentMode as BillingDetails['paymentMode'])
+      : rep.billing.paymentMode;
+    const nextBilling: BillingDetails = {
+      ...rep.billing,
+      billNumber: updated.billNumber,
+      grossAmount: cleanGross,
+      discountType: 'fixed',
+      discountAmount: cleanDiscount,
+      concessionAmount: cleanConcession,
+      netPatientPayable: cleanNet,
+      paidAmount: cleanPaid,
+      balanceAmount: cleanBalance,
+      paymentMode: resolvedBillingMode,
+      paymentStatus: nextStatus === 'Cancelled' ? rep.billing.paymentStatus : nextStatus,
+      netLabIncome: Math.max(
+        0,
+        cleanNet -
+          (rep.billing.expenseAmount || 0) -
+          (rep.billing.totalTestCost || 0) -
+          (rep.billing.outsourceCost || 0)
+      ),
+    };
+    reports[repIdx] = {
+      ...rep,
+      patient: {
+        ...rep.patient,
+        patientId: updated.patientId,
+        fullName: updated.patientName,
+        referringDoctor: updated.doctorName,
+        reportDate: updated.billDate || rep.patient.reportDate,
+      },
+      billing: nextBilling,
+      updatedAt: now.toISOString(),
+    };
+    saveReports(reports);
+  }
+
+  logAuditEdit({
+    entityType: 'Invoice',
+    entityId: updated.billNumber,
+    field: 'Full Bill Edit (Accounts Updated)',
+    oldValue: `Net ₹${old.netPayable} / Paid ₹${old.paidAmount} / Bal ₹${old.balanceAmount}`,
+    newValue: `Net ₹${cleanNet} / Paid ₹${cleanPaid} / Bal ₹${cleanBalance}`,
     editedBy: updates.editedBy,
     reason: updates.reason,
   });
@@ -3755,13 +4059,22 @@ export function getStoredSoftwareVersions(): SoftwareVersionRecord[] {
   } catch (e) {}
   return [
     {
+      versionId: 'v4.1.0-Pilot',
+      label: 'PathoLab Pro v4.1.0-Pilot (Experimental Adaptive 1-Screen Workspace & Fast Keyboard Entry)',
+      releasedAt: new Date().toISOString(),
+      approvedBy: 'Pravin Pawar (Owner / Developer)',
+      notes: 'Experimental Pilot: Per-screen Width/Scale controls, 1-Screen Entry + Test/Package Search + Billing, Tab/Enter 2-letter lookup, inline Edit/+/- shortcuts, with 1-click Classic v4.0 fallback & 100% v4.0.0 data vault preserved.',
+      snapshotCreated: true,
+      status: 'Pilot',
+    },
+    {
       versionId: 'v4.0.0-Pro',
-      label: 'PathoLab Pro v4.0.0 (Word .docx, pdf-lib, Option A Lazy Folders, Page No & Barcode Sync)',
+      label: 'PathoLab Pro v4.0.0 (Preserved Stable Vault — Word .docx, pdf-lib, Lazy Folders)',
       releasedAt: new Date().toISOString(),
       approvedBy: 'Pravin Pawar (Owner / Developer)',
       notes: 'Offline .docx Reports & Bills, pdf-lib PDF assembly, Font/Line/Char Spacing + Page No & Barcode customization, Option A lazy Year/Month/Date atomic writes, Test Master profile sync with strict historical snapshot immutability.',
       snapshotCreated: true,
-      status: 'Active',
+      status: 'Stable',
     },
     {
       versionId: 'v3.4.0-Baseline',
@@ -4189,6 +4502,151 @@ export function restorePreV400UpgradeSnapshot(actor = 'Owner Rollback'): {
     newValue: `Restored v3.4.0 Vault (${snap.reportsCount} reports, ${snap.invoicesCount} bills)`,
     editedBy: actor,
     reason: 'User initiated v3.4.0 Pre-Upgrade Snapshot Rollback',
+    restored: true,
+  });
+  return {
+    ok: true,
+    restoredReports: snap.reportsCount,
+    restoredInvoices: snap.invoicesCount,
+    checksum: snap.checksum,
+  };
+}
+
+/**
+ * Non-destructive pre-v4.1.0-Pilot data preservation hook:
+ * Preserves the entire v4.0.0 dataset (reports, invoices, tests, profiles, doctors, settings)
+ * into localStorage + IndexedDB Shadow Vault without deleting or altering a single record.
+ */
+export function ensurePreV410UpgradeSnapshot(): {
+  alreadyCaptured: boolean;
+  snapshot: PreV400UpgradeSnapshot | null;
+} {
+  try {
+    if (typeof localStorage === 'undefined') {
+      return { alreadyCaptured: false, snapshot: null };
+    }
+    const existingRaw = localStorage.getItem(PRE_V410_SNAPSHOT_KEY);
+    if (localStorage.getItem(MIGRATION_V410_KEY) === '1' && existingRaw) {
+      try {
+        return { alreadyCaptured: true, snapshot: JSON.parse(existingRaw) as PreV400UpgradeSnapshot };
+      } catch {
+        // Re-capture cleanly if snapshot string was corrupted
+      }
+    }
+
+    const settings = getStoredSettings();
+    const printPageSettings = getStoredPrintPageSettings();
+    const tests = getStoredTests();
+    const profiles = getStoredProfiles();
+    const doctors = getStoredDoctorProfiles();
+    const reports = getStoredReports();
+    const invoices = getStoredInvoices();
+
+    const payload = {
+      settings,
+      printPageSettings,
+      tests,
+      profiles,
+      doctors,
+      reports,
+      invoices,
+    };
+
+    const serializedPayload = JSON.stringify(payload);
+    const checksum = computeDataChecksum(serializedPayload);
+    const snapshot: PreV400UpgradeSnapshot = {
+      capturedAt: new Date().toISOString(),
+      fromVersion: '4.0.0',
+      toVersion: APP_VERSION,
+      checksum,
+      reportsCount: reports.length,
+      invoicesCount: invoices.length,
+      testsCount: tests.length,
+      profilesCount: profiles.length,
+      payload,
+    };
+
+    const serializedSnapshot = JSON.stringify(snapshot);
+    writeStorageAndShadow(PRE_V410_SNAPSHOT_KEY, serializedSnapshot);
+    localStorage.setItem(MIGRATION_V410_KEY, '1');
+    void putShadowKey(MIGRATION_V410_KEY, '1');
+
+    createPreChangeRestorePoint(
+      'Pre-v4.1.0-Pilot Upgrade Vault (v4.0.0 Data Preserved)',
+      settings.currentUser || 'Owner / System',
+      'v4.1.0-Pilot Non-Destructive Upgrade Guard'
+    );
+
+    const existingVers = getStoredSoftwareVersions().map((v) =>
+      v.versionId === 'v4.0.0-Pro' ? { ...v, status: 'Stable' as const, snapshotCreated: true } : v
+    );
+    if (!existingVers.some((v) => v.versionId === 'v4.1.0-Pilot')) {
+      const updatedVers: SoftwareVersionRecord[] = [
+        {
+          versionId: 'v4.1.0-Pilot',
+          label: 'PathoLab Pro v4.1.0-Pilot (Experimental Adaptive 1-Screen Workspace)',
+          releasedAt: new Date().toISOString(),
+          approvedBy: settings.currentUser || 'Owner',
+          notes: `Experimental rollout from v4.0.0. Preserved ${reports.length} reports & ${invoices.length} invoices intact.`,
+          snapshotCreated: true,
+          status: 'Pilot',
+        },
+        ...existingVers,
+      ];
+      try {
+        writeStorageAndShadow(STORAGE_KEYS.SOFTWARE_VERSIONS, JSON.stringify(updatedVers));
+      } catch {
+        // ignore
+      }
+    }
+
+    return { alreadyCaptured: false, snapshot };
+  } catch (err) {
+    console.error('Pre-v4.1.0 snapshot capture failed cleanly (original data untouched):', err);
+    return { alreadyCaptured: false, snapshot: null };
+  }
+}
+
+export function getPreV410UpgradeSnapshot(): PreV400UpgradeSnapshot | null {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const raw = localStorage.getItem(PRE_V410_SNAPSHOT_KEY);
+    if (!raw) return null;
+    return JSON.parse(raw) as PreV400UpgradeSnapshot;
+  } catch {
+    return null;
+  }
+}
+
+export function restorePreV410UpgradeSnapshot(actor = 'Owner Rollback'): {
+  ok: boolean;
+  restoredReports: number;
+  restoredInvoices: number;
+  checksum?: string;
+} {
+  const snap = getPreV410UpgradeSnapshot();
+  if (!snap || !snap.payload) {
+    return { ok: false, restoredReports: 0, restoredInvoices: 0 };
+  }
+  const verifyChecksum = computeDataChecksum(JSON.stringify(snap.payload));
+  if (verifyChecksum !== snap.checksum) {
+    return { ok: false, restoredReports: 0, restoredInvoices: 0 };
+  }
+  saveSettings(snap.payload.settings);
+  saveStoredPrintPageSettings(snap.payload.printPageSettings);
+  saveTests(snap.payload.tests);
+  saveStoredProfiles(snap.payload.profiles);
+  saveStoredDoctorProfiles(snap.payload.doctors);
+  saveReports(snap.payload.reports);
+  saveStoredInvoices(snap.payload.invoices);
+  logAuditEdit({
+    entityType: 'Settings',
+    entityId: 'v4.0.0-Snapshot',
+    field: 'Pre-v4.1.0 Baseline Rollback',
+    oldValue: 'v4.1.0-Pilot Active State',
+    newValue: `Restored v4.0.0 Vault (${snap.reportsCount} reports, ${snap.invoicesCount} bills)`,
+    editedBy: actor,
+    reason: 'User initiated v4.0.0 Pre-Upgrade Snapshot Rollback',
     restored: true,
   });
   return {

@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import {
   PatientLabReport,
   LabSettings,
@@ -44,7 +44,10 @@ import {
   resolvePdfCssFontStack,
 } from '../utils/pdfReportGenerator';
 import { generateWordReportDocx } from '../utils/wordReportGenerator';
-import { saveDocumentLazilyToArchive } from '../utils/documentArchive';
+import { markAutoSavedLogicalKey, saveDocumentLazilyToArchive } from '../utils/documentArchive';
+import { buildPatientDocumentFilename, computeReportLogicalSignature } from '../utils/documentFilename';
+import { formatResultMatchingRange } from '../utils/numberFormat';
+import { localizeText } from '../utils/englishText';
 import { BarcodeSvg } from './BarcodeSvg';
 
 interface PrintableReportProps {
@@ -61,6 +64,8 @@ interface PrintableReportProps {
   onUpdatePageShifts?: (shifts: Record<string, number>) => void;
   previewZoom?: number | 'fit';
   isCompactSplitPreview?: boolean;
+  autoTriggerPrint?: boolean;
+  onAutoTriggerPrintConsumed?: () => void;
 }
 
 export const PrintableReport: React.FC<PrintableReportProps> = ({
@@ -74,6 +79,8 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
   onUpdatePageShifts,
   previewZoom,
   isCompactSplitPreview = false,
+  autoTriggerPrint = false,
+  onAutoTriggerPrintConsumed,
 }) => {
   const isMr = language === 'mr';
   const { patient, results } = report;
@@ -108,8 +115,16 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
   const [leaveBlankSignature, setLeaveBlankSignature] = useState<boolean>(
     Boolean(report.leaveBlankSignatureSpace ?? settings.leaveBlankSignatureSpace ?? false)
   );
-  const [technicianName] = useState(report.technicianName || settings.technicianName || 'Pravin Pawar (DMLT)');
-  const [pathologistName] = useState(report.pathologistName || settings.pathologistName || 'Dr. S. M. Kulkarni');
+  const technicianName = localizeText(
+    report.technicianName || settings.technicianName || 'Pravin Pawar (DMLT)',
+    language,
+    'Pravin Pawar (DMLT)'
+  );
+  const pathologistName = localizeText(
+    report.pathologistName || settings.pathologistName || 'Dr. S. M. Kulkarni',
+    language,
+    'Dr. S. M. Kulkarni'
+  );
   const [pathologistDegree] = useState(settings.pathologistDegree || 'M.B.B.S., M.D. (Pathology)');
 
   const [localUnpaidOverride, setLocalUnpaidOverride] = useState<
@@ -246,17 +261,109 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
     return requirePayment && balance > 0 && !released;
   }, [settings.requirePaymentBeforePrint, report.billing?.balanceAmount, report.unpaidReleaseOverride, localUnpaidOverride]);
 
+  const autoSaveExactReportWordOnPrint = async () => {
+    try {
+      const dedupeKey = computeReportLogicalSignature({
+        report,
+        pageConfig,
+        reportStatus: reportStatus || 'Approved',
+        isDuplicateCopy,
+        kind: 'docx',
+      });
+      const { bytes, filename } = await generateWordReportDocx({
+        report,
+        settings,
+        testMasters,
+        pages,
+        pageConfig,
+        reportStatus: reportStatus || 'Approved',
+        isDuplicateCopy,
+        storedSignatories,
+        selectedSignatoryIds,
+        leaveBlankSignature,
+        technicianName,
+        pathologistName,
+        pathologistDegree,
+      });
+      const arc = await saveDocumentLazilyToArchive({
+        settings,
+        dateStr: patient.reportDate || patient.sampleCollectionDate,
+        filename,
+        bytes,
+        kind: 'report-docx',
+        allowBrowserDownloadFallback: true,
+        dedupeKey,
+        silentAutoSave: true,
+      });
+      if (arc.ok) {
+        setDeliveryToast(
+          arc.skippedDuplicate
+            ? isMr
+              ? `ℹ️ "${filename}" आधीच सेव्ह केलेले आहे (डुप्लिकेट कॉपी टाळली).`
+              : `ℹ️ "${filename}" is already saved (duplicate skipped).`
+            : isMr
+            ? `✅ Word फाईल शांतपणे ऑटो-सेव्ह झाली: ${filename}`
+            : `✅ Word report auto-saved silently: ${filename}`
+        );
+      }
+    } catch (err) {
+      console.warn('Auto-save Word on report print skipped:', err);
+    }
+  };
+
+  const invokeBrowserPrintWithPostSave = (target: 'all' | 'current') => {
+    const needsTargetSwitch = target !== printTarget;
+    setPrintTarget(target);
+
+    let postSaveDone = false;
+    const runPostSaveOnce = () => {
+      if (postSaveDone) return;
+      postSaveDone = true;
+      window.removeEventListener('afterprint', runPostSaveOnce);
+      void autoSaveExactReportWordOnPrint();
+    };
+    window.addEventListener('afterprint', runPostSaveOnce, { once: true });
+    window.setTimeout(runPostSaveOnce, 2500);
+
+    const runPrint = () => {
+      try {
+        window.print();
+      } catch (err) {
+        console.warn('Print invocation blocked:', err);
+        setDeliveryToast(
+          isMr
+            ? '⚠️ ब्राउझरने प्रिंट विंडो अडवली. कृपया PDF बटण दाबून प्रिंट करा किंवा नवीन टॅबमध्ये उघडा.'
+            : '⚠️ Print dialog blocked by browser/iframe. Please use PDF button to print cleanly.'
+        );
+      }
+    };
+
+    if (needsTargetSwitch) {
+      window.requestAnimationFrame(() => window.requestAnimationFrame(runPrint));
+    } else {
+      runPrint();
+    }
+  };
+
   const triggerPrintWithGate = (target: 'all' | 'current') => {
     if (isPrintBlockedByDue) {
       setPendingPrintMode(target);
       setShowUnpaidGateModal(true);
       return;
     }
-    setPrintTarget(target);
-    setTimeout(() => {
-      window.print();
-    }, 100);
+    invokeBrowserPrintWithPostSave(target);
   };
+
+  const didAutoPrintRef = useRef(false);
+  useEffect(() => {
+    if (!autoTriggerPrint || didAutoPrintRef.current || isCompactSplitPreview) return;
+    didAutoPrintRef.current = true;
+    const timer = window.setTimeout(() => {
+      triggerPrintWithGate('all');
+      onAutoTriggerPrintConsumed?.();
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [autoTriggerPrint, isCompactSplitPreview]);
 
   const handleResetPrintState = () => {
     setPrintTarget('all');
@@ -311,8 +418,7 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
     });
     setShowUnpaidGateModal(false);
     setReleaseReason('');
-    setPrintTarget(pendingPrintMode);
-    setTimeout(() => window.print(), 120);
+    invokeBrowserPrintWithPostSave(pendingPrintMode);
   };
 
   const handlePrepareWhatsAppReport = () => {
@@ -321,7 +427,7 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
       setShowUnpaidGateModal(true);
       return;
     }
-    const text = buildWhatsAppReportText(report, settings, activeResults, testMasters);
+    const text = buildWhatsAppReportText(report, settings, activeResults, testMasters, pageConfig);
     const encoded = encodeURIComponent(text);
     const digits = (patient.contact || '').replace(/\D/g, '');
     const waUrl =
@@ -367,9 +473,12 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
       setIsExportingPdf(true);
       const desktopBridge = (window as any).patholabDesktop;
       if (desktopBridge && typeof desktopBridge.printToPdf === 'function') {
-        const cleanName = (patient.fullName || 'Patient').replace(/[^a-zA-Z0-9_-]+/g, '_');
         const res = await desktopBridge.printToPdf({
-          defaultFilename: `PathoLab_Report_${patient.patientId || '1'}_${cleanName}.pdf`,
+          defaultFilename: buildPatientDocumentFilename({
+            patientName: patient.fullName,
+            dateStr: patient.reportDate || patient.sampleCollectionDate,
+            ext: 'pdf',
+          }),
           pageSize: pageConfig.pageSize === 'A5' ? 'A5' : 'A4',
           landscape: pageConfig.orientation === 'Landscape',
         });
@@ -400,12 +509,21 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
         pathologistDegree,
       });
       triggerBlobDownload(blob, filename);
+      const pdfDedupeKey = computeReportLogicalSignature({
+        report,
+        pageConfig,
+        reportStatus: reportStatus || 'Approved',
+        isDuplicateCopy,
+        kind: 'pdf',
+      });
+      markAutoSavedLogicalKey(pdfDedupeKey);
       const arc = await saveDocumentLazilyToArchive({
         settings,
         dateStr: patient.reportDate || patient.sampleCollectionDate,
         filename,
         bytes,
         kind: 'report-pdf',
+        dedupeKey: pdfDedupeKey,
       });
       setDeliveryToast(
         arc.ok
@@ -448,12 +566,21 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
         pathologistDegree,
       });
       triggerBlobDownload(blob, filename);
+      const docxDedupeKey = computeReportLogicalSignature({
+        report,
+        pageConfig,
+        reportStatus: reportStatus || 'Approved',
+        isDuplicateCopy,
+        kind: 'docx',
+      });
+      markAutoSavedLogicalKey(docxDedupeKey);
       const arc = await saveDocumentLazilyToArchive({
         settings,
         dateStr: patient.reportDate || patient.sampleCollectionDate,
         filename,
         bytes,
         kind: 'report-docx',
+        dedupeKey: docxDedupeKey,
       });
       setDeliveryToast(
         arc.ok
@@ -480,7 +607,7 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
     }
     try {
       setIsExportingPdf(true);
-      const text = buildWhatsAppReportText(report, settings, activeResults, testMasters);
+      const text = buildWhatsAppReportText(report, settings, activeResults, testMasters, pageConfig);
       const { blob, filename } = await generateVectorPdfReport({
         report,
         settings,
@@ -598,14 +725,19 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
             size: ${pageConfig.pageSize === 'A5' ? 'A5' : 'A4'} ${pageConfig.orientation.toLowerCase()};
             margin: ${pageConfig.marginTopMm}mm ${pageConfig.marginRightMm}mm ${pageConfig.marginBottomMm}mm ${pageConfig.marginLeftMm}mm;
           }
-          body {
+          html, body, #root, .patholab-ui, .print-report-container, .report-preview-zoom-wrap {
+            display: block !important;
             background: #ffffff !important;
             color: #000000 !important;
+            overflow: visible !important;
+            height: auto !important;
+            min-height: 0 !important;
+            transform: none !important;
+            zoom: 1 !important;
+            margin: 0 !important;
+            padding: 0 !important;
             print-color-adjust: exact;
             -webkit-print-color-adjust: exact;
-          }
-          .report-page-sheet, .report-preview-zoom-wrap {
-            zoom: 1 !important;
           }
           .no-print {
             display: none !important;
@@ -617,17 +749,28 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
               display: none !important;
             }
             #report-page-${activePreviewPage} {
-              display: block !important;
-              page-break-after: avoid !important;
+              display: flex !important;
+              flex-direction: column !important;
+              page-break-after: auto !important;
+              break-after: auto !important;
+              box-shadow: none !important;
+              border: none !important;
+              margin: 0 auto !important;
             }
           `
               : `
             .report-page-sheet {
-              display: block !important;
+              display: flex !important;
+              flex-direction: column !important;
               page-break-after: always !important;
+              break-after: page !important;
+              box-shadow: none !important;
+              border: none !important;
+              margin: 0 auto !important;
             }
             .report-page-sheet:last-of-type {
               page-break-after: auto !important;
+              break-after: auto !important;
             }
           `
           }
@@ -1985,7 +2128,9 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                     <div className="break-words">
                       <span className="text-[#111827] font-semibold">Ref. Doctor: </span>
                       <span className="font-bold text-black">
-                        {capitalizeProperly((patient.referringDoctor || 'Self').replace('/ स्वतः', '').trim() || 'Self')}
+                        {capitalizeProperly(
+                          localizeText(patient.referringDoctor || 'Self', language, 'Self') || 'Self'
+                        )}
                       </span>
                     </div>
                     {pageConfig.showQRCode !== false && (() => {
@@ -2113,8 +2258,7 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                                   pageConfig.showTestNotes &&
                                   test.customNote &&
                                   test.customNote.trim() &&
-                                  !test.customNote.includes('ऑटो-कॅल्क्युलेटेड') &&
-                                  !/[\u0900-\u097F]/.test(test.customNote)
+                                  !test.customNote.includes('ऑटो-कॅल्क्युलेटेड')
                                     ? capitalizeProperly(test.customNote.trim())
                                     : '';
 
@@ -2171,7 +2315,11 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                                             : { fontWeight: 400, color: '#111827' }
                                         }
                                       >
-                                        <span>{test.result || '-'}</span>
+                                        <span>
+                                          {test.result
+                                            ? formatResultMatchingRange(test.result, displayRange)
+                                            : '-'}
+                                        </span>
                                         {flagSymbol && (
                                           <span
                                             className="ml-1.5 font-black text-black"
@@ -2201,7 +2349,9 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                                       >
                                         <div className="flex items-start justify-between gap-1">
                                           <span className="flex-1 min-w-0 break-words">
-                                            {displayRange || '-'}
+                                            {test.normalRangeBlank || master?.normalRangeBlank
+                                              ? ''
+                                              : displayRange || '-'}
                                           </span>
                                           {activeResults.length > 1 && (
                                             <span className="no-print print:hidden inline-flex items-center gap-0.5 shrink-0 opacity-75 group-hover:opacity-100">
@@ -2398,7 +2548,7 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
 
                 {pageConfig.showDisclaimer && (
                   <div className="text-[9.5pt] text-[#111827] text-center leading-tight pt-1">
-                    {pageConfig.disclaimerText?.trim() && !/[\u0900-\u097F]/.test(pageConfig.disclaimerText)
+                    {pageConfig.disclaimerText?.trim()
                       ? pageConfig.disclaimerText.trim()
                       : 'Laboratory results should be correlated clinically. Please contact the lab for any clarification. • Authorized Computer Generated Report'}
                   </div>

@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useEffect } from 'react';
+import { DateInputDMY } from './DateInputDMY';
 import {
   PatientLabReport,
   TestParameter,
@@ -566,20 +567,22 @@ export const Dashboard: React.FC<DashboardProps> = ({
           </div>
           <div className="flex items-center gap-2">
             <span className="text-[#4B5563] font-semibold">{isMr ? 'पासून:' : 'From:'}</span>
-            <input
-              type="date"
+            <DateInputDMY
               value={customStartDate}
-              onChange={(e) => setCustomStartDate(e.target.value)}
-              className="min-h-[42px] px-3 py-1.5 bg-white border border-[#CBD5E1] rounded-lg text-base text-[#263746] focus:ring-2 focus:ring-[#1D4ED8] focus:outline-none"
+              onChange={setCustomStartDate}
+              language={language}
+              compact={true}
+              className="w-36"
             />
           </div>
           <div className="flex items-center gap-2">
             <span className="text-[#4B5563] font-semibold">{isMr ? 'पर्यंत:' : 'To:'}</span>
-            <input
-              type="date"
+            <DateInputDMY
               value={customEndDate}
-              onChange={(e) => setCustomEndDate(e.target.value)}
-              className="min-h-[42px] px-3 py-1.5 bg-white border border-[#CBD5E1] rounded-lg text-base text-[#263746] focus:ring-2 focus:ring-[#1D4ED8] focus:outline-none"
+              onChange={setCustomEndDate}
+              language={language}
+              compact={true}
+              className="w-36"
             />
           </div>
         </div>
@@ -1394,7 +1397,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
               </p>
               <div className="pt-2 border-t border-[#2B4C6F] flex items-center justify-between text-sm">
                 <span className="text-teal-300 font-bold">● 100% Offline Ready</span>
-                <span className="text-slate-200 font-mono">v3.4 Master</span>
+                <span className="text-slate-200 font-mono">v4.1 Pilot</span>
               </div>
             </div>
           </div>

@@ -16,6 +16,7 @@ export interface TestParameter {
   marathiCategory: string;
   unit: string;
   normalRange: string;
+  normalRangeBlank?: boolean;
   minNormal?: number;
   maxNormal?: number;
   criticalLow?: number;
@@ -44,6 +45,7 @@ export interface TestParameter {
   // Master Field Types & Autofill Configurations (Module Specification)
   fieldType?: ParameterFieldType;
   dropdownOptions?: string[]; // Parameter-specific options (no cross-contamination!)
+  dropdownOptionsCustomized?: boolean;
   quickOptions?: string[];
   templateKey?: string;
   formula?: string; // Formula description e.g. "Total Bilirubin - Direct Bilirubin"
@@ -225,6 +227,7 @@ export interface TestResultValue {
   numericResult?: number | null;
   unit: string;
   normalRange: string;
+  normalRangeBlank?: boolean;
   status: 'normal' | 'high' | 'low' | 'critical' | 'pending';
   fee: number; // पेशंटकडून आकारायचे शुल्क (Fee)
   cost?: number; // चाचणीचा मूळ खर्च (Reagent/Lab Cost)
@@ -493,6 +496,50 @@ export interface LabInvoice {
   cancellationReason?: string;
   cancelledAt?: string;
   notes?: string;
+  customItemsEdited?: boolean;
+  signatoryName?: string;
+  termsText?: string;
+  ageSexDisplay?: string;
+  amountInWordsOverride?: string;
+}
+
+export interface BillPageSetup {
+  format: 'A5' | 'A4' | '80mm' | '58mm' | 'Custom';
+  widthMm: number;
+  heightMm: number;
+  autoHeight?: boolean;
+  marginTopMm: number;
+  marginRightMm: number;
+  marginBottomMm: number;
+  marginLeftMm: number;
+  fontSizePt: number;
+  autoSaveWordOnPrint: boolean;
+}
+
+export interface BillPrintOverrideSnapshot {
+  invoiceId: string;
+  reportId?: string;
+  updatedAt: string;
+  billNumber: string;
+  billDate: string;
+  patientId: string;
+  patientName: string;
+  ageSexText: string;
+  doctorName: string;
+  hideDoctorOnBill?: boolean;
+  rows: Array<{ srNo: number; name: string; rate: number; qty: number; amount: number }>;
+  grossAmount: number;
+  discountAmount: number;
+  concessionAmount: number;
+  gstAmount: number;
+  netPayable: number;
+  paidAmount: number;
+  balanceAmount: number;
+  paymentMode: string;
+  amountInWords: string;
+  signatoryName: string;
+  termsText?: string;
+  reason?: string;
 }
 
 export interface DoctorLedgerEntry {
@@ -648,7 +695,7 @@ export interface SoftwareVersionRecord {
   approvedBy: string;
   notes: string;
   snapshotCreated: boolean;
-  status: 'Stable' | 'Active' | 'Rolled Back';
+  status: 'Stable' | 'Active' | 'Pilot' | 'Rolled Back';
 }
 
 export interface PatientLabReport {

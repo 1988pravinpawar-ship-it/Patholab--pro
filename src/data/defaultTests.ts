@@ -15,7 +15,7 @@ export const DEFAULT_LAB_SETTINGS: LabSettings = {
   showPathologistOnPrint: true,
   
   // Default billing settings requested by user
-  defaultExpenseName: 'लॅब प्रक्रिया व इतर खर्च', // Customizable expense title
+  defaultExpenseName: 'Lab Processing Expense', // Customizable expense title
   defaultExpensePercentage: 0, // 0% default (युझर सूचनेनुसार डीफॉल्ट 0%)
   defaultDiscountPercentage: 0,
   currencySymbol: '₹',
@@ -54,7 +54,7 @@ export const DEFAULT_LAB_SETTINGS: LabSettings = {
   autoDownloadDailyPdfFile: true,
   lastDailyPdfBackupDate: '',
   financialYearMode: 'fy-apr-mar',
-  autoCheckUpdates: false,
+  autoCheckUpdates: true,
   v4PilotConfig: {
     experimentalModeEnabled: true,
     autoSaveWordReport: true,

@@ -7,6 +7,7 @@ import {
   Calendar,
   Search,
   Plus,
+  Minus,
   Check,
   Sparkles,
   History,
@@ -22,12 +23,24 @@ import {
   AlertTriangle,
   Maximize2,
   ClipboardList,
+  Pencil,
 } from 'lucide-react';
 import { getStoredDoctors, addStoredDoctor, deleteStoredDoctor, getStoredProfiles, isDoctorNameSelf } from '../utils/storage';
 import { formatINR, calculateAgeFromDob } from '../utils/calculator';
 import { normalizeLiveInput, capitalizeProperly } from '../utils/textFormatting';
 import { getDisplayTestName, matchesTestSearch } from '../utils/testDisplay';
 import { SpellingAssistBar } from './SpellingAssistBar';
+import { DateInputDMY, formatIsoToDMY } from './DateInputDMY';
+import {
+  SHORTCUT_CATEGORIES,
+  ShortcutCategoryId,
+  CustomShortcutMap,
+  getCustomShortcutMap,
+  saveCustomShortcutMap,
+  getTestIdsForShortcut,
+  matchProfileSearch,
+} from '../utils/shortcutCategories';
+import { ShortcutCategoryModal } from './ShortcutCategoryModal';
 
 interface PatientFormProps {
   patient: PatientInfo;
@@ -35,6 +48,9 @@ interface PatientFormProps {
   availableTests: TestParameter[];
   selectedTestIds: string[];
   onAddTests: (testIds: string[]) => void;
+  onSaveCustomProfile?: (name: string, testIds: string[]) => void;
+  onDeleteProfile?: (profileId: string) => void;
+  onDeleteTest?: (testId: string) => void;
   language: 'mr' | 'en';
   savedReports?: PatientLabReport[];
   profiles?: ProfilePackage[];
@@ -46,6 +62,7 @@ interface PatientFormProps {
   testSelectionLayout?: ScreenLayoutMode;
   onAdvanceStage?: () => void;
   useShortTestNames?: boolean;
+  compactProMode?: boolean;
 }
 
 export const PatientForm: React.FC<PatientFormProps> = ({
@@ -54,6 +71,9 @@ export const PatientForm: React.FC<PatientFormProps> = ({
   availableTests,
   selectedTestIds,
   onAddTests,
+  onSaveCustomProfile,
+  onDeleteProfile,
+  onDeleteTest,
   language,
   savedReports = [],
   profiles = [],
@@ -65,9 +85,18 @@ export const PatientForm: React.FC<PatientFormProps> = ({
   testSelectionLayout = 'dual',
   onAdvanceStage,
   useShortTestNames = true,
+  compactProMode = false,
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
-  const [categoryFilter, setCategoryFilter] = useState('All');
+  const [categoryFilter, setCategoryFilter] = useState<ShortcutCategoryId>('all');
+  const [customShortcutMap, setCustomShortcutMap] = useState<CustomShortcutMap>(() => getCustomShortcutMap());
+  const [showShortcutModal, setShowShortcutModal] = useState(false);
+  const [confirmDeleteTarget, setConfirmDeleteTarget] = useState<
+    | { kind: 'profile'; id: string; label: string }
+    | { kind: 'test'; id: string; label: string }
+    | null
+  >(null);
+  const [selectionCatalogFilter, setSelectionCatalogFilter] = useState<'all' | 'packages' | 'tests'>('all');
   const [showCustomProfileModal, setShowCustomProfileModal] = useState(false);
   const [customProfileName, setCustomProfileName] = useState('');
   const [customProfileSearch, setCustomProfileSearch] = useState('');
@@ -76,14 +105,17 @@ export const PatientForm: React.FC<PatientFormProps> = ({
   // High-Speed Ergonomics: Keep secondary inputs collapsed by default
   const [showSecondaryPatientInfo, setShowSecondaryPatientInfo] = useState(false);
   const nameInputRef = React.useRef<HTMLInputElement>(null);
+  const doctorInputRef = React.useRef<HTMLInputElement>(null);
   const patientDropdownWrapRef = React.useRef<HTMLDivElement>(null);
   const doctorDropdownWrapRef = React.useRef<HTMLDivElement>(null);
   const testSearchWrapRef = React.useRef<HTMLDivElement>(null);
 
   const [activePatientMatchIdx, setActivePatientMatchIdx] = useState(-1);
-  const [activeDoctorMatchIdx, setActiveDoctorMatchIdx] = useState(-1);
+  const [activeDoctorMatchIdx, setActiveDoctorMatchIdx] = useState(0);
   const [showTestQuickDropdown, setShowTestQuickDropdown] = useState(false);
   const [activeTestMatchIdx, setActiveTestMatchIdx] = useState(0);
+  const [inlineDocFeedback, setInlineDocFeedback] = useState<string | null>(null);
+  const [confirmInlineRemoveDoc, setConfirmInlineRemoveDoc] = useState(false);
   const [regGuidedStep, setRegGuidedStep] = useState<1 | 2 | 3>(1);
   const [testGuidedStep, setTestGuidedStep] = useState<1 | 2 | 3>(1);
 
@@ -188,18 +220,18 @@ export const PatientForm: React.FC<PatientFormProps> = ({
     const repDate = (patient.reportDate || '').trim();
     if (colDate && repDate && colDate > repDate) {
       return isMr
-        ? `⚠️ सॅम्पल संकलन तारीख (${colDate}) ही रिपोर्ट तारखेपेक्षा (${repDate}) पुढची असू शकत नाही.`
-        : `⚠️ Sample Collection Date (${colDate}) cannot be after Report Date (${repDate}).`;
+        ? `⚠️ सॅम्पल संकलन तारीख (${formatIsoToDMY(colDate)}) ही रिपोर्ट तारखेपेक्षा (${formatIsoToDMY(repDate)}) पुढची असू शकत नाही.`
+        : `⚠️ Sample Collection Date (${formatIsoToDMY(colDate)}) cannot be after Report Date (${formatIsoToDMY(repDate)}).`;
     }
     if (colDate && recDate && colDate > recDate) {
       return isMr
-        ? `⚠️ सॅम्पल संकलन तारीख (${colDate}) ही प्राप्त तारखेपेक्षा (${recDate}) पुढची असू शकत नाही.`
-        : `⚠️ Sample Collection Date (${colDate}) cannot be after Sample Received Date (${recDate}).`;
+        ? `⚠️ सॅम्पल संकलन तारीख (${formatIsoToDMY(colDate)}) ही प्राप्त तारखेपेक्षा (${formatIsoToDMY(recDate)}) पुढची असू शकत नाही.`
+        : `⚠️ Sample Collection Date (${formatIsoToDMY(colDate)}) cannot be after Sample Received Date (${formatIsoToDMY(recDate)}).`;
     }
     if (recDate && repDate && recDate > repDate) {
       return isMr
-        ? `⚠️ सॅम्पल प्राप्त तारीख (${recDate}) ही रिपोर्ट तारखेपेक्षा (${repDate}) पुढची असू शकत नाही.`
-        : `⚠️ Sample Received Date (${recDate}) cannot be after Report Date (${repDate}).`;
+        ? `⚠️ सॅम्पल प्राप्त तारीख (${formatIsoToDMY(recDate)}) ही रिपोर्ट तारखेपेक्षा (${formatIsoToDMY(repDate)}) पुढची असू शकत नाही.`
+        : `⚠️ Sample Received Date (${formatIsoToDMY(recDate)}) cannot be after Report Date (${formatIsoToDMY(repDate)}).`;
     }
     return null;
   }, [patient.sampleCollectionDate, patient.sampleReceivedDate, patient.reportDate, isMr]);
@@ -234,12 +266,57 @@ export const PatientForm: React.FC<PatientFormProps> = ({
     setShowPatientDropdown(false);
   };
 
-  // Doctor suggestions
+  // Doctor suggestions prioritized by initials/prefix (ignoring "Dr."/"डॉ." prefix)
   const filteredDoctors = useMemo(() => {
     const q = patient.referringDoctor.trim().toLowerCase();
     if (!q || q.includes('self') || q.includes('स्वतः')) return doctorsList;
-    return doctorsList.filter((d) => d.toLowerCase().includes(q));
+    const normalizeDoc = (s: string) =>
+      s
+        .toLowerCase()
+        .replace(/^(dr\.?|डॉ\.?)\s+/i, '')
+        .trim();
+    const nq = normalizeDoc(q);
+    if (!nq) return doctorsList;
+
+    const startsWithHits: string[] = [];
+    const containsHits: string[] = [];
+    doctorsList.forEach((d) => {
+      const raw = d.toLowerCase();
+      const stripped = normalizeDoc(d);
+      const wordInitials = stripped
+        .split(/\s+/)
+        .map((w) => w[0] || '')
+        .join('');
+      if (stripped.startsWith(nq) || raw.startsWith(q) || wordInitials.startsWith(nq)) {
+        startsWithHits.push(d);
+      } else if (raw.includes(q) || stripped.includes(nq)) {
+        containsHits.push(d);
+      }
+    });
+    return [...startsWithHits, ...containsHits];
   }, [patient.referringDoctor, doctorsList]);
+
+  const currentDoctorSaved = useMemo(() => {
+    const q = (patient.referringDoctor || '').trim().toLowerCase();
+    if (!q) return false;
+    return doctorsList.some((d) => d.trim().toLowerCase() === q);
+  }, [patient.referringDoctor, doctorsList]);
+
+  const handleQuickSaveTypedDoctor = () => {
+    const cleaned = capitalizeProperly(patient.referringDoctor.trim());
+    if (!cleaned || isDoctorSelf(cleaned)) return;
+    const updated = addStoredDoctor(cleaned);
+    setDoctorsList(updated);
+    onDoctorsChange?.();
+    setPatient((prev) => ({
+      ...prev,
+      referringDoctor: cleaned,
+      isSelfPatient: false,
+    }));
+    setShowDoctorDropdown(false);
+    setInlineDocFeedback(isMr ? `✓ "${cleaned}" सेव्ह` : `✓ Saved "${cleaned}"`);
+    window.setTimeout(() => setInlineDocFeedback(null), 2200);
+  };
 
   const handleSelectSuggestedPatient = (prevPatient: PatientInfo) => {
     setPatient((prev) => {
@@ -300,17 +377,37 @@ export const PatientForm: React.FC<PatientFormProps> = ({
     }
   };
 
-  const categories = ['All', ...Array.from(new Set(availableTests.map((t) => t.category)))];
+  const activeProfiles = profiles && profiles.length > 0 ? profiles : getStoredProfiles();
 
-  const filteredTests = availableTests.filter((test) => {
-    const matchesSearch = matchesTestSearch(test, searchTerm);
-    const matchesCategory = categoryFilter === 'All' || test.category === categoryFilter;
-    return matchesSearch && matchesCategory;
-  });
+  const numberedProfiles = useMemo(
+    () => activeProfiles.map((prof, idx) => ({ ...prof, displayNumber: idx + 1 })),
+    [activeProfiles]
+  );
+
+  const allowedShortcutIds = useMemo(() => {
+    if (categoryFilter === 'all' || categoryFilter === 'profiles') return null;
+    return new Set(getTestIdsForShortcut(availableTests, categoryFilter, customShortcutMap));
+  }, [availableTests, categoryFilter, customShortcutMap]);
+
+  const filteredProfiles = useMemo(() => {
+    if (!searchTerm.trim()) return numberedProfiles;
+    return numberedProfiles.filter((prof) => matchProfileSearch(prof, prof.displayNumber, searchTerm));
+  }, [numberedProfiles, searchTerm]);
+
+  const filteredTests = useMemo(() => {
+    if (categoryFilter === 'profiles') return [];
+    return availableTests.filter((test) => {
+      const matchesSearch = matchesTestSearch(test, searchTerm);
+      const matchesShortcut = !allowedShortcutIds || allowedShortcutIds.has(test.id);
+      return matchesSearch && matchesShortcut;
+    });
+  }, [availableTests, searchTerm, categoryFilter, allowedShortcutIds]);
 
   const handleApplyCustomProfile = (e: React.FormEvent) => {
     e.preventDefault();
-    if (customProfileSelectedTests.length === 0) return;
+    const trimmedName = customProfileName.trim();
+    if (!trimmedName || customProfileSelectedTests.length === 0) return;
+    onSaveCustomProfile?.(trimmedName, customProfileSelectedTests);
     const combined = Array.from(new Set([...selectedTestIds, ...customProfileSelectedTests]));
     onAddTests(combined);
     setShowCustomProfileModal(false);
@@ -320,42 +417,62 @@ export const PatientForm: React.FC<PatientFormProps> = ({
 
   const showPatientSection = renderMode === 'full' || renderMode === 'patient-only';
   const showTestsSection = renderMode === 'full' || renderMode === 'tests-only';
-  const activeProfiles = profiles && profiles.length > 0 ? profiles : getStoredProfiles();
 
   const quickSearchMatches = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
     if (!q) return [];
-    const profileHits = activeProfiles
-      .filter(
-        (prof) =>
-          prof.name.toLowerCase().includes(q) ||
-          (prof.marathiName || '').toLowerCase().includes(q) ||
-          (prof.code || '').toLowerCase().includes(q)
-      )
-      .slice(0, 3)
-      .map((prof) => ({
-        kind: 'profile' as const,
-        id: prof.id,
-        label: (isMr && prof.marathiName) || prof.name,
-        sub: `${prof.testIds.length} tests`,
-        fee: prof.packageRate,
-        testIds: prof.testIds,
-      }));
+    const profileHits =
+      selectionCatalogFilter === 'tests'
+        ? []
+        : numberedProfiles
+            .filter((prof) => matchProfileSearch(prof, prof.displayNumber, q))
+            .sort((a, b) => {
+              const numQ = q.replace(/^#/, '');
+              const aExactNum = String(a.displayNumber) === numQ ? 0 : 1;
+              const bExactNum = String(b.displayNumber) === numQ ? 0 : 1;
+              if (aExactNum !== bExactNum) return aExactNum - bExactNum;
+              const aPrefix =
+                a.name.toLowerCase().startsWith(q) || (a.code || '').toLowerCase().startsWith(q) ? 0 : 1;
+              const bPrefix =
+                b.name.toLowerCase().startsWith(q) || (b.code || '').toLowerCase().startsWith(q) ? 0 : 1;
+              return aPrefix - bPrefix;
+            })
+            .slice(0, 6)
+            .map((prof) => ({
+              kind: 'profile' as const,
+              id: prof.id,
+              number: prof.displayNumber,
+              label: `${prof.displayNumber}. ${(isMr && prof.marathiName) || prof.name}`,
+              sub: `${prof.testIds.length} tests`,
+              fee: prof.packageRate,
+              testIds: prof.testIds,
+            }));
 
-    const testHits = availableTests
-      .filter((t) => matchesTestSearch(t, q))
-      .slice(0, 7)
-      .map((t) => ({
-        kind: 'test' as const,
-        id: t.id,
-        label: useShortTestNames ? getDisplayTestName(t.id, t.name, true) : isMr ? t.marathiName : t.name,
-        sub: t.category,
-        fee: t.defaultFee,
-        testIds: [t.id],
-      }));
+    const testHits =
+      selectionCatalogFilter === 'packages'
+        ? []
+        : availableTests
+            .filter((t) => matchesTestSearch(t, q))
+            .sort((a, b) => {
+              const aDisp = getDisplayTestName(a.id, a.name, true).toLowerCase();
+              const bDisp = getDisplayTestName(b.id, b.name, true).toLowerCase();
+              const aPrefix = aDisp.startsWith(q) || a.name.toLowerCase().startsWith(q) ? 0 : 1;
+              const bPrefix = bDisp.startsWith(q) || b.name.toLowerCase().startsWith(q) ? 0 : 1;
+              return aPrefix - bPrefix;
+            })
+            .slice(0, 8)
+            .map((t) => ({
+              kind: 'test' as const,
+              id: t.id,
+              number: undefined as number | undefined,
+              label: useShortTestNames ? getDisplayTestName(t.id, t.name, true) : isMr ? t.marathiName : t.name,
+              sub: t.category,
+              fee: t.defaultFee,
+              testIds: [t.id],
+            }));
 
     return [...profileHits, ...testHits];
-  }, [searchTerm, activeProfiles, availableTests, isMr, useShortTestNames]);
+  }, [searchTerm, numberedProfiles, availableTests, isMr, useShortTestNames, selectionCatalogFilter]);
 
   const selectedTestObjects = useMemo(() => {
     const byId = new Map(availableTests.map((t) => [t.id, t]));
@@ -390,23 +507,34 @@ export const PatientForm: React.FC<PatientFormProps> = ({
   const isRegGuided = registrationLayout === 'guided';
   const isTestDual = testSelectionLayout === 'dual';
   const isTestGuided = testSelectionLayout === 'guided';
+  const isNarrowProCol = compactProMode && renderMode === 'patient-only';
 
   return (
-    <div className="bg-white rounded-2xl shadow-sm border border-[#D4DEE6] p-4 sm:p-5 space-y-4 text-base text-[#263746]">
+    <div
+      className={`bg-white rounded-2xl shadow-sm border border-[#D4DEE6] text-base text-[#263746] ${
+        compactProMode ? 'p-2 space-y-2' : 'p-4 sm:p-5 space-y-4'
+      }`}
+    >
       {/* Section 1: Patient Information */}
       {showPatientSection && (
-        <div className="bg-[#F8FAFC] p-3.5 sm:p-4 rounded-xl border border-[#CBD5E1]">
-          <div className="flex flex-wrap items-center justify-between gap-3 pb-3 mb-3 border-b border-[#D4DEE6]">
-            <div className="flex items-center gap-2.5">
-              <div className="p-2 bg-[#E6F4F1] text-[#0F766E] rounded-xl border border-[#0F766E]/25">
-                <User className="w-5 h-5" />
+        <div className={`bg-[#F8FAFC] rounded-xl border border-[#CBD5E1] ${compactProMode ? 'p-2' : 'p-3.5 sm:p-4'}`}>
+          <div className={`flex flex-wrap items-center justify-between border-b border-[#D4DEE6] ${compactProMode ? 'gap-1.5 pb-1.5 mb-2' : 'gap-3 pb-3 mb-3'}`}>
+            <div className="flex items-center gap-2">
+              <div className={`${compactProMode ? 'p-1.5' : 'p-2'} bg-[#E6F4F1] text-[#0F766E] rounded-lg border border-[#0F766E]/25`}>
+                <User className={compactProMode ? 'w-4 h-4' : 'w-5 h-5'} />
               </div>
-              <h2 className="font-extrabold text-[#17324D] text-lg sm:text-xl leading-tight">
-                {isMr ? 'रुग्ण नोंदणी आणि तपशील (Patient Details)' : 'Patient Details'}
+              <h2 className={`font-extrabold text-[#17324D] leading-tight ${compactProMode ? 'text-sm sm:text-base' : 'text-lg sm:text-xl'}`}>
+                {compactProMode
+                  ? isMr
+                    ? 'रुग्ण तपशील'
+                    : 'Patient Details'
+                  : isMr
+                    ? 'रुग्ण नोंदणी आणि तपशील (Patient Details)'
+                    : 'Patient Details'}
               </h2>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2.5">
+            <div className={`flex flex-wrap items-center ${compactProMode ? 'gap-1.5' : 'gap-2.5'}`}>
               {/* Self Patient Quick Toggle */}
               <button
                 type="button"
@@ -423,16 +551,32 @@ export const PatientForm: React.FC<PatientFormProps> = ({
                       : prev.referringDoctor,
                   }));
                 }}
-                className={`min-h-[42px] px-3.5 py-2 rounded-xl text-sm sm:text-base font-bold border transition cursor-pointer flex items-center gap-2 ${
+                className={`${compactProMode ? 'min-h-[28px] px-2 py-0.5 text-xs gap-1 rounded-lg' : 'min-h-[42px] px-3.5 py-2 text-sm sm:text-base gap-2 rounded-xl'} font-bold border transition cursor-pointer flex items-center ${
                   patient.isSelfPatient
                     ? 'bg-[#0F766E] text-white border-[#0F766E] shadow-xs'
                     : 'bg-white text-[#263746] border-[#CBD5E1] hover:bg-[#F3F6F8]'
                 }`}
                 title={isMr ? 'स्वतः आलेला रुग्ण: कमिशन ०%, थेट लॅबचे उत्पन्न' : 'Self Patient: 0% doctor commission, direct to lab income'}
               >
-                <span>{patient.isSelfPatient ? (isMr ? '✓ स्वतः (Self)' : '✓ Self Patient') : (isMr ? '+ स्वतः (Self)' : '+ Self Patient')}</span>
+                <span>
+                  {compactProMode
+                    ? patient.isSelfPatient
+                      ? isMr
+                        ? '✓ स्वतः'
+                        : '✓ Self'
+                      : isMr
+                        ? '+ स्वतः'
+                        : '+ Self'
+                    : patient.isSelfPatient
+                      ? isMr
+                        ? '✓ स्वतः (Self)'
+                        : '✓ Self Patient'
+                      : isMr
+                        ? '+ स्वतः (Self)'
+                        : '+ Self Patient'}
+                </span>
                 <span
-                  className={`text-sm px-1.5 py-0.5 rounded font-mono ${
+                  className={`${compactProMode ? 'text-[11px] px-1' : 'text-sm px-1.5 py-0.5'} rounded font-mono ${
                     patient.isSelfPatient ? 'bg-[#17324D] text-white' : 'bg-[#F3F6F8] text-[#4B5563]'
                   }`}
                 >
@@ -441,21 +585,21 @@ export const PatientForm: React.FC<PatientFormProps> = ({
               </button>
 
               {/* UHID */}
-              <div className="flex items-center gap-1.5">
-                <span className="text-sm font-bold text-[#4B5563]">UHID:</span>
+              <div className="flex items-center gap-1">
+                {!compactProMode && <span className="text-sm font-bold text-[#4B5563]">UHID:</span>}
                 <input
                   type="text"
                   value={patient.uhid || ''}
                   onChange={(e) => setPatient((prev) => ({ ...prev, uhid: e.target.value }))}
-                  placeholder="UHID-XXXX"
-                  className="w-28 min-h-[42px] px-2.5 py-1.5 bg-white border border-[#CBD5E1] rounded-xl text-sm font-mono font-semibold text-[#263746] focus:border-[#1D4ED8]"
+                  placeholder="UHID"
+                  className={`${compactProMode ? 'w-20 min-h-[28px] px-1.5 py-0.5 text-xs rounded-lg' : 'w-28 min-h-[42px] px-2.5 py-1.5 text-sm rounded-xl'} bg-white border border-[#CBD5E1] font-mono font-semibold text-[#263746] focus:border-[#1D4ED8]`}
                   title={isMr ? 'युनिक हेल्थ आयडी किंवा मागील तपासणी लिंक' : 'Unique Health ID / Previous visit link'}
                 />
               </div>
 
               {/* Sequential Patient ID */}
-              <span className="min-h-[42px] inline-flex items-center text-base font-mono font-extrabold px-3.5 py-1.5 rounded-xl bg-white text-[#17324D] border border-[#CBD5E1] shadow-2xs">
-                PID: #{patient.patientId}
+              <span className={`${compactProMode ? 'min-h-[28px] px-2 py-0.5 text-xs rounded-lg' : 'min-h-[42px] px-3.5 py-1.5 text-base rounded-xl'} inline-flex items-center font-mono font-extrabold bg-white text-[#17324D] border border-[#CBD5E1] shadow-2xs`}>
+                PID #{patient.patientId}
               </span>
             </div>
           </div>
@@ -561,7 +705,7 @@ export const PatientForm: React.FC<PatientFormProps> = ({
           )}
 
           {/* Main Grid (Compact / Dual / Guided) */}
-          <div className={isRegDual ? 'grid grid-cols-1 lg:grid-cols-12 gap-4 text-base' : 'grid grid-cols-1 sm:grid-cols-12 gap-3.5 text-base'}>
+          <div className={isRegDual ? 'grid grid-cols-1 lg:grid-cols-12 gap-4 text-base' : `grid grid-cols-1 sm:grid-cols-12 ${isNarrowProCol ? 'gap-2 text-sm' : 'gap-3.5 text-base'}`}>
             <div
               className={
                 isRegDual
@@ -571,9 +715,12 @@ export const PatientForm: React.FC<PatientFormProps> = ({
             >
               {/* Field 1: Patient Name */}
               {(!isRegGuided || regGuidedStep === 1) && (
-                <div ref={patientDropdownWrapRef} className={`${isRegDual ? 'sm:col-span-12' : 'sm:col-span-5'} relative space-y-1.5`}>
+                <div
+                  ref={patientDropdownWrapRef}
+                  className={`${isRegDual || isNarrowProCol ? 'sm:col-span-12' : 'sm:col-span-5'} relative ${isNarrowProCol ? 'space-y-1' : 'space-y-1.5'}`}
+                >
                   <div className="flex items-center justify-between gap-2">
-                    <label className="font-bold text-[#263746] text-[15px] sm:text-base truncate">
+                    <label className={`font-bold text-[#263746] truncate ${isNarrowProCol ? 'text-xs' : 'text-[15px] sm:text-base'}`}>
                       {isMr ? '१. रुग्णाचे नाव (Full Name) *' : '1. Full Name *'}
                     </label>
                     {matchedPatientReports.length > 0 && (
@@ -592,72 +739,103 @@ export const PatientForm: React.FC<PatientFormProps> = ({
                     )}
                   </div>
 
-                  <div className="relative flex items-center">
-                    <input
-                      ref={nameInputRef}
-                      id="patient-name-input"
-                      type="text"
-                      autoComplete="off"
-                      value={patient.fullName}
-                      onChange={(e) => {
-                        const val = normalizeLiveInput(e.target.value);
-                        setPatient((prev) => ({ ...prev, fullName: val }));
-                        setShowPatientDropdown(true);
-                        setActivePatientMatchIdx(-1);
-                      }}
-                      onBlur={() => setPatient((prev) => ({ ...prev, fullName: capitalizeProperly(prev.fullName) }))}
-                      onFocus={() => setShowPatientDropdown(true)}
-                      onKeyDown={(e) => {
-                        if (showPatientDropdown && suggestedPatients.length > 0) {
-                          if (e.key === 'ArrowDown') {
-                            e.preventDefault();
-                            setActivePatientMatchIdx((prev) => (prev + 1) % suggestedPatients.length);
-                            return;
+                  <div className="relative flex items-center gap-1.5">
+                    <div className="relative flex-1 flex items-center">
+                      <input
+                        ref={nameInputRef}
+                        id="patient-name-input"
+                        type="text"
+                        autoComplete="off"
+                        value={patient.fullName}
+                        onChange={(e) => {
+                          const val = normalizeLiveInput(e.target.value);
+                          setPatient((prev) => ({ ...prev, fullName: val }));
+                          setShowPatientDropdown(true);
+                          setActivePatientMatchIdx(val.trim().length >= 2 ? 0 : -1);
+                        }}
+                        onBlur={() => setPatient((prev) => ({ ...prev, fullName: capitalizeProperly(prev.fullName) }))}
+                        onFocus={() => setShowPatientDropdown(true)}
+                        onKeyDown={(e) => {
+                          if (showPatientDropdown && suggestedPatients.length > 0) {
+                            if (e.key === 'ArrowDown') {
+                              e.preventDefault();
+                              setActivePatientMatchIdx((prev) => (prev + 1) % suggestedPatients.length);
+                              return;
+                            }
+                            if (e.key === 'ArrowUp') {
+                              e.preventDefault();
+                              setActivePatientMatchIdx((prev) => (prev <= 0 ? suggestedPatients.length - 1 : prev - 1));
+                              return;
+                            }
+                            if (
+                              e.key === 'Enter' &&
+                              activePatientMatchIdx >= 0 &&
+                              suggestedPatients[activePatientMatchIdx] &&
+                              patient.fullName.trim().length >= 2
+                            ) {
+                              e.preventDefault();
+                              handleSelectSuggestedPatient(suggestedPatients[activePatientMatchIdx].patient);
+                              setActivePatientMatchIdx(-1);
+                              focusFieldById('patient-age-input');
+                              return;
+                            }
+                            if (e.key === 'Tab') {
+                              // Tab always shifts directly to next field without trapping in dropdown
+                              setShowPatientDropdown(false);
+                              return;
+                            }
+                            if (e.key === 'Escape') {
+                              setShowPatientDropdown(false);
+                              return;
+                            }
                           }
-                          if (e.key === 'ArrowUp') {
+                          if (e.key === 'Enter') {
                             e.preventDefault();
-                            setActivePatientMatchIdx((prev) => (prev <= 0 ? suggestedPatients.length - 1 : prev - 1));
-                            return;
-                          }
-                          if (e.key === 'Enter' && activePatientMatchIdx >= 0 && suggestedPatients[activePatientMatchIdx]) {
-                            e.preventDefault();
-                            handleSelectSuggestedPatient(suggestedPatients[activePatientMatchIdx].patient);
-                            setActivePatientMatchIdx(-1);
-                            focusFieldById('patient-doctor-input');
-                            return;
-                          }
-                          if (e.key === 'Escape') {
                             setShowPatientDropdown(false);
-                            return;
+                            focusFieldById('patient-age-input');
                           }
+                        }}
+                        placeholder={isMr ? 'उदा. रुग्णाचे नाव...' : 'e.g. Patient name...'}
+                        className={`w-full ${isNarrowProCol ? 'min-h-[34px] px-2.5 py-1 text-sm rounded-lg' : 'min-h-[44px] px-3.5 py-2 text-base sm:text-[17px] rounded-xl'} bg-white border font-bold text-[#263746] transition focus:ring-2 focus:ring-[#1D4ED8] focus:outline-none ${
+                          matchedPatientReports.length > 0 ? 'border-[#1D4ED8] bg-[#EFF6FF]/40 pr-20' : 'border-[#CBD5E1]'
+                        }`}
+                      />
+                      {matchedPatientReports.length > 0 && (
+                        <button
+                          type="button"
+                          tabIndex={-1}
+                          onClick={() => setShowPatientHistoryModal(true)}
+                          className={`absolute right-1 ${isNarrowProCol ? 'min-h-[26px] px-2 py-0.5 text-xs' : 'min-h-[34px] px-2.5 py-1 text-sm'} bg-[#1D4ED8] hover:bg-blue-800 text-white rounded-md font-bold cursor-pointer`}
+                        >
+                          {isMr ? 'हिस्टरी' : 'History'}
+                        </button>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      onClick={() => {
+                        if (patient.fullName.trim()) {
+                          setPatient((prev) => ({ ...prev, fullName: '' }));
                         }
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          setShowPatientDropdown(false);
-                          focusFieldById(isRegGuided ? 'patient-age-input' : 'patient-doctor-input');
-                        }
+                        setShowPatientDropdown(true);
+                        nameInputRef.current?.focus();
                       }}
-                      placeholder={isMr ? 'उदा. गणेश तुकाराम शिंदे (टाईप करून शोधा)' : 'e.g. Ramesh Patil'}
-                      className={`w-full min-h-[44px] px-3.5 py-2 bg-white border rounded-xl text-base sm:text-[17px] font-bold text-[#263746] transition focus:ring-2 focus:ring-[#1D4ED8] focus:outline-none ${
-                        matchedPatientReports.length > 0 ? 'border-[#1D4ED8] bg-[#EFF6FF]/40 pr-24' : 'border-[#CBD5E1]'
-                      }`}
-                    />
-                    {matchedPatientReports.length > 0 && (
-                      <button
-                        type="button"
-                        tabIndex={-1}
-                        onClick={() => setShowPatientHistoryModal(true)}
-                        className="absolute right-1.5 min-h-[34px] px-2.5 py-1 bg-[#1D4ED8] hover:bg-blue-800 text-white rounded-lg text-sm font-bold cursor-pointer"
-                      >
-                        {isMr ? 'हिस्टरी' : 'History'}
-                      </button>
-                    )}
+                      className={`${isNarrowProCol ? 'min-h-[34px] min-w-[34px] px-2 rounded-lg' : 'min-h-[44px] min-w-[40px] px-2.5 rounded-xl'} flex items-center justify-center bg-white hover:bg-[#F1F5F9] text-[#17324D] border border-[#CBD5E1] transition cursor-pointer shrink-0`}
+                      title={
+                        isMr
+                          ? 'नाव संपादित करा किंवा रिकामे करून नवीन टाइप करा'
+                          : 'Edit or clear patient name'
+                      }
+                    >
+                      <Pencil className="w-3.5 h-3.5 text-[#0F766E]" />
+                    </button>
                   </div>
 
                   {showPatientDropdown && suggestedPatients.length > 0 && (
                     <div className="absolute left-0 right-0 top-full mt-1.5 z-30 bg-white border-2 border-[#CBD5E1] rounded-xl shadow-2xl overflow-hidden divide-y divide-[#E9EEF2] animate-in fade-in max-h-64 overflow-y-auto">
                       <div className="px-3.5 py-2 bg-[#F1F5F9] text-sm font-bold text-[#263746] flex items-center justify-between">
-                        <span>{isMr ? 'पूर्वी नोंदवलेले रुग्ण (↑↓ व Enter ने निवडा):' : 'Saved patients (↑↓ & Enter):'}</span>
+                        <span>{isMr ? 'पूर्वी नोंदवलेले रुग्ण (↑↓ व Tab/Enter ने निवडा):' : 'Saved patients (↑↓ & Tab/Enter):'}</span>
                         <button
                           type="button"
                           onClick={() => setShowPatientDropdown(false)}
@@ -705,14 +883,18 @@ export const PatientForm: React.FC<PatientFormProps> = ({
 
               {/* Field 3: Age & DOB */}
               {(!isRegGuided || regGuidedStep === 1) && (
-                <div className={`${isRegDual ? 'sm:col-span-7' : 'sm:col-span-4'} space-y-1.5`}>
+                <div className={`${isRegDual ? 'sm:col-span-12' : isNarrowProCol ? 'sm:col-span-5' : 'sm:col-span-4'} ${isNarrowProCol ? 'space-y-1' : 'space-y-1.5'}`}>
                   <div className="flex items-center justify-between gap-2">
-                    <label className="font-bold text-[#263746] text-[15px] sm:text-base block">
-                      {isMr ? '३. वय (Age) / जन्मतारीख' : '3. Age / DOB'}
+                    <label className={`font-bold text-[#263746] block ${isNarrowProCol ? 'text-xs' : 'text-[15px] sm:text-base'}`}>
+                      {isNarrowProCol ? (isMr ? '२. वय (Age)' : '2. Age') : isMr ? '२. वय / जन्मतारीख' : '2. Age / DOB'}
                     </label>
-                    {patient.dob && <span className="text-sm text-[#0F766E] font-mono font-bold">DOB: {patient.dob}</span>}
+                    {patient.dob && !isNarrowProCol && (
+                      <span className="text-sm text-[#0F766E] font-mono font-bold">
+                        DOB: {formatIsoToDMY(patient.dob)}
+                      </span>
+                    )}
                   </div>
-                  <div className="flex gap-1.5">
+                  <div className="flex gap-1">
                     <input
                       id="patient-age-input"
                       type="number"
@@ -720,38 +902,41 @@ export const PatientForm: React.FC<PatientFormProps> = ({
                       max="125"
                       value={patient.age}
                       onChange={(e) => setPatient((prev) => ({ ...prev, age: e.target.value }))}
-                      onKeyDown={(e) => handleFieldKeyNav(e, 'patient-date-input', 'patient-doctor-input')}
-                      placeholder="45"
-                      className="w-20 min-h-[44px] px-2 py-1.5 text-center bg-white border border-[#CBD5E1] rounded-xl text-base sm:text-[17px] font-bold text-[#263746] focus:ring-2 focus:ring-[#1D4ED8]"
+                      onKeyDown={(e) => handleFieldKeyNav(e, 'patient-gender-male', 'patient-name-input')}
+                      placeholder=".."
+                      className={`${isNarrowProCol ? 'w-14 min-h-[34px] px-1.5 py-1 text-sm rounded-lg' : 'w-20 min-h-[44px] px-2 py-1.5 text-base sm:text-[17px] rounded-xl'} text-center bg-white border border-[#CBD5E1] font-bold text-[#263746] focus:ring-2 focus:ring-[#1D4ED8]`}
                     />
                     <select
                       value={patient.ageUnit}
                       onChange={(e) => setPatient((prev) => ({ ...prev, ageUnit: e.target.value as any }))}
-                      className="w-24 min-h-[44px] px-2 py-1.5 bg-white border border-[#CBD5E1] rounded-xl text-base font-semibold text-[#263746] cursor-pointer"
+                      className={`${isNarrowProCol ? 'flex-1 min-h-[34px] px-1.5 py-1 text-xs rounded-lg' : 'w-24 min-h-[44px] px-2 py-1.5 text-base rounded-xl'} bg-white border border-[#CBD5E1] font-semibold text-[#263746] cursor-pointer focus:ring-2 focus:ring-[#1D4ED8]`}
                     >
                       <option value="years">{isMr ? 'वर्षे' : 'Yrs'}</option>
                       <option value="months">{isMr ? 'महिने' : 'Mths'}</option>
                       <option value="days">{isMr ? 'दिवस' : 'Days'}</option>
                     </select>
-                    <input
-                      type="date"
-                      value={patient.dob || ''}
-                      onChange={(e) => handleDobChange(e.target.value)}
-                      title={isMr ? 'जन्मतारीख टाकल्यास वय आपोआप मोजले जाईल' : 'DOB (Auto-calculates age)'}
-                      className="flex-1 min-h-[44px] px-2 py-1.5 bg-white border border-[#CBD5E1] rounded-xl text-sm sm:text-base text-[#263746] font-mono"
-                    />
+                    {!isNarrowProCol && (
+                      <DateInputDMY
+                        value={patient.dob || ''}
+                        onChange={handleDobChange}
+                        language={language}
+                        allowClear={true}
+                        title={isMr ? 'जन्मतारीख (DD-MM-YYYY)' : 'DOB (DD-MM-YYYY)'}
+                        className="flex-1 min-w-[140px]"
+                      />
+                    )}
                   </div>
                 </div>
               )}
 
-              {/* Field 6: Gender */}
+              {/* Field 3: Gender — ALL 3 buttons directly Tab-reachable (Male -> Female -> Other -> Doctor) */}
               {(!isRegGuided || regGuidedStep === 1) && (
-                <div className={`${isRegDual ? 'sm:col-span-5' : 'sm:col-span-3'} space-y-1.5`}>
-                  <label className="font-bold text-[#263746] text-[15px] sm:text-base block">
-                    {isMr ? '६. लिंग (Gender)' : 'Gender'}
+                <div className={`${isRegDual ? 'sm:col-span-6' : isNarrowProCol ? 'sm:col-span-7' : 'sm:col-span-3'} ${isNarrowProCol ? 'space-y-1' : 'space-y-1.5'}`}>
+                  <label className={`font-bold text-[#263746] block ${isNarrowProCol ? 'text-xs' : 'text-[15px] sm:text-base'}`}>
+                    {isNarrowProCol ? (isMr ? '३. लिंग (Gender)' : '3. Gender') : isMr ? '३. लिंग (Gender)' : '3. Gender'}
                   </label>
                   <div
-                    className="grid grid-cols-3 gap-1 bg-[#E2E8F0] p-1 rounded-xl border border-[#CBD5E1]"
+                    className={`grid grid-cols-3 gap-1 bg-[#E2E8F0] border border-[#CBD5E1] ${isNarrowProCol ? 'p-0.5 rounded-lg' : 'p-1 rounded-xl'}`}
                     onKeyDown={(e) => {
                       const opts: Array<'Male' | 'Female' | 'Other'> = ['Male', 'Female', 'Other'];
                       const currIdx = opts.indexOf(patient.gender);
@@ -770,9 +955,9 @@ export const PatientForm: React.FC<PatientFormProps> = ({
                       } else if (e.key === 'o' || e.key === 'O') {
                         e.preventDefault();
                         setPatient((prev) => ({ ...prev, gender: 'Other' }));
-                      } else if (e.key === 'Enter' || e.key === 'ArrowDown') {
+                      } else if (e.key === 'Enter') {
                         e.preventDefault();
-                        focusFieldById('patient-date-input');
+                        focusFieldById('patient-doctor-input');
                       }
                     }}
                   >
@@ -783,12 +968,12 @@ export const PatientForm: React.FC<PatientFormProps> = ({
                       return (
                         <button
                           key={g}
-                          id={g === 'Male' ? 'patient-gender-male' : undefined}
+                          id={g === 'Male' ? 'patient-gender-male' : g === 'Female' ? 'patient-gender-female' : 'patient-gender-other'}
                           type="button"
-                          tabIndex={isSelected ? 0 : -1}
+                          tabIndex={0}
                           onClick={() => setPatient((prev) => ({ ...prev, gender: g }))}
                           title={fullName}
-                          className={`min-h-[38px] py-1.5 px-2 text-sm sm:text-base font-bold rounded-lg transition cursor-pointer text-center ${
+                          className={`${isNarrowProCol ? 'min-h-[30px] py-0.5 px-1.5 text-xs rounded-md' : 'min-h-[38px] py-1.5 px-2 text-sm sm:text-base rounded-lg'} font-bold transition cursor-pointer text-center focus:outline-none focus:ring-2 focus:ring-[#1D4ED8] focus:ring-offset-1 ${
                             isSelected ? 'bg-[#17324D] text-white shadow-xs' : 'text-[#263746] hover:bg-white'
                           }`}
                         >
@@ -811,27 +996,35 @@ export const PatientForm: React.FC<PatientFormProps> = ({
             >
               {/* Field 2: Referring Doctor */}
               {(!isRegGuided || regGuidedStep === 2) && (
-                <div ref={doctorDropdownWrapRef} className={`${isRegDual ? 'sm:col-span-12' : 'sm:col-span-6'} space-y-1.5 relative`}>
+                <div ref={doctorDropdownWrapRef} className={`${isRegDual || isNarrowProCol ? 'sm:col-span-12' : 'sm:col-span-6'} ${isNarrowProCol ? 'space-y-1' : 'space-y-1.5'} relative`}>
                   <div className="flex items-center justify-between gap-2">
-                    <label className="font-bold text-[#263746] text-[15px] sm:text-base flex items-center gap-1.5">
-                      <Stethoscope className="w-4 h-4 text-[#0F766E]" />
-                      <span>{isMr ? '२. डॉक्टर नाव (Referring Doctor)' : 'Referring Doctor'}</span>
+                    <label className={`font-bold text-[#263746] flex items-center gap-1.5 ${isNarrowProCol ? 'text-xs' : 'text-[15px] sm:text-base'}`}>
+                      <Stethoscope className="w-3.5 h-3.5 text-[#0F766E]" />
+                      <span>{isMr ? '२. डॉक्टर नाव (Referring Doctor)' : '2. Referring Doctor'}</span>
                     </label>
-                    <button
-                      type="button"
-                      tabIndex={-1}
-                      onClick={() => setShowDoctorManagerModal(true)}
-                      className="inline-flex items-center gap-1.5 text-sm text-[#0F766E] hover:text-[#115E59] font-bold bg-white px-2.5 py-1 rounded-lg border border-[#0F766E]/40 transition cursor-pointer"
-                      title={isMr ? 'डॉक्टरांचे नाव सेट करा व यादी व्यवस्थापित करा' : 'Manage doctor list'}
-                    >
-                      <Settings className="w-3.5 h-3.5" />
-                      <span>{isMr ? 'डॉक्टर यादी' : 'Manage'}</span>
-                    </button>
+                    <div className="flex items-center gap-1.5">
+                      {inlineDocFeedback && (
+                        <span className="text-[11px] font-bold text-[#166534] bg-[#DCFCE7] px-1.5 py-0.5 rounded">
+                          {inlineDocFeedback}
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        tabIndex={-1}
+                        onClick={() => setShowDoctorManagerModal(true)}
+                        className={`inline-flex items-center gap-1 text-[#0F766E] hover:text-[#115E59] font-bold bg-white border border-[#0F766E]/40 transition cursor-pointer ${isNarrowProCol ? 'text-[11px] px-2 py-0.5 rounded-md' : 'text-sm px-2.5 py-1 rounded-lg'}`}
+                        title={isMr ? 'डॉक्टरांचे नाव सेट करा व यादी व्यवस्थापित करा' : 'Manage doctor list'}
+                      >
+                        <Settings className="w-3 h-3" />
+                        <span>{isMr ? 'डॉक्टर यादी' : 'Manage'}</span>
+                      </button>
+                    </div>
                   </div>
 
-                  <div className="flex flex-wrap sm:flex-nowrap items-center gap-1.5">
-                    <div className="relative flex-1 min-w-[180px]">
+                  <div className="flex items-center gap-1">
+                    <div className="relative flex-1 min-w-[140px]">
                       <input
+                        ref={doctorInputRef}
                         id="patient-doctor-input"
                         type="text"
                         autoComplete="off"
@@ -843,11 +1036,15 @@ export const PatientForm: React.FC<PatientFormProps> = ({
                             referringDoctor: val,
                             isSelfPatient: isDoctorSelf(val),
                           }));
+                          setConfirmInlineRemoveDoc(false);
                           setShowDoctorDropdown(true);
-                          setActiveDoctorMatchIdx(-1);
+                          setActiveDoctorMatchIdx(0);
                         }}
                         onBlur={() => setPatient((prev) => ({ ...prev, referringDoctor: capitalizeProperly(prev.referringDoctor) }))}
-                        onFocus={() => setShowDoctorDropdown(true)}
+                        onFocus={() => {
+                          setShowDoctorDropdown(true);
+                          setActiveDoctorMatchIdx(0);
+                        }}
                         onKeyDown={(e) => {
                           if (showDoctorDropdown && filteredDoctors.length > 0) {
                             if (e.key === 'ArrowDown') {
@@ -860,11 +1057,20 @@ export const PatientForm: React.FC<PatientFormProps> = ({
                               setActiveDoctorMatchIdx((prev) => (prev <= 0 ? filteredDoctors.length - 1 : prev - 1));
                               return;
                             }
-                            if (e.key === 'Enter' && activeDoctorMatchIdx >= 0 && filteredDoctors[activeDoctorMatchIdx]) {
+                            if (
+                              e.key === 'Enter' &&
+                              activeDoctorMatchIdx >= 0 &&
+                              filteredDoctors[activeDoctorMatchIdx]
+                            ) {
                               e.preventDefault();
                               handleSelectDoctor(filteredDoctors[activeDoctorMatchIdx]);
-                              setActiveDoctorMatchIdx(-1);
-                              focusFieldById('patient-age-input');
+                              setActiveDoctorMatchIdx(0);
+                              focusFieldById('patient-date-input');
+                              return;
+                            }
+                            if (e.key === 'Tab') {
+                              // Direct shift to Date field
+                              setShowDoctorDropdown(false);
                               return;
                             }
                             if (e.key === 'Escape') {
@@ -875,19 +1081,104 @@ export const PatientForm: React.FC<PatientFormProps> = ({
                           if (e.key === 'Enter') {
                             e.preventDefault();
                             setShowDoctorDropdown(false);
-                            focusFieldById('patient-age-input');
+                            focusFieldById('patient-date-input');
                           }
                         }}
-                        placeholder={isMr ? 'उदा. डॉ. आनंद जोशी / Self' : 'e.g. Dr. Sharma / Self'}
-                        className="w-full min-h-[44px] px-3.5 py-2 bg-white border border-[#CBD5E1] rounded-xl text-base font-semibold text-[#263746] focus:ring-2 focus:ring-[#1D4ED8]"
+                        placeholder={isMr ? 'उदा. डॉक्टर नाव / Self...' : 'e.g. Doctor name / Self...'}
+                        className={`w-full ${isNarrowProCol ? 'min-h-[34px] px-2.5 py-1 text-sm rounded-lg' : 'min-h-[44px] px-3.5 py-2 text-base rounded-xl'} bg-white border border-[#CBD5E1] font-semibold text-[#263746] focus:ring-2 focus:ring-[#1D4ED8]`}
                       />
                     </div>
+
+                    {/* Inline Edit / Clear Doctor */}
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      onClick={() => {
+                        setConfirmInlineRemoveDoc(false);
+                        setPatient((prev) => ({ ...prev, referringDoctor: '', isSelfPatient: false }));
+                        setShowDoctorDropdown(true);
+                        setActiveDoctorMatchIdx(0);
+                        doctorInputRef.current?.focus();
+                      }}
+                      className={`${isNarrowProCol ? 'min-h-[34px] min-w-[32px] px-1.5 rounded-lg' : 'min-h-[44px] min-w-[40px] px-2 rounded-xl'} flex items-center justify-center bg-white hover:bg-[#F1F5F9] text-[#17324D] border border-[#CBD5E1] transition cursor-pointer shrink-0`}
+                      title={isMr ? 'डॉक्टर नाव बदला / रिकामे करून शोधा' : 'Edit / clear doctor name'}
+                    >
+                      <Pencil className="w-3.5 h-3.5 text-[#0F766E]" />
+                    </button>
+
+                    {/* Inline Quick Add (+) Doctor */}
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      onClick={() => {
+                        if (!patient.referringDoctor.trim() || isDoctorSelf(patient.referringDoctor)) {
+                          setShowDoctorManagerModal(true);
+                          return;
+                        }
+                        handleQuickSaveTypedDoctor();
+                      }}
+                      className={`${isNarrowProCol ? 'min-h-[34px] min-w-[32px] px-1.5 rounded-lg' : 'min-h-[44px] min-w-[40px] px-2.5 rounded-xl'} flex items-center justify-center border font-bold transition cursor-pointer shrink-0 ${
+                        patient.referringDoctor.trim() &&
+                        !isDoctorSelf(patient.referringDoctor) &&
+                        !currentDoctorSaved
+                          ? 'bg-[#0F766E] hover:bg-[#115E59] text-white border-[#0F766E]'
+                          : 'bg-[#E6F4F1] hover:bg-[#CCFBF1] text-[#0F766E] border-[#0F766E]/40'
+                      }`}
+                      title={
+                        patient.referringDoctor.trim() && !isDoctorSelf(patient.referringDoctor) && !currentDoctorSaved
+                          ? isMr
+                            ? `"${patient.referringDoctor}" यादीत झटपट सेव्ह करा (+)`
+                            : `Quick-save "${patient.referringDoctor}" (+)`
+                          : isMr
+                            ? 'नवीन डॉक्टर जोडा (+)'
+                            : 'Add new doctor (+)'
+                      }
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                    </button>
+
+                    {/* Inline Quick Remove (-) Doctor */}
+                    {patient.referringDoctor.trim() && !isDoctorSelf(patient.referringDoctor) && currentDoctorSaved && (
+                      confirmInlineRemoveDoc ? (
+                        <div className="flex items-center gap-1 bg-[#FEE2E2] border border-[#FCA5A5] px-1 py-0.5 rounded-lg shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              handleDeleteDoctor(patient.referringDoctor);
+                              setConfirmInlineRemoveDoc(false);
+                              setInlineDocFeedback(isMr ? '✓ हटवले' : '✓ Removed');
+                              window.setTimeout(() => setInlineDocFeedback(null), 2000);
+                            }}
+                            className="min-h-[28px] px-1.5 text-[11px] font-black text-[#B91C1C] cursor-pointer"
+                          >
+                            {isMr ? 'हटवा?' : 'Del?'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmInlineRemoveDoc(false)}
+                            className="min-h-[28px] px-1 text-[11px] font-bold text-[#263746] cursor-pointer"
+                          >
+                            ✕
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          tabIndex={-1}
+                          onClick={() => setConfirmInlineRemoveDoc(true)}
+                          className={`${isNarrowProCol ? 'min-h-[34px] min-w-[32px] px-1.5 rounded-lg' : 'min-h-[44px] min-w-[40px] px-2 rounded-xl'} flex items-center justify-center bg-[#FEE2E2]/60 hover:bg-[#FEE2E2] text-[#B91C1C] border border-[#FCA5A5] transition cursor-pointer shrink-0`}
+                          title={isMr ? 'हा डॉक्टर यादीतून काढा (-)' : 'Remove active doctor from list (-)'}
+                        >
+                          <Minus className="w-3.5 h-3.5" />
+                        </button>
+                      )
+                    )}
                   </div>
 
                   {showDoctorDropdown && filteredDoctors.length > 0 && (
                     <div className="absolute left-0 right-0 top-full mt-1.5 z-30 bg-white border-2 border-[#CBD5E1] rounded-xl shadow-2xl overflow-hidden divide-y divide-[#E9EEF2] max-h-56 overflow-y-auto animate-in fade-in">
                       <div className="px-3.5 py-2 bg-[#F1F5F9] text-sm font-bold text-[#263746] flex items-center justify-between">
-                        <span>{isMr ? 'नोंदवलेले डॉक्टर (↑↓ व Enter ने निवडा):' : 'Saved Doctors (↑↓ & Enter):'}</span>
+                        <span>{isMr ? 'नोंदवलेले डॉक्टर (↑↓ व Tab/Enter ने निवडा):' : 'Saved Doctors (↑↓ & Tab/Enter):'}</span>
                         <button
                           type="button"
                           onClick={() => setShowDoctorDropdown(false)}
@@ -917,33 +1208,34 @@ export const PatientForm: React.FC<PatientFormProps> = ({
                 </div>
               )}
 
-              {/* Field 4: Date */}
+              {/* Field 5: Date (Always DD-MM-YYYY, Tab shifts directly to Mobile) */}
               {(!isRegGuided || regGuidedStep === 2) && (
-                <div className={`${isRegDual ? 'sm:col-span-6' : 'sm:col-span-3'} space-y-1.5`}>
-                  <label className="font-bold text-[#263746] text-[15px] sm:text-base flex items-center gap-1.5">
-                    <Calendar className="w-4 h-4 text-[#4B5563]" />
-                    <span>{isMr ? '४. तारीख (Date)' : 'Date'}</span>
+                <div className={`${isRegDual ? 'sm:col-span-6' : isNarrowProCol ? 'sm:col-span-5' : 'sm:col-span-3'} ${isNarrowProCol ? 'space-y-1' : 'space-y-1.5'}`}>
+                  <label className={`font-bold text-[#263746] flex items-center gap-1 ${isNarrowProCol ? 'text-xs' : 'text-[15px] sm:text-base'}`}>
+                    <Calendar className="w-3.5 h-3.5 text-[#4B5563]" />
+                    <span>{isMr ? '५. तारीख (DD-MM-YYYY)' : '5. Date (DD-MM-YYYY)'}</span>
                   </label>
-                  <input
+                  <DateInputDMY
                     id="patient-date-input"
-                    type="date"
                     value={patient.sampleCollectionDate}
-                    onChange={(e) => setPatient((prev) => ({ ...prev, sampleCollectionDate: e.target.value, reportDate: e.target.value }))}
-                    onKeyDown={(e) => handleFieldKeyNav(e, 'patient-mobile-input', 'patient-age-input')}
-                    className="w-full min-h-[44px] px-3 py-1.5 bg-white border border-[#CBD5E1] rounded-xl text-base font-semibold text-[#263746] focus:ring-2 focus:ring-[#1D4ED8]"
+                    onChange={(iso) => setPatient((prev) => ({ ...prev, sampleCollectionDate: iso, reportDate: iso }))}
+                    onEnterOrAdvance={() => focusFieldById('patient-mobile-input')}
+                    language={language}
+                    compact={isNarrowProCol}
+                    className="w-full"
                   />
                 </div>
               )}
 
-              {/* Field 5: Mobile */}
+              {/* Field 6: Mobile */}
               {(!isRegGuided || regGuidedStep === 2) && (
-                <div className={`${isRegDual ? 'sm:col-span-6' : 'sm:col-span-3'} space-y-1.5`}>
+                <div className={`${isRegDual ? 'sm:col-span-12' : isNarrowProCol ? 'sm:col-span-7' : 'sm:col-span-3'} ${isNarrowProCol ? 'space-y-1' : 'space-y-1.5'}`}>
                   <div className="flex items-center justify-between gap-1">
-                    <label className="font-bold text-[#263746] text-[15px] sm:text-base flex items-center gap-1.5">
-                      <Phone className="w-4 h-4 text-[#4B5563]" />
-                      <span>{isMr ? '५. मोबाईल (Mobile)' : 'Mobile'}</span>
+                    <label className={`font-bold text-[#263746] flex items-center gap-1 ${isNarrowProCol ? 'text-xs' : 'text-[15px] sm:text-base'}`}>
+                      <Phone className="w-3.5 h-3.5 text-[#4B5563]" />
+                      <span>{isMr ? '६. मोबाईल (Mobile)' : '6. Mobile'}</span>
                     </label>
-                    <span className="text-sm text-[#4B5563] font-semibold">{isMr ? '(फक्त लॅब)' : '(Lab only)'}</span>
+                    <span className="text-[11px] text-[#4B5563] font-semibold">{isMr ? '(फक्त लॅब)' : '(Lab only)'}</span>
                   </div>
                   <input
                     id="patient-mobile-input"
@@ -951,8 +1243,8 @@ export const PatientForm: React.FC<PatientFormProps> = ({
                     value={patient.contact}
                     onChange={(e) => setPatient((prev) => ({ ...prev, contact: e.target.value }))}
                     onKeyDown={(e) => handleFieldKeyNav(e, 'ADVANCE_STAGE', 'patient-date-input')}
-                    placeholder="98XXXXXXXX (Enter → पुढे)"
-                    className="w-full min-h-[44px] px-3.5 py-2 bg-white border border-[#CBD5E1] rounded-xl text-base font-semibold text-[#263746] focus:ring-2 focus:ring-[#1D4ED8]"
+                    placeholder="98xxxxxxxx"
+                    className={`w-full ${isNarrowProCol ? 'min-h-[34px] px-2.5 py-1 text-sm rounded-lg' : 'min-h-[44px] px-3.5 py-2 text-base rounded-xl'} bg-white border border-[#CBD5E1] font-semibold text-[#263746] focus:ring-2 focus:ring-[#1D4ED8]`}
                     title={isMr ? 'मोबाईल नंबर भरा; Enter दाबल्यास पुढील टप्प्यावर जाता येते' : 'Mobile (Press Enter to continue)'}
                   />
                 </div>
@@ -960,12 +1252,12 @@ export const PatientForm: React.FC<PatientFormProps> = ({
 
               {/* Secondary Toggle */}
               {!isRegGuided && (
-                <div className="sm:col-span-12 pt-2 flex flex-wrap items-center justify-between gap-2 border-t border-[#D4DEE6]">
+                <div className={`sm:col-span-12 flex flex-wrap items-center justify-between gap-2 border-t border-[#D4DEE6] ${isNarrowProCol ? 'pt-1.5' : 'pt-2'}`}>
                   <button
                     type="button"
                     tabIndex={-1}
                     onClick={() => setShowSecondaryPatientInfo((prev) => !prev)}
-                    className="min-h-[42px] inline-flex items-center gap-2 text-sm sm:text-base font-bold text-[#1D4ED8] hover:text-blue-900 bg-[#EFF6FF] hover:bg-blue-100 px-3.5 py-2 rounded-xl border border-[#1D4ED8]/30 transition cursor-pointer"
+                    className={`${isNarrowProCol ? 'min-h-[28px] px-2.5 py-1 text-xs rounded-lg' : 'min-h-[42px] px-3.5 py-2 text-sm sm:text-base rounded-xl'} inline-flex items-center gap-1.5 font-bold text-[#1D4ED8] hover:text-blue-900 bg-[#EFF6FF] hover:bg-blue-100 border border-[#1D4ED8]/30 transition cursor-pointer`}
                   >
                     <span>
                       {showSecondaryPatientInfo
@@ -973,19 +1265,36 @@ export const PatientForm: React.FC<PatientFormProps> = ({
                           ? '▲ कमी माहिती दाखवा'
                           : '▲ Show Less'
                         : isMr
-                        ? '▼ + सॅम्पल प्रकार, व्हिजिट फी, वर्गवारी व क्लिनिकल नोट्स (Clinical Notes)'
-                        : '▼ + Sample, Visit Fee & Clinical Notes (Optional)'}
+                        ? '▼ + सॅम्पल, जन्मतारीख, व्हिजिट फी व नोट्स'
+                        : '▼ + DOB, Sample, Visit Fee & Notes'}
                     </span>
                   </button>
-                  <span className="text-sm text-[#4B5563] font-medium hidden sm:inline">
-                    {isMr ? '⌨️ Enter ने पुढील बॉक्सवर जा' : '⌨️ Press Enter to advance'}
-                  </span>
+                  {!isNarrowProCol && (
+                    <span className="text-sm text-[#4B5563] font-medium hidden sm:inline">
+                      {isMr ? '⌨️ Enter ने पुढील बॉक्सवर जा' : '⌨️ Press Enter to advance'}
+                    </span>
+                  )}
                 </div>
               )}
 
               {/* Secondary Details (Fields 7-12) */}
               {((!isRegGuided && showSecondaryPatientInfo) || (isRegGuided && regGuidedStep === 3)) && (
                 <>
+                  {isNarrowProCol && (
+                    <div className="sm:col-span-6 space-y-1 animate-in fade-in">
+                      <label className="font-bold text-[#263746] text-xs block truncate">
+                        {isMr ? 'जन्मतारीख (DD-MM-YYYY)' : 'DOB (DD-MM-YYYY)'}
+                      </label>
+                      <DateInputDMY
+                        value={patient.dob || ''}
+                        onChange={handleDobChange}
+                        language={language}
+                        compact={true}
+                        allowClear={true}
+                        className="w-full"
+                      />
+                    </div>
+                  )}
                   {/* Category */}
                   <div className="sm:col-span-3 space-y-1.5 animate-in fade-in">
                     <label className="font-bold text-[#263746] text-[15px] block truncate">
@@ -1097,19 +1406,21 @@ export const PatientForm: React.FC<PatientFormProps> = ({
                         <option value="Completed">Completed (पूर्ण)</option>
                         <option value="Rejected">Rejected (नाकारलेले)</option>
                       </select>
-                      <input
-                        type="date"
+                      <DateInputDMY
                         value={patient.sampleReceivedDate || patient.sampleCollectionDate}
-                        onChange={(e) => setPatient((prev) => ({ ...prev, sampleReceivedDate: e.target.value }))}
-                        title={isMr ? 'सॅम्पल लॅबमध्ये प्राप्त तारीख (Received Date)' : 'Sample Received Date'}
-                        className="min-h-[42px] px-3 py-1.5 bg-white border border-[#CBD5E1] rounded-xl text-base font-mono text-[#263746]"
+                        onChange={(iso) => setPatient((prev) => ({ ...prev, sampleReceivedDate: iso }))}
+                        title={isMr ? 'सॅम्पल लॅबमध्ये प्राप्त तारीख (DD-MM-YYYY)' : 'Sample Received Date (DD-MM-YYYY)'}
+                        language={language}
+                        compact={true}
+                        className="w-36"
                       />
-                      <input
-                        type="date"
+                      <DateInputDMY
                         value={patient.reportDate || patient.sampleCollectionDate}
-                        onChange={(e) => setPatient((prev) => ({ ...prev, reportDate: e.target.value }))}
-                        title={isMr ? 'रिपोर्ट तारीख (Report Date)' : 'Report Date'}
-                        className="min-h-[42px] px-3 py-1.5 bg-white border border-[#CBD5E1] rounded-xl text-base font-mono text-[#263746]"
+                        onChange={(iso) => setPatient((prev) => ({ ...prev, reportDate: iso }))}
+                        title={isMr ? 'रिपोर्ट तारीख (DD-MM-YYYY)' : 'Report Date (DD-MM-YYYY)'}
+                        language={language}
+                        compact={true}
+                        className="w-36"
                       />
                       <button
                         type="button"
@@ -1212,7 +1523,7 @@ export const PatientForm: React.FC<PatientFormProps> = ({
       )}
 
       {/* Tests-only compact context bar */}
-      {renderMode === 'tests-only' && (
+      {renderMode === 'tests-only' && !compactProMode && (
         <div className="bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-base">
           <div className="flex flex-wrap items-center gap-2.5">
             <span className="px-2.5 py-1 rounded-lg bg-[#17324D] text-white font-mono font-bold text-sm">
@@ -1241,8 +1552,8 @@ export const PatientForm: React.FC<PatientFormProps> = ({
 
       {/* Section 2 & 3: Test Selection (Compact / Dual / Guided) */}
       {showTestsSection && (
-        <div className={isTestDual ? 'grid grid-cols-1 lg:grid-cols-12 gap-4 items-start' : 'space-y-4'}>
-          <div className={`${isTestDual ? 'lg:col-span-7 max-h-[520px] overflow-y-auto pr-1' : ''} space-y-3.5`}>
+        <div className={isTestDual ? `grid grid-cols-1 lg:grid-cols-12 ${compactProMode ? 'gap-2' : 'gap-4'} items-start` : 'space-y-4'}>
+          <div className={`${isTestDual ? `lg:col-span-7 ${compactProMode ? 'space-y-1.5' : 'max-h-[520px] overflow-y-auto pr-1 space-y-3.5'}` : 'space-y-3.5'}`}>
             {isTestGuided && (
               <div className="flex flex-wrap items-center justify-between gap-2 bg-[#F8FAFC] p-2.5 rounded-xl border border-[#CBD5E1]">
                 <div className="flex flex-wrap items-center gap-2 text-sm sm:text-base font-bold">
@@ -1291,113 +1602,148 @@ export const PatientForm: React.FC<PatientFormProps> = ({
             )}
 
             {/* 1-Click Profiles Ribbon */}
-            {(!isTestGuided || testGuidedStep === 1) && (
-              <div className="p-3.5 bg-[#F8FAFC] rounded-xl border border-[#CBD5E1] space-y-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <Sparkles className="w-5 h-5 text-[#92400E]" />
-                    <span className="font-extrabold text-[#17324D] text-base sm:text-lg">
-                      {isMr ? '१-क्लिक संपूर्ण प्रोफाईल्स जोडा:' : '1-Click Profiles:'}
+            {(!isTestGuided || testGuidedStep === 1) && selectionCatalogFilter !== 'tests' && (
+              <div className={`bg-[#F8FAFC] rounded-xl border border-[#CBD5E1] ${compactProMode ? 'p-1.5 space-y-1' : 'p-3.5 space-y-2.5'}`}>
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <div className="flex items-center gap-1.5">
+                    <Sparkles className="w-3.5 h-3.5 text-[#92400E]" />
+                    <span className={`font-extrabold text-[#17324D] ${compactProMode ? 'text-xs' : 'text-base sm:text-lg'}`}>
+                      {isMr ? '१-क्लिक प्रोफाईल्स:' : '1-Click Profiles:'}
                     </span>
                   </div>
                   <button
                     type="button"
                     tabIndex={-1}
                     onClick={() => setShowCustomProfileModal(true)}
-                    className="min-h-[40px] flex items-center gap-1.5 px-3.5 py-1.5 bg-[#17324D] hover:bg-[#102438] text-white text-sm sm:text-base font-bold rounded-xl shadow-2xs transition cursor-pointer"
+                    className={`${compactProMode ? 'min-h-[26px] px-2 py-0.5 text-[11px] rounded-lg' : 'min-h-[36px] px-3 py-1 text-xs sm:text-sm rounded-xl'} flex items-center gap-1 bg-[#17324D] hover:bg-[#102438] text-white font-bold shadow-2xs transition cursor-pointer`}
                   >
-                    <Plus className="w-4 h-4 text-teal-300" />
-                    <span>{isMr ? 'स्वतःचे प्रोफाईल' : 'Custom Profile'}</span>
+                    <Plus className="w-3 h-3 text-teal-300" />
+                    <span>{isMr ? 'स्वतःचे प्रोफाईल' : 'Custom'}</span>
                   </button>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2">
-                  {activeProfiles.map((prof) => {
+                <div className={`flex flex-wrap items-center ${compactProMode ? 'gap-1 max-h-[82px] overflow-y-auto' : 'gap-1.5'}`}>
+                  {filteredProfiles.map((prof) => {
                     const isFullySelected = prof.testIds.length > 0 && prof.testIds.every((id) => selectedTestIds.includes(id));
                     const isPartiallySelected = !isFullySelected && prof.testIds.some((id) => selectedTestIds.includes(id));
+                    const profLabel = isMr ? prof.marathiName || prof.name : prof.name;
 
                     return (
-                      <button
+                      <div
                         key={prof.id}
-                        type="button"
-                        tabIndex={-1}
-                        onClick={() => {
-                          if (isFullySelected) {
-                            onAddTests(selectedTestIds.filter((id) => !prof.testIds.includes(id)));
-                          } else {
-                            onAddTests(Array.from(new Set([...selectedTestIds, ...prof.testIds])));
-                          }
-                        }}
-                        className={`min-h-[44px] py-2 px-3 rounded-xl border transition cursor-pointer text-left flex items-center gap-2 text-sm sm:text-base ${
+                        className={`inline-flex items-center border transition rounded-lg overflow-hidden ${
                           isFullySelected
-                            ? 'bg-[#0F766E] text-white border-[#0F766E] font-bold shadow-2xs'
+                            ? 'bg-[#0F766E] text-white border-[#0F766E] shadow-2xs'
                             : isPartiallySelected
-                            ? 'bg-[#EFF6FF] text-[#1D4ED8] border-[#1D4ED8] font-bold'
-                            : 'bg-white hover:bg-[#F1F5F9] border-[#CBD5E1] text-[#263746] font-semibold'
+                            ? 'bg-[#EFF6FF] text-[#1D4ED8] border-[#1D4ED8]'
+                            : 'bg-white hover:bg-[#F1F5F9] border-[#CBD5E1] text-[#263746]'
                         }`}
-                        title={isMr ? `${prof.description || ''} (दर: ₹${prof.packageRate})` : `${prof.description || ''} (Rate: ₹${prof.packageRate})`}
                       >
-                        <Layers className="w-4 h-4 shrink-0" />
-                        <span>{isMr ? prof.marathiName || prof.name : prof.name}</span>
-                        <span
-                          className={`text-sm font-mono px-2 py-0.5 rounded-lg font-bold ${
-                            isFullySelected ? 'bg-[#17324D] text-white' : 'bg-[#F1F5F9] text-[#17324D]'
+                        <button
+                          type="button"
+                          tabIndex={-1}
+                          onClick={() => {
+                            if (isFullySelected) {
+                              onAddTests(selectedTestIds.filter((id) => !prof.testIds.includes(id)));
+                            } else {
+                              onAddTests(Array.from(new Set([...selectedTestIds, ...prof.testIds])));
+                            }
+                          }}
+                          className={`${compactProMode ? 'min-h-[26px] py-0.5 pl-1.5 pr-1 text-xs gap-1' : 'min-h-[40px] py-1.5 pl-2.5 pr-1.5 text-sm gap-1.5'} cursor-pointer text-left flex items-center whitespace-nowrap ${
+                            isFullySelected || isPartiallySelected ? 'font-bold' : 'font-semibold'
                           }`}
+                          title={isMr ? `#${prof.displayNumber} ${prof.description || ''} (दर: ₹${prof.packageRate})` : `#${prof.displayNumber} ${prof.description || ''} (Rate: ₹${prof.packageRate})`}
                         >
-                          ₹{prof.packageRate}
-                        </span>
-                        <span
-                          className={`text-sm font-black px-1.5 py-0.5 rounded ${
-                            isFullySelected ? 'bg-white text-[#0F766E]' : 'bg-[#E2E8F0] text-[#263746]'
-                          }`}
-                        >
-                          {isFullySelected ? '✓' : '+'}
-                        </span>
-                      </button>
+                          <span
+                            className={`text-[10px] font-mono font-black px-1 rounded ${
+                              isFullySelected ? 'bg-white/20 text-white' : 'bg-[#17324D] text-white'
+                            }`}
+                          >
+                            {prof.displayNumber}
+                          </span>
+                          <span className={compactProMode ? 'truncate max-w-[130px]' : ''}>
+                            {profLabel}
+                          </span>
+                          <span
+                            className={`text-[11px] font-mono px-1 rounded font-bold tabular-nums ${
+                              isFullySelected ? 'bg-[#17324D] text-white' : 'bg-[#F1F5F9] text-[#17324D]'
+                            }`}
+                          >
+                            ₹{prof.packageRate}
+                          </span>
+                        </button>
+                        {onDeleteProfile && (
+                          <button
+                            type="button"
+                            tabIndex={-1}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setConfirmDeleteTarget({
+                                kind: 'profile',
+                                id: prof.id,
+                                label: `${prof.displayNumber}. ${profLabel}`,
+                              });
+                            }}
+                            className={`px-1 self-stretch flex items-center justify-center transition cursor-pointer ${
+                              isFullySelected
+                                ? 'hover:bg-red-600/80 text-white/80 hover:text-white'
+                                : 'text-slate-400 hover:bg-rose-100 hover:text-[#B91C1C]'
+                            }`}
+                            title={isMr ? 'हे प्रोफाईल डिलीट करा' : 'Delete profile'}
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        )}
+                      </div>
                     );
                   })}
+                  {filteredProfiles.length === 0 && (
+                    <span className="text-xs text-[#64748B] italic px-1">
+                      {isMr ? 'या शोधासाठी प्रोफाईल सापडले नाही.' : 'No matching profiles.'}
+                    </span>
+                  )}
                 </div>
               </div>
             )}
 
             {/* Individual Test Selection + Search (F6) */}
             {(!isTestGuided || testGuidedStep === 2) && (
-              <div className="p-3.5 bg-white rounded-xl border border-[#CBD5E1] space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2.5">
-                  <div className="flex items-center gap-2">
-                    <span className="font-extrabold text-[#17324D] text-base sm:text-lg">
-                      {isMr ? 'चाचण्या निवडा (Select Tests):' : 'Select Tests:'}
+              <div className={`bg-white rounded-xl border border-[#CBD5E1] ${compactProMode ? 'p-1.5 space-y-1.5' : 'p-3.5 space-y-3'}`}>
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className={`font-extrabold text-[#17324D] ${compactProMode ? 'text-xs' : 'text-base sm:text-lg'}`}>
+                      {compactProMode ? (isMr ? 'चाचण्या:' : 'Tests:') : isMr ? 'चाचण्या व पॅकेज निवडा:' : 'Tests & Packages:'}
                     </span>
-                    <span className="text-sm sm:text-base font-bold text-[#0F766E] bg-[#E6F4F1] px-3 py-0.5 rounded-full border border-[#0F766E]/30">
-                      {selectedTestIds.length} {isMr ? 'निवडल्या' : 'selected'}
-                    </span>
-                  </div>
 
-                  {/* Category Filter Tabs */}
-                  <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-thin max-w-full">
-                    {categories.slice(0, 6).map((c) => {
-                      const isCatActive = categoryFilter === c;
-                      return (
+                    {/* All | Packages | Individual Tests Segmented Mode */}
+                    <div className="flex items-center gap-0.5 p-0.5 bg-[#F1F5F9] rounded-lg border border-[#CBD5E1]">
+                      {(
+                        [
+                          { id: 'all', label: isMr ? 'सर्व' : 'All' },
+                          { id: 'packages', label: isMr ? 'पॅकेजेस' : 'Packages' },
+                          { id: 'tests', label: isMr ? 'चाचण्या' : 'Tests' },
+                        ] as const
+                      ).map((tab) => (
                         <button
-                          key={c}
+                          key={tab.id}
                           type="button"
                           tabIndex={-1}
-                          onClick={() => setCategoryFilter(c)}
-                          className={`min-h-[38px] px-3 py-1.5 rounded-xl text-sm font-bold whitespace-nowrap transition cursor-pointer border ${
-                            isCatActive
-                              ? 'bg-[#17324D] text-white border-[#17324D] shadow-2xs'
-                              : 'bg-[#F8FAFC] text-[#263746] hover:bg-[#E2E8F0] border-[#CBD5E1]'
+                          onClick={() => setSelectionCatalogFilter(tab.id)}
+                          className={`px-1.5 py-0.5 rounded text-[11px] font-bold transition cursor-pointer whitespace-nowrap shrink-0 ${
+                            selectionCatalogFilter === tab.id
+                              ? 'bg-[#17324D] text-white shadow-2xs'
+                              : 'text-[#4B5563] hover:text-[#17324D]'
                           }`}
                         >
-                          {c === 'All' ? (isMr ? 'सर्व (All)' : 'All') : c.split(' ')[0]}
+                          {tab.label}
                         </button>
-                      );
-                    })}
+                      ))}
+                    </div>
                   </div>
 
-                  {/* F6 Search Bar with Quick Autocomplete Dropdown */}
-                  <div ref={testSearchWrapRef} className="relative w-full sm:w-80 shrink-0">
-                    <Search className="w-5 h-5 text-[#4B5563] absolute left-3 top-3" />
+                  {/* F6 Search Bar with Quick 2-Letter Tab/Enter Autocomplete */}
+                  <div ref={testSearchWrapRef} className={`relative flex-1 min-w-[190px] ${compactProMode ? 'max-w-[260px]' : 'sm:w-80'}`}>
+                    <Search className={`w-3.5 h-3.5 text-[#4B5563] absolute left-2.5 ${compactProMode ? 'top-2.5' : 'top-3'}`} />
                     <input
                       id="quick-test-search-input"
                       type="text"
@@ -1421,7 +1767,7 @@ export const PatientForm: React.FC<PatientFormProps> = ({
                             setActiveTestMatchIdx((prev) => (prev <= 0 ? quickSearchMatches.length - 1 : prev - 1));
                             return;
                           }
-                          if (e.key === 'Enter') {
+                          if (e.key === 'Enter' || (e.key === 'Tab' && searchTerm.trim().length >= 2)) {
                             e.preventDefault();
                             const hit = quickSearchMatches[activeTestMatchIdx] || quickSearchMatches[0];
                             if (hit) {
@@ -1442,17 +1788,36 @@ export const PatientForm: React.FC<PatientFormProps> = ({
                           }
                         }
                       }}
-                      placeholder={isMr ? 'चाचणी / प्रोफाईल शोधा (F6)...' : 'Search test/profile (F6)...'}
-                      className="w-full min-h-[46px] pl-10 pr-12 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-base font-bold focus:bg-white focus:border-[#1D4ED8] focus:ring-2 focus:ring-[#1D4ED8] text-[#263746]"
+                      placeholder={
+                        isMr
+                          ? 'नंबर (#1), इनिशियल (CB/LFT) किंवा नाव शोधा [F6]'
+                          : 'Number (#1), initials (CB/LFT) or name [F6]'
+                      }
+                      className={`w-full ${compactProMode ? 'min-h-[32px] pl-8 pr-10 py-1 text-xs rounded-lg' : 'min-h-[42px] pl-9 pr-12 py-1.5 text-sm sm:text-base rounded-xl'} bg-[#F8FAFC] border border-[#CBD5E1] font-bold focus:bg-white focus:border-[#1D4ED8] focus:ring-2 focus:ring-[#1D4ED8] text-[#263746]`}
                     />
-                    <kbd className="absolute right-2.5 top-2.5 bg-[#E2E8F0] text-[#263746] px-2 py-0.5 rounded-md text-sm font-mono font-bold">
-                      F6
-                    </kbd>
+                    {searchTerm ? (
+                      <button
+                        type="button"
+                        tabIndex={-1}
+                        onClick={() => {
+                          setSearchTerm('');
+                          setShowTestQuickDropdown(false);
+                        }}
+                        className={`absolute right-2 ${compactProMode ? 'top-1.5' : 'top-2'} px-1.5 py-0.5 rounded bg-[#E2E8F0] hover:bg-slate-300 text-[#263746] text-[11px] font-bold cursor-pointer`}
+                        title={isMr ? 'शोध साफ करा' : 'Clear search'}
+                      >
+                        ✕
+                      </button>
+                    ) : (
+                      <kbd className={`absolute right-2 ${compactProMode ? 'top-1.5 text-[10px]' : 'top-2.5 text-xs'} bg-[#E2E8F0] text-[#263746] px-1.5 py-0.5 rounded font-mono font-bold`}>
+                        F6
+                      </kbd>
+                    )}
 
                     {showTestQuickDropdown && quickSearchMatches.length > 0 && (
-                      <div className="absolute left-0 right-0 top-full mt-1.5 z-30 bg-white border-2 border-[#CBD5E1] rounded-xl shadow-2xl overflow-hidden divide-y divide-[#E9EEF2] max-h-64 overflow-y-auto">
-                        <div className="px-3.5 py-2 bg-[#F1F5F9] text-sm font-bold text-[#263746] flex items-center justify-between">
-                          <span>{isMr ? 'झटपट सूचना (↑↓ व Enter ने जोडा):' : 'Quick Match (↑↓ & Enter):'}</span>
+                      <div className="absolute left-0 right-0 top-full mt-1.5 z-30 bg-white border-2 border-[#CBD5E1] rounded-xl shadow-2xl overflow-hidden divide-y divide-[#E9EEF2] max-h-60 overflow-y-auto">
+                        <div className="px-3 py-1.5 bg-[#F1F5F9] text-xs font-bold text-[#263746] flex items-center justify-between">
+                          <span>{isMr ? 'झटपट सेव्ह (↑↓ व Tab/Enter):' : 'Quick Match (↑↓ & Tab/Enter):'}</span>
                           <button
                             type="button"
                             onClick={() => setShowTestQuickDropdown(false)}
@@ -1477,23 +1842,23 @@ export const PatientForm: React.FC<PatientFormProps> = ({
                                 setSearchTerm('');
                                 setShowTestQuickDropdown(false);
                               }}
-                              className={`w-full min-h-[46px] px-3.5 py-2 text-left flex items-center justify-between gap-2 text-base cursor-pointer ${
+                              className={`w-full min-h-[36px] px-2.5 py-1.5 text-left flex items-center justify-between gap-2 text-xs cursor-pointer ${
                                 idx === activeTestMatchIdx ? 'bg-[#E6F4F1] text-[#0F766E]' : 'hover:bg-[#F8FAFC]'
                               }`}
                             >
                               <div className="min-w-0">
-                                <div className="font-bold text-[#263746] truncate flex items-center gap-1.5">
+                                <div className="font-bold text-[#263746] truncate flex items-center gap-1">
                                   <span>{m.kind === 'profile' ? '📑' : '🧪'}</span>
                                   <span>{m.label}</span>
                                 </div>
-                                <div className="text-sm text-[#4B5563]">{m.sub}</div>
+                                <div className="text-[11px] text-[#4B5563]">{m.sub}</div>
                               </div>
                               <span
-                                className={`px-2.5 py-1 rounded-lg font-mono text-sm font-bold shrink-0 ${
+                                className={`px-1.5 py-0.5 rounded font-mono text-xs font-bold shrink-0 tabular-nums ${
                                   allAdded ? 'bg-[#0F766E] text-white' : 'bg-[#F1F5F9] text-[#263746]'
                                 }`}
                               >
-                                {allAdded ? '✓ ' : '+ '}₹{m.fee}
+                                {allAdded ? '− ' : '+ '}₹{m.fee}
                               </span>
                             </button>
                           );
@@ -1503,92 +1868,230 @@ export const PatientForm: React.FC<PatientFormProps> = ({
                   </div>
                 </div>
 
-                {/* Test Grid / Buttons */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-60 overflow-y-auto p-2 bg-[#F8FAFC] rounded-xl border border-[#CBD5E1]">
-                  {filteredTests.map((test) => {
-                    const isSelected = selectedTestIds.includes(test.id);
-                    return (
-                      <button
-                        key={test.id}
-                        type="button"
-                        tabIndex={-1}
-                        onClick={() => {
-                          if (isSelected) {
-                            onAddTests(selectedTestIds.filter((id) => id !== test.id));
-                          } else {
-                            onAddTests([...selectedTestIds, test.id]);
-                          }
-                        }}
-                        className={`min-h-[44px] text-sm sm:text-base px-3 py-2 rounded-xl border font-semibold flex items-center justify-between gap-2 transition cursor-pointer ${
-                          isSelected
-                            ? 'bg-[#0F766E] text-white border-[#0F766E] shadow-2xs font-bold'
-                            : 'bg-white text-[#263746] border-[#CBD5E1] hover:border-[#1D4ED8] hover:bg-[#EFF6FF]/50'
-                        }`}
-                      >
-                        <div className="flex items-center gap-2 min-w-0">
-                          {isSelected ? (
-                            <Check className="w-4 h-4 text-white shrink-0 stroke-[3]" />
-                          ) : (
-                            <Plus className="w-4 h-4 text-[#4B5563] shrink-0" />
-                          )}
-                          <span className="truncate">
-                            {useShortTestNames ? getDisplayTestName(test.id, test.name, true) : isMr ? test.marathiName : test.name}
-                          </span>
-                        </div>
-                        <span
-                          className={`text-sm font-mono font-bold px-2 py-0.5 rounded-lg shrink-0 ${
-                            isSelected ? 'bg-[#115E59] text-white' : 'bg-[#F1F5F9] text-[#263746]'
+                {/* Streamlined 10 Shortcut Category Tabs + Customize Button */}
+                {selectionCatalogFilter !== 'packages' && (
+                  <div className="flex items-center gap-1 overflow-x-auto pb-0.5 scrollbar-thin max-w-full">
+                    {SHORTCUT_CATEGORIES.map((sc) => {
+                      const isCatActive = categoryFilter === sc.id;
+                      return (
+                        <button
+                          key={sc.id}
+                          type="button"
+                          tabIndex={-1}
+                          onClick={() => {
+                            setCategoryFilter(sc.id);
+                            if (sc.id === 'profiles') {
+                              setSelectionCatalogFilter('all');
+                            }
+                          }}
+                          className={`${compactProMode ? 'min-h-[24px] px-2 py-0.5 text-[11px] rounded-md' : 'min-h-[32px] px-2.5 py-1 text-xs rounded-lg'} font-bold whitespace-nowrap transition cursor-pointer border shrink-0 ${
+                            isCatActive
+                              ? 'bg-[#17324D] text-white border-[#17324D] shadow-2xs'
+                              : 'bg-[#F8FAFC] text-[#263746] hover:bg-[#E2E8F0] border-[#CBD5E1]'
                           }`}
                         >
-                          ₹{test.defaultFee}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
+                          {isMr ? sc.labelMr : sc.labelEn}
+                        </button>
+                      );
+                    })}
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      onClick={() => setShowShortcutModal(true)}
+                      className={`${compactProMode ? 'min-h-[24px] px-1.5 py-0.5 text-[11px] rounded-md' : 'min-h-[32px] px-2 py-1 text-xs rounded-lg'} font-bold whitespace-nowrap transition cursor-pointer border shrink-0 bg-[#FFFBEB] hover:bg-[#FEF3C7] text-[#92400E] border-[#D97706]/50 flex items-center gap-1`}
+                      title={isMr ? 'शॉर्टकट गटातील टेस्ट जोडा / काढा' : 'Add or remove tests inside shortcut groups'}
+                    >
+                      <Settings className="w-3 h-3" />
+                      <span>{isMr ? 'बदला' : 'Edit'}</span>
+                    </button>
+                  </div>
+                )}
+
+                {/* Test Grid / Buttons (or Profiles list when Profiles shortcut selected) */}
+                {selectionCatalogFilter !== 'packages' && categoryFilter !== 'profiles' && (
+                  <div
+                    className={`grid grid-cols-1 sm:grid-cols-2 ${
+                      compactProMode && isTestDual ? 'lg:grid-cols-2' : 'lg:grid-cols-3'
+                    } ${compactProMode ? 'gap-1 p-1.5 max-h-[124px]' : 'gap-1.5 p-2 max-h-60'} overflow-y-auto bg-[#F8FAFC] rounded-xl border border-[#CBD5E1]`}
+                  >
+                    {filteredTests.map((test) => {
+                      const isSelected = selectedTestIds.includes(test.id);
+                      const testLabel = useShortTestNames
+                        ? getDisplayTestName(test.id, test.name, true)
+                        : isMr
+                        ? test.marathiName
+                        : test.name;
+                      return (
+                        <div
+                          key={test.id}
+                          className={`${compactProMode ? 'min-h-[28px] text-xs rounded-lg' : 'min-h-[42px] text-sm rounded-xl'} border flex items-center justify-between gap-1 overflow-hidden transition ${
+                            isSelected
+                              ? 'bg-[#0F766E] text-white border-[#0F766E] shadow-2xs font-bold'
+                              : 'bg-white text-[#263746] border-[#CBD5E1] hover:border-[#1D4ED8] hover:bg-[#EFF6FF]/50 font-semibold'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            tabIndex={-1}
+                            onClick={() => {
+                              if (isSelected) {
+                                onAddTests(selectedTestIds.filter((id) => id !== test.id));
+                              } else {
+                                onAddTests([...selectedTestIds, test.id]);
+                              }
+                            }}
+                            className={`flex-1 min-w-0 flex items-center justify-between gap-1.5 cursor-pointer ${compactProMode ? 'px-2 py-1' : 'px-2.5 py-2'}`}
+                          >
+                            <div className="flex items-center gap-1 min-w-0">
+                              {isSelected ? (
+                                <Minus className="w-3 h-3 text-white shrink-0 stroke-[3]" />
+                              ) : (
+                                <Plus className="w-3 h-3 text-[#0F766E] shrink-0" />
+                              )}
+                              <span className="truncate">{testLabel}</span>
+                            </div>
+                            <span
+                              className={`text-[11px] font-mono font-bold px-1 py-0.5 rounded shrink-0 tabular-nums ${
+                                isSelected ? 'bg-[#115E59] text-white' : 'bg-[#F1F5F9] text-[#263746]'
+                              }`}
+                            >
+                              ₹{test.defaultFee}
+                            </span>
+                          </button>
+                          {onDeleteTest && (
+                            <button
+                              type="button"
+                              tabIndex={-1}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setConfirmDeleteTarget({
+                                  kind: 'test',
+                                  id: test.id,
+                                  label: testLabel,
+                                });
+                              }}
+                              className={`px-1 self-stretch flex items-center justify-center transition cursor-pointer shrink-0 ${
+                                isSelected
+                                  ? 'hover:bg-red-600/80 text-white/80 hover:text-white'
+                                  : 'text-slate-400 hover:bg-rose-100 hover:text-[#B91C1C]'
+                              }`}
+                              title={isMr ? 'ही टेस्ट डिलीट करा' : 'Delete test'}
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                    {filteredTests.length === 0 && (
+                      <div className="col-span-full py-3 text-center text-xs text-[#64748B] italic">
+                        {isMr ? 'या गटात कोणतीही टेस्ट सापडली नाही.' : 'No tests found in this group.'}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {selectionCatalogFilter !== 'packages' && categoryFilter === 'profiles' && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 p-2 max-h-56 overflow-y-auto bg-[#F8FAFC] rounded-xl border border-[#CBD5E1]">
+                    {filteredProfiles.map((prof) => {
+                      const isFull = prof.testIds.length > 0 && prof.testIds.every((id) => selectedTestIds.includes(id));
+                      const profLabel = isMr ? prof.marathiName || prof.name : prof.name;
+                      return (
+                        <div
+                          key={`grid-${prof.id}`}
+                          className={`flex items-center justify-between gap-1 rounded-lg border overflow-hidden text-xs ${
+                            isFull
+                              ? 'bg-[#0F766E] text-white border-[#0F766E] font-bold'
+                              : 'bg-white text-[#263746] border-[#CBD5E1] hover:border-[#1D4ED8] font-semibold'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            tabIndex={-1}
+                            onClick={() => {
+                              if (isFull) {
+                                onAddTests(selectedTestIds.filter((id) => !prof.testIds.includes(id)));
+                              } else {
+                                onAddTests(Array.from(new Set([...selectedTestIds, ...prof.testIds])));
+                              }
+                            }}
+                            className="flex-1 min-w-0 px-2 py-1.5 flex items-center justify-between gap-1 cursor-pointer"
+                          >
+                            <span className="truncate">
+                              <strong className="font-mono mr-1">{prof.displayNumber}.</strong>
+                              {profLabel}
+                            </span>
+                            <span className="font-mono text-[11px] shrink-0">₹{prof.packageRate}</span>
+                          </button>
+                          {onDeleteProfile && (
+                            <button
+                              type="button"
+                              tabIndex={-1}
+                              onClick={() =>
+                                setConfirmDeleteTarget({
+                                  kind: 'profile',
+                                  id: prof.id,
+                                  label: `${prof.displayNumber}. ${profLabel}`,
+                                })
+                              }
+                              className="px-1.5 self-stretch flex items-center text-slate-400 hover:bg-rose-100 hover:text-[#B91C1C] cursor-pointer"
+                              title={isMr ? 'डिलीट करा' : 'Delete profile'}
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             )}
           </div>
 
           {/* Right Panel (Dual or Guided Step 3): Selected Tests & Charges */}
           {(isTestDual || (isTestGuided && testGuidedStep === 3)) && (
-            <div className={`${isTestDual ? 'lg:col-span-5 max-h-[520px] overflow-y-auto' : ''} p-3.5 bg-[#F8FAFC] rounded-xl border border-[#CBD5E1] space-y-2.5`}>
-              <div className="flex items-center justify-between border-b border-[#D4DEE6] pb-2">
-                <div className="flex items-center gap-2">
-                  <Receipt className="w-5 h-5 text-[#0F766E]" />
-                  <span className="font-extrabold text-[#17324D] text-base sm:text-lg">
-                    {isMr ? 'निवडलेल्या चाचण्या व चार्जेस यादी' : 'Selected Tests & Charges List'}
+            <div
+              className={`${
+                isTestDual ? `lg:col-span-5 ${compactProMode ? 'max-h-[238px]' : 'max-h-[520px]'} overflow-y-auto` : ''
+              } ${compactProMode ? 'p-2 space-y-1.5' : 'p-3.5 space-y-2'} bg-[#F8FAFC] rounded-xl border border-[#CBD5E1]`}
+            >
+              <div className="flex items-center justify-between border-b border-[#D4DEE6] pb-1">
+                <div className="flex items-center gap-1.5">
+                  <Receipt className="w-3.5 h-3.5 text-[#0F766E]" />
+                  <span className={`font-extrabold text-[#17324D] ${compactProMode ? 'text-xs' : 'text-base sm:text-lg'}`}>
+                    {isMr ? 'निवडलेल्या चाचण्या' : 'Selected Tests'}
                   </span>
                 </div>
-                <span className="text-sm sm:text-base font-mono font-black text-[#166534] bg-[#DCFCE7] px-3 py-1 rounded-lg border border-[#166534]/30">
+                <span className="text-xs font-mono font-black text-[#166534] tabular-nums">
                   {selectedTestObjects.length} {isMr ? 'चाचण्या' : 'tests'}
                 </span>
               </div>
 
               {selectedTestObjects.length === 0 ? (
-                <div className="py-10 text-center text-base text-[#4B5563] font-medium">
-                  {isMr ? 'डावीकडील यादीतून १-क्लिक प्रोफाईल किंवा चाचण्या निवडा.' : 'Select profiles or individual tests from the left catalog.'}
+                <div className={`${compactProMode ? 'py-4 text-xs' : 'py-10 text-sm'} text-center text-[#4B5563] font-medium`}>
+                  {isMr ? 'प्रोफाईल किंवा चाचण्या निवडा (+).' : 'Select profiles or tests (+).'}
                 </div>
               ) : (
-                <div className="divide-y divide-[#E9EEF2] bg-white rounded-xl border border-[#CBD5E1] overflow-hidden">
+                <div className="divide-y divide-[#E9EEF2] bg-white rounded-lg border border-[#CBD5E1] overflow-hidden">
                   {selectedTestObjects.map((t, idx) => (
-                    <div key={t.id} className="px-3.5 py-2.5 flex items-center justify-between gap-2 text-base hover:bg-[#F8FAFC]">
+                    <div key={t.id} className={`${compactProMode ? 'px-2 py-1 text-xs' : 'px-3.5 py-2.5 text-base'} flex items-center justify-between gap-1.5 hover:bg-[#F8FAFC]`}>
                       <div className="min-w-0">
                         <div className="font-bold text-[#263746] truncate">
                           {idx + 1}. {useShortTestNames ? getDisplayTestName(t.id, t.name, true) : isMr ? t.marathiName : t.name}
                         </div>
-                        <div className="text-sm text-[#4B5563] font-medium">{t.category}</div>
+                        {!compactProMode && <div className="text-xs text-[#4B5563] font-medium">{t.category}</div>}
                       </div>
-                      <div className="flex items-center gap-2.5 shrink-0">
-                        <span className="font-mono font-extrabold text-[#17324D]">₹{t.defaultFee}</span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <span className="font-mono font-extrabold text-[#17324D] tabular-nums">₹{t.defaultFee}</span>
                         <button
                           type="button"
                           tabIndex={-1}
                           onClick={() => onAddTests(selectedTestIds.filter((id) => id !== t.id))}
-                          className="min-h-[38px] min-w-[38px] flex items-center justify-center text-[#B91C1C] hover:bg-[#FEE2E2] rounded-lg transition cursor-pointer"
-                          title={isMr ? 'काढा' : 'Remove'}
+                          className={`${compactProMode ? 'min-h-[24px] min-w-[24px]' : 'min-h-[30px] min-w-[30px]'} flex items-center justify-center text-[#B91C1C] bg-[#FEE2E2]/50 hover:bg-[#FEE2E2] rounded transition cursor-pointer`}
+                          title={isMr ? 'काढा (-)' : 'Remove (-)'}
                         >
-                          <X className="w-4 h-4" />
+                          <Minus className="w-3 h-3" />
                         </button>
                       </div>
                     </div>
@@ -2078,6 +2581,80 @@ export const PatientForm: React.FC<PatientFormProps> = ({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+      {/* Customizable Test Shortcut Category Editor Modal */}
+      {showShortcutModal && (
+        <ShortcutCategoryModal
+          initialCategory={categoryFilter}
+          tests={availableTests}
+          customMap={customShortcutMap}
+          language={language}
+          useShortTestNames={useShortTestNames}
+          onSaveMap={(nextMap) => {
+            saveCustomShortcutMap(nextMap);
+            setCustomShortcutMap(nextMap);
+          }}
+          onClose={() => setShowShortcutModal(false)}
+        />
+      )}
+
+      {/* Yes/No Confirmation Modal for Deleting a Profile or Test */}
+      {confirmDeleteTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 backdrop-blur-xs p-4"
+          onClick={() => setConfirmDeleteTarget(null)}
+        >
+          <div
+            className="bg-white rounded-2xl max-w-sm w-full border-2 border-[#B91C1C] shadow-2xl overflow-hidden text-[#263746]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="bg-[#B91C1C] text-white px-4 py-3 flex items-center gap-2">
+              <AlertTriangle className="w-5 h-5 shrink-0" />
+              <h3 className="font-extrabold text-sm sm:text-base">
+                {confirmDeleteTarget.kind === 'profile'
+                  ? isMr
+                    ? 'प्रोफाईल डिलीट करायचे का?'
+                    : 'Delete Profile?'
+                  : isMr
+                  ? 'टेस्ट डिलीट करायची का?'
+                  : 'Delete Test?'}
+              </h3>
+            </div>
+            <div className="p-4 space-y-3 text-sm">
+              <p className="font-bold text-[#17324D] break-words">
+                "{confirmDeleteTarget.label}"
+              </p>
+              <p className="text-xs text-[#4B5563]">
+                {isMr
+                  ? 'हा बदल खात्रीने करायचा आहे का? जुने सेव्ह केलेले रिपोर्ट सुरक्षित राहतील.'
+                  : 'Are you sure? Existing saved patient reports will remain safe.'}
+              </p>
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteTarget(null)}
+                  className="min-h-[36px] px-4 py-1.5 rounded-xl bg-white hover:bg-slate-100 border border-slate-300 text-[#263746] font-bold text-xs cursor-pointer"
+                >
+                  {isMr ? 'नाही' : 'No'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (confirmDeleteTarget.kind === 'profile') {
+                      onDeleteProfile?.(confirmDeleteTarget.id);
+                    } else {
+                      onDeleteTest?.(confirmDeleteTarget.id);
+                    }
+                    setConfirmDeleteTarget(null);
+                  }}
+                  className="min-h-[36px] px-4 py-1.5 rounded-xl bg-[#B91C1C] hover:bg-red-800 text-white font-black text-xs cursor-pointer"
+                >
+                  {isMr ? 'हो, डिलीट करा' : 'Yes, Delete'}
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}

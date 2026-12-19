@@ -3,6 +3,9 @@ export const STORE_INITIALIZED_KEY = 'patholab_store_initialized_v1';
 export const MIGRATION_V340_KEY = 'patholab_migration_v340_done';
 export const MIGRATION_V400_KEY = 'patholab_migration_v400_done';
 export const PRE_V400_SNAPSHOT_KEY = 'patholab_pre_v400_snapshot_v1';
+export const MIGRATION_V410_KEY = 'patholab_migration_v410_done';
+export const PRE_V410_SNAPSHOT_KEY = 'patholab_pre_v410_snapshot_v1';
+export const WORKSPACE_PREFS_KEY = 'patholab_workspace_prefs_v410';
 export const ARCHIVE_WRITE_LOG_KEY = 'patholab_archive_write_log_v1';
 export const RESTORE_WAL_KEY = 'patholab_restore_wal_v1';
 export const PRE_RESTORE_FALLBACK_KEY = 'patholab_pre_restore_snapshot_fallback_v1';
@@ -42,6 +45,8 @@ export const BASE_STORAGE_KEYS = {
   RESTORE_POINTS: 'patholab_prechange_restore_points_v1',
   PID_NEXT_OVERRIDE: 'patholab_next_pid_override_v1',
   BILL_NEXT_OVERRIDE: 'patholab_next_bill_override_v1',
+  BILL_PAGE_SETTINGS: 'patholab_bill_page_settings_v1',
+  BILL_PRINT_OVERRIDES: 'patholab_bill_print_overrides_v1',
 } as const;
 
 export const STANDALONE_STORAGE_KEYS = [
@@ -51,6 +56,9 @@ export const STANDALONE_STORAGE_KEYS = [
   MIGRATION_V340_KEY,
   MIGRATION_V400_KEY,
   PRE_V400_SNAPSHOT_KEY,
+  MIGRATION_V410_KEY,
+  PRE_V410_SNAPSHOT_KEY,
+  WORKSPACE_PREFS_KEY,
   ARCHIVE_WRITE_LOG_KEY,
 ] as const;
 
@@ -58,6 +66,8 @@ export const SHADOW_KEYS: string[] = [
   ...Object.values(BASE_STORAGE_KEYS),
   STORE_INITIALIZED_KEY,
   'patholab_last_sequential_pid',
+  PRE_V410_SNAPSHOT_KEY,
+  WORKSPACE_PREFS_KEY,
 ];
 
 export const IDB_NAME = 'patholab_idb_backup';

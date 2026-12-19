@@ -19,6 +19,11 @@
   --pl-ui-zoom: 1;
 }
 
+html {
+  scroll-padding-top: 84px;
+  scroll-padding-bottom: 92px;
+}
+
 .font-scale-compact-pc {
   --pl-font-scale: 0.86;
 }
@@ -95,6 +100,54 @@
 
   .patholab-ui:not(.theme-dark) :is(.text-slate-700, .text-slate-800, .text-slate-900):not(.bg-slate-900 *):not(.bg-slate-950 *):not(.bg-\[\#17324D\] *):not(.report-page-sheet *):not(.invoice-print-container *) {
     color: #263746;
+  }
+
+  /* Soft, thin, muted demo/placeholder text so users immediately distinguish empty hints from real data */
+  .patholab-ui input::placeholder,
+  .patholab-ui textarea::placeholder {
+    font-weight: 400 !important;
+    font-size: 0.88em;
+    color: #94a3b8 !important;
+    opacity: 0.68 !important;
+    letter-spacing: 0.02em;
+    font-style: italic;
+  }
+
+  /* Pro v4.1 Pilot High-Density Clinical Workstation Scope */
+  .patholab-ui .pl-pro-dense :not(.report-page-sheet):not(.report-page-sheet *):not(.invoice-print-container):not(.invoice-print-container *) {
+    line-height: 1.25;
+  }
+
+  .patholab-ui .pl-pro-dense :is(.text-\[9px\], .text-\[10px\], .text-\[11px\]):not(.report-page-sheet *):not(.invoice-print-container *) {
+    font-size: 11px !important;
+  }
+
+  .patholab-ui .pl-pro-dense .text-xs:not(.report-page-sheet *):not(.invoice-print-container *) {
+    font-size: 12px !important;
+  }
+
+  .patholab-ui .pl-pro-dense .text-sm:not(.report-page-sheet *):not(.invoice-print-container *) {
+    font-size: 13px !important;
+  }
+
+  .patholab-ui .pl-pro-dense .text-base:not(.report-page-sheet *):not(.invoice-print-container *) {
+    font-size: 13.5px !important;
+  }
+
+  .patholab-ui .pl-pro-dense .text-lg:not(.report-page-sheet *):not(.invoice-print-container *) {
+    font-size: 15px !important;
+    line-height: 1.25 !important;
+  }
+
+  .patholab-ui .pl-pro-dense .text-xl:not(.report-page-sheet *):not(.invoice-print-container *) {
+    font-size: 16.5px !important;
+    line-height: 1.2 !important;
+  }
+
+  .patholab-ui .pl-pro-dense select:not(.pl-compact-input):not(.report-page-sheet *):not(.invoice-print-container *),
+  .patholab-ui .pl-pro-dense input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='file']):not(.pl-compact-input):not(.report-page-sheet *):not(.invoice-print-container *) {
+    min-height: 32px;
+    font-size: 13px;
   }
 }
 
@@ -205,6 +258,7 @@
   .overflow-x-auto,
   .overflow-hidden,
   main {
+    display: block !important;
     color: #000000 !important;
     background: #ffffff !important;
     width: auto !important;

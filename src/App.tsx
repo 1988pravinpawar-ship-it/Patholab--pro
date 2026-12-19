@@ -59,9 +59,30 @@ import {
   getQuarantinedKeys,
   recoverInterruptedRestoreIfNeeded,
   ensurePreV400UpgradeSnapshot,
+  ensurePreV410UpgradeSnapshot,
 } from './utils/storage';
+import {
+  ALLOWED_SCREEN_SCALES,
+  WorkspaceExperienceMode,
+  ScreenWidthPreset,
+  loadWorkspacePreferences,
+  saveWorkspacePreferences,
+  resolveWorkspaceScreenKey,
+  getEffectiveScreenPreference,
+  getScreenWidthContainerClass,
+} from './utils/workspacePreferences';
 import { autoArchivePatientDocuments, checkAndRunDailyAutoPdfSave } from './utils/documentArchive';
-import { computeBilling, calculateReportTotals, autoComputeMedicalRatios, parsePatientAgeYears } from './utils/calculator';
+import {
+  computeBilling,
+  calculateReportTotals,
+  autoComputeMedicalRatios,
+  parsePatientAgeYears,
+  evaluateResultStatus,
+} from './utils/calculator';
+import { parseRangeBounds } from './utils/numberFormat';
+import { localizeSettingsForLanguage } from './utils/englishText';
+import { saveCustomDisplayTestName } from './utils/testDisplay';
+import { RangeSyncPayload } from './components/InlineRefRangeEditor';
 import { getParameterFieldType, getParameterDropdownOptions } from './utils/fieldTypes';
 import { getCbcCanonicalRank } from './utils/pdfReportGenerator';
 import { normalizeLiveInput } from './utils/textFormatting';
@@ -90,6 +111,7 @@ import { MultiScreenTabs, WorkspaceScreenTab } from './components/MultiScreenTab
 import { FastActionToolbar } from './components/FastActionToolbar';
 import { OutsourceTracker } from './components/OutsourceTracker';
 import { SpellingAssistBar } from './components/SpellingAssistBar';
+import { BillSearchModal } from './components/BillSearchModal';
 import {
   Save,
   Printer,
@@ -101,6 +123,7 @@ import {
   ArrowRight,
   Eye,
   User,
+  UserPlus,
   FlaskConical,
   ClipboardCheck,
   AlertTriangle,
@@ -158,9 +181,11 @@ export default function App() {
   const [showAiAssistantModal, setShowAiAssistantModal] = useState(false);
   const [showGovernanceModal, setShowGovernanceModal] = useState(false);
   const [governanceInitialTab, setGovernanceInitialTab] = useState<GovernanceTabId>('backup');
+  const [showGlobalBillSearch, setShowGlobalBillSearch] = useState(false);
 
   const [printView, setPrintView] = useState<'report' | 'invoice' | null>(null);
   const [reportToPrint, setReportToPrint] = useState<PatientLabReport | null>(null);
+  const [autoPrintPending, setAutoPrintPending] = useState<boolean>(false);
 
   const [activeSubWindow, setActiveSubWindow] = useState<SubWindowType>(null);
   const [currentStep, setCurrentStep] = useState<number>(1);
@@ -173,11 +198,25 @@ export default function App() {
   const [showFullNotesModal, setShowFullNotesModal] = useState(false);
   const [isScreenLocked, setIsScreenLocked] = useState<boolean>(() => Boolean(getStoredSettings().enableLoginLock));
   const [quarantineBannerDismissed, setQuarantineBannerDismissed] = useState<boolean>(false);
+  const [workspacePrefs, setWorkspacePrefs] = useState(loadWorkspacePreferences);
 
   const effectiveLayouts = useMemo<ScreenLayoutPreferences>(
     () => getEffectiveScreenLayouts(settings),
     [settings, layoutTick]
   );
+
+  const effectiveSettings = useMemo(
+    () => localizeSettingsForLanguage(settings, language),
+    [settings, language]
+  );
+
+  useEffect(() => {
+    document.documentElement.lang = language;
+    document.title =
+      language === 'mr'
+        ? 'PathoLab Pro - रक्त तपासणी व बिलिंग सॉफ्टवेअर'
+        : 'PathoLab Pro - Pathology Lab & Billing Software';
+  }, [language]);
 
   const [isDesktopView, setIsDesktopView] = useState<boolean>(() => {
     try {
@@ -217,6 +256,64 @@ export default function App() {
   const [currentNavModule, setCurrentNavModule] = useState<NavModuleId>('new-report');
 
   const isMr = language === 'mr';
+
+  const experienceMode = workspacePrefs.experienceMode;
+  const activeScreenKey = resolveWorkspaceScreenKey(activeTab, workflowStage, experienceMode);
+  const activeScreenPref = getEffectiveScreenPreference(workspacePrefs, activeScreenKey);
+
+  const handleToggleExperienceMode = (mode: WorkspaceExperienceMode) => {
+    if (mode === workspacePrefs.experienceMode) return;
+    const saved = saveWorkspacePreferences({
+      ...workspacePrefs,
+      experienceMode: mode,
+    });
+    setWorkspacePrefs(saved);
+    showToast(
+      mode === 'pro-pilot'
+        ? isMr
+          ? '✨ Pro v4.1 (प्रायोगिक १-स्क्रीन मोड) सक्रिय — सर्व डेटा १००% सुरक्षित!'
+          : '✨ Pro v4.1 (Pilot 1-Screen Mode) activated — all records 100% intact!'
+        : isMr
+          ? '↩️ Classic v4.0 (मूळ ३-टप्पे मोड) परत आणला — सर्व डेटा सुरक्षित!'
+          : '↩️ Classic v4.0 layout restored — zero data changed!'
+    );
+  };
+
+  const handleChangeScreenWidth = (width: ScreenWidthPreset) => {
+    const saved = saveWorkspacePreferences({
+      ...workspacePrefs,
+      screens: {
+        ...workspacePrefs.screens,
+        [activeScreenKey]: {
+          ...activeScreenPref,
+          width,
+        },
+      },
+    });
+    setWorkspacePrefs(saved);
+  };
+
+  const handleStepScreenScale = (delta: -1 | 1 | 0) => {
+    let nextScale = activeScreenPref.scale;
+    if (delta === 0) {
+      nextScale = 100;
+    } else {
+      const idx = ALLOWED_SCREEN_SCALES.indexOf(activeScreenPref.scale);
+      const nextIdx = Math.max(0, Math.min(ALLOWED_SCREEN_SCALES.length - 1, idx + delta));
+      nextScale = ALLOWED_SCREEN_SCALES[nextIdx];
+    }
+    const saved = saveWorkspacePreferences({
+      ...workspacePrefs,
+      screens: {
+        ...workspacePrefs.screens,
+        [activeScreenKey]: {
+          ...activeScreenPref,
+          scale: nextScale,
+        },
+      },
+    });
+    setWorkspacePrefs(saved);
+  };
 
   const handleToggleDesktopView = () => {
     setIsDesktopView((prev) => {
@@ -388,7 +485,7 @@ export default function App() {
     [inventory]
   );
 
-  const generateNewId = () => getNextSequentialPatientId(reports);
+  const generateNewId = () => getNextSequentialPatientId(getStoredReports());
 
   const [activeReportId, setActiveReportId] = useState<string>(`rep-${Date.now()}`);
   const [patient, setPatient] = useState<PatientInfo>(() => ({
@@ -466,6 +563,417 @@ export default function App() {
   const handleSaveTests = (updated: TestParameter[]) => {
     setTestMasters(updated);
     saveTests(updated);
+  };
+
+  const handleSaveParameterOptions = (
+    testId: string,
+    testName: string,
+    nextOptions: string[]
+  ) => {
+    const cleanName = testName.trim().toLowerCase();
+    const updatedMasters = testMasters.map((m) =>
+      m.id === testId || m.name.trim().toLowerCase() === cleanName
+        ? { ...m, dropdownOptions: nextOptions, dropdownOptionsCustomized: true }
+        : m
+    );
+    setTestMasters(updatedMasters);
+    saveTests(updatedMasters);
+    setResults((prev) =>
+      prev.map((r) =>
+        r.testId === testId || r.testName.trim().toLowerCase() === cleanName
+          ? { ...r, dropdownOptions: nextOptions }
+          : r
+      )
+    );
+  };
+
+  const handleSyncParameterRange = (
+    testId: string,
+    testName: string,
+    rawNewRange: string,
+    isBlank: boolean
+  ) => {
+    const cleanRange = isBlank ? '' : rawNewRange.trim();
+    const cleanName = testName.trim().toLowerCase();
+    const parsedBounds = isBlank ? {} : parseRangeBounds(cleanRange);
+
+    const buildUpdatedMaster = (m: TestParameter): TestParameter => {
+      if (isBlank) {
+        return {
+          ...m,
+          normalRange: '',
+          normalRangeBlank: true,
+          minNormal: undefined,
+          maxNormal: undefined,
+          genderSpecific: m.genderSpecific
+            ? {
+                ...m.genderSpecific,
+                male: { ...m.genderSpecific.male, range: '', min: undefined, max: undefined },
+                female: { ...m.genderSpecific.female, range: '', min: undefined, max: undefined },
+                ...(m.genderSpecific.children
+                  ? {
+                      children: {
+                        ...m.genderSpecific.children,
+                        range: '',
+                        min: undefined,
+                        max: undefined,
+                      },
+                    }
+                  : {}),
+              }
+            : undefined,
+        };
+      }
+      const nextGenderSpecific = m.genderSpecific
+        ? {
+            ...m.genderSpecific,
+            male: {
+              ...m.genderSpecific.male,
+              range: cleanRange,
+              min: parsedBounds.min,
+              max: parsedBounds.max,
+            },
+            female: {
+              ...m.genderSpecific.female,
+              range: cleanRange,
+              min: parsedBounds.min,
+              max: parsedBounds.max,
+            },
+            ...(m.genderSpecific.children
+              ? {
+                  children: {
+                    ...m.genderSpecific.children,
+                    range: cleanRange,
+                    min: parsedBounds.min,
+                    max: parsedBounds.max,
+                  },
+                }
+              : {}),
+          }
+        : undefined;
+      return {
+        ...m,
+        normalRange: cleanRange,
+        normalRangeBlank: false,
+        minNormal: parsedBounds.min,
+        maxNormal: parsedBounds.max,
+        genderSpecific: nextGenderSpecific,
+      };
+    };
+
+    const masterLookup = new Map<string, TestParameter>();
+    const updatedMasters = testMasters.map((m) => {
+      const isMatch = m.id === testId || m.name.trim().toLowerCase() === cleanName;
+      const nextM = isMatch ? buildUpdatedMaster(m) : m;
+      masterLookup.set(nextM.id, nextM);
+      return nextM;
+    });
+    setTestMasters(updatedMasters);
+    saveTests(updatedMasters);
+
+    const activeAgeYears = parsePatientAgeYears(patient.age, patient.ageUnit);
+    setResults((prev) =>
+      prev.map((r) => {
+        if (r.testId !== testId && r.testName.trim().toLowerCase() !== cleanName) {
+          return r;
+        }
+        const m = masterLookup.get(r.testId);
+        const nextStatus = isBlank
+          ? r.result?.trim()
+            ? 'normal'
+            : 'pending'
+          : evaluateResultStatus(r.result, m, patient.gender, activeAgeYears);
+        return {
+          ...r,
+          normalRange: cleanRange,
+          normalRangeBlank: isBlank,
+          status: nextStatus,
+        };
+      })
+    );
+
+    let syncedReportCount = 0;
+    const updatedReports = reports.map((rep) => {
+      let repChanged = false;
+      const repAgeYears = parsePatientAgeYears(rep.patient.age, rep.patient.ageUnit);
+      const nextResults = rep.results.map((r) => {
+        if (r.testId !== testId && r.testName.trim().toLowerCase() !== cleanName) {
+          return r;
+        }
+        repChanged = true;
+        const m = masterLookup.get(r.testId);
+        const nextStatus = isBlank
+          ? r.result?.trim()
+            ? 'normal'
+            : 'pending'
+          : evaluateResultStatus(r.result, m, rep.patient.gender, repAgeYears);
+        return {
+          ...r,
+          normalRange: cleanRange,
+          normalRangeBlank: isBlank,
+          status: nextStatus,
+        };
+      });
+      if (!repChanged) return rep;
+      syncedReportCount += 1;
+      return {
+        ...rep,
+        results: nextResults,
+        updatedAt: new Date().toISOString(),
+      };
+    });
+
+    if (syncedReportCount > 0) {
+      setReports(updatedReports);
+      saveReports(updatedReports);
+    }
+
+    showToast(
+      isMr
+        ? isBlank
+          ? `✅ "${testName}" रेफरन्स रेंज रिकामी ठेवली (${syncedReportCount} रिपोर्ट्स अपडेट)`
+          : `✅ "${testName}" रेफरन्स रेंज "${cleanRange}" सर्व रिपोर्ट्समध्ये अपडेट केली (${syncedReportCount})`
+        : isBlank
+        ? `✅ "${testName}" reference range cleared across ${syncedReportCount} report(s)`
+        : `✅ "${testName}" reference range updated to "${cleanRange}" across ${syncedReportCount} report(s)`
+    );
+  };
+
+  const handleSyncParameterRangeMulti = (
+    testId: string,
+    testName: string,
+    payload: RangeSyncPayload
+  ) => {
+    const cleanName = testName.trim().toLowerCase();
+    const isBlank = payload.isBlank;
+    const gStr = isBlank ? '' : payload.generalRange.trim();
+    const mStr = isBlank ? '' : payload.maleRange.trim();
+    const fStr = isBlank ? '' : payload.femaleRange.trim();
+    const cStr = isBlank ? '' : payload.childrenRange.trim();
+    const fallbackGeneral = gStr || mStr || fStr || cStr;
+    const gBounds = parseRangeBounds(fallbackGeneral);
+    const mBounds = parseRangeBounds(mStr);
+    const fBounds = parseRangeBounds(fStr);
+    const cBounds = parseRangeBounds(cStr);
+
+    const buildMaster = (m: TestParameter): TestParameter => {
+      const hasGenderData = Boolean(mStr || fStr || cStr || m.genderSpecific);
+      const nextGenderSpecific = hasGenderData
+        ? {
+            male: { range: mStr, min: mBounds.min, max: mBounds.max },
+            female: { range: fStr, min: fBounds.min, max: fBounds.max },
+            ...(cStr || m.genderSpecific?.children
+              ? { children: { range: cStr, min: cBounds.min, max: cBounds.max } }
+              : {}),
+          }
+        : undefined;
+      const nextAgeSpecific = payload.ageSpecific
+        ? payload.ageSpecific.map((a) => {
+            const ab = parseRangeBounds(a.range);
+            return { ...a, min: ab.min, max: ab.max };
+          })
+        : m.ageSpecific;
+
+      return {
+        ...m,
+        normalRange: fallbackGeneral,
+        normalRangeBlank: isBlank,
+        minNormal: isBlank ? undefined : gBounds.min,
+        maxNormal: isBlank ? undefined : gBounds.max,
+        genderSpecific: isBlank
+          ? m.genderSpecific
+            ? {
+                male: { range: '', min: undefined, max: undefined },
+                female: { range: '', min: undefined, max: undefined },
+                ...(m.genderSpecific.children
+                  ? { children: { range: '', min: undefined, max: undefined } }
+                  : {}),
+              }
+            : undefined
+          : nextGenderSpecific,
+        ageSpecific: nextAgeSpecific,
+      };
+    };
+
+    const masterLookup = new Map<string, TestParameter>();
+    const updatedMasters = testMasters.map((m) => {
+      const isMatch = m.id === testId || m.name.trim().toLowerCase() === cleanName;
+      const nextM = isMatch ? buildMaster(m) : m;
+      masterLookup.set(nextM.id, nextM);
+      return nextM;
+    });
+    setTestMasters(updatedMasters);
+    saveTests(updatedMasters);
+
+    const pickRangeForPatient = (
+      master: TestParameter | undefined,
+      gender: 'Male' | 'Female' | 'Other',
+      ageYears?: number
+    ): string => {
+      if (isBlank) return '';
+      if (ageYears !== undefined && master?.ageSpecific && master.ageSpecific.length > 0) {
+        const hit = master.ageSpecific.find(
+          (b) => ageYears >= b.minAgeYears && ageYears <= b.maxAgeYears && b.range.trim() !== ''
+        );
+        if (hit) return hit.range.trim();
+      }
+      if (ageYears !== undefined && ageYears < 18 && cStr) return cStr;
+      if (gender === 'Female' && fStr) return fStr;
+      if (gender === 'Male' && mStr) return mStr;
+      return fallbackGeneral;
+    };
+
+    const activeAgeYears = parsePatientAgeYears(patient.age, patient.ageUnit);
+    setResults((prev) =>
+      prev.map((r) => {
+        if (r.testId !== testId && r.testName.trim().toLowerCase() !== cleanName) return r;
+        const m = masterLookup.get(r.testId);
+        const effRange = pickRangeForPatient(m, patient.gender, activeAgeYears);
+        const nextStatus = isBlank
+          ? r.result?.trim()
+            ? 'normal'
+            : 'pending'
+          : evaluateResultStatus(r.result, m, patient.gender, activeAgeYears);
+        return {
+          ...r,
+          normalRange: effRange,
+          normalRangeBlank: isBlank,
+          status: nextStatus,
+        };
+      })
+    );
+
+    let syncedReportCount = 0;
+    const updatedReports = reports.map((rep) => {
+      let repChanged = false;
+      const repAgeYears = parsePatientAgeYears(rep.patient.age, rep.patient.ageUnit);
+      const nextResults = rep.results.map((r) => {
+        if (r.testId !== testId && r.testName.trim().toLowerCase() !== cleanName) return r;
+        repChanged = true;
+        const m = masterLookup.get(r.testId);
+        const effRange = pickRangeForPatient(m, rep.patient.gender, repAgeYears);
+        const nextStatus = isBlank
+          ? r.result?.trim()
+            ? 'normal'
+            : 'pending'
+          : evaluateResultStatus(r.result, m, rep.patient.gender, repAgeYears);
+        return {
+          ...r,
+          normalRange: effRange,
+          normalRangeBlank: isBlank,
+          status: nextStatus,
+        };
+      });
+      if (!repChanged) return rep;
+      syncedReportCount += 1;
+      return { ...rep, results: nextResults, updatedAt: new Date().toISOString() };
+    });
+
+    if (syncedReportCount > 0) {
+      setReports(updatedReports);
+      saveReports(updatedReports);
+    }
+
+    showToast(
+      isMr
+        ? isBlank
+          ? `✅ "${testName}" सर्व रेंज रिकाम्या ठेवल्या (${syncedReportCount} रिपोर्ट्स अपडेट)`
+          : `✅ "${testName}" Male/Female/Child रेंज सर्वत्र अपडेट केल्या (${syncedReportCount} रिपोर्ट्स)`
+        : isBlank
+        ? `✅ "${testName}" ranges cleared across ${syncedReportCount} report(s)`
+        : `✅ "${testName}" ranges synced across Test Master & ${syncedReportCount} report(s)`
+    );
+  };
+
+  const handleSyncParameterUnit = (testId: string, testName: string, newUnit: string) => {
+    const cleanName = testName.trim().toLowerCase();
+    const updatedMasters = testMasters.map((m) =>
+      m.id === testId || m.name.trim().toLowerCase() === cleanName
+        ? { ...m, unit: newUnit }
+        : m
+    );
+    setTestMasters(updatedMasters);
+    saveTests(updatedMasters);
+
+    setResults((prev) =>
+      prev.map((r) =>
+        r.testId === testId || r.testName.trim().toLowerCase() === cleanName
+          ? { ...r, unit: newUnit }
+          : r
+      )
+    );
+
+    let syncedReportCount = 0;
+    const updatedReports = reports.map((rep) => {
+      let repChanged = false;
+      const nextResults = rep.results.map((r) => {
+        if (r.testId !== testId && r.testName.trim().toLowerCase() !== cleanName) return r;
+        repChanged = true;
+        return { ...r, unit: newUnit };
+      });
+      if (!repChanged) return rep;
+      syncedReportCount += 1;
+      return { ...rep, results: nextResults, updatedAt: new Date().toISOString() };
+    });
+    if (syncedReportCount > 0) {
+      setReports(updatedReports);
+      saveReports(updatedReports);
+    }
+
+    showToast(
+      isMr
+        ? `✅ "${testName}" युनिट "${newUnit || 'रिकामे'}" सर्व रिपोर्ट्समध्ये अपडेट झाले (${syncedReportCount})`
+        : `✅ "${testName}" unit updated to "${newUnit || '(blank)'}" across ${syncedReportCount} report(s)`
+    );
+  };
+
+  const handleSyncParameterTestName = (
+    testId: string,
+    oldTestName: string,
+    newName: string,
+    newMarathiName: string
+  ) => {
+    const cleanOld = oldTestName.trim().toLowerCase();
+    saveCustomDisplayTestName(testId, newName);
+
+    const updatedMasters = testMasters.map((m) =>
+      m.id === testId || m.name.trim().toLowerCase() === cleanOld
+        ? { ...m, name: newName, shortName: newName, marathiName: newMarathiName }
+        : m
+    );
+    setTestMasters(updatedMasters);
+    saveTests(updatedMasters);
+
+    setResults((prev) =>
+      prev.map((r) =>
+        r.testId === testId || r.testName.trim().toLowerCase() === cleanOld
+          ? { ...r, testName: newName, marathiName: newMarathiName }
+          : r
+      )
+    );
+
+    let syncedReportCount = 0;
+    const updatedReports = reports.map((rep) => {
+      let repChanged = false;
+      const nextResults = rep.results.map((r) => {
+        if (r.testId !== testId && r.testName.trim().toLowerCase() !== cleanOld) return r;
+        repChanged = true;
+        return { ...r, testName: newName, marathiName: newMarathiName };
+      });
+      if (!repChanged) return rep;
+      syncedReportCount += 1;
+      return { ...rep, results: nextResults, updatedAt: new Date().toISOString() };
+    });
+    if (syncedReportCount > 0) {
+      setReports(updatedReports);
+      saveReports(updatedReports);
+    }
+
+    showToast(
+      isMr
+        ? `✅ टेस्ट नाव "${newName}" सर्व रिपोर्ट्समध्ये अपडेट झाले (${syncedReportCount})`
+        : `✅ Test name updated to "${newName}" across ${syncedReportCount} report(s)`
+    );
   };
 
   const handleResetDefaults = () => {
@@ -554,6 +1062,15 @@ export default function App() {
         isMr
           ? `🛡️ v3.4.0 जुना डेटा Snapshot सुरक्षित केला (${preV4Res.snapshot.reportsCount} रिपोर्ट्स, ${preV4Res.snapshot.invoicesCount} बिले)!`
           : `🛡️ Pre-v4.0.0 snapshot protected (${preV4Res.snapshot.reportsCount} reports, ${preV4Res.snapshot.invoicesCount} bills)!`
+      );
+    }
+
+    const preV41Res = ensurePreV410UpgradeSnapshot();
+    if (preV41Res.snapshot && !preV41Res.alreadyCaptured) {
+      showToast(
+        isMr
+          ? `🛡️ v4.0.0 जुना डेटा Snapshot सुरक्षित केला (${preV41Res.snapshot.reportsCount} रिपोर्ट्स, ${preV41Res.snapshot.invoicesCount} बिले) — v4.1.0-Pilot सक्रिय!`
+          : `🛡️ v4.0.0 Vault snapshot preserved (${preV41Res.snapshot.reportsCount} reports, ${preV41Res.snapshot.invoicesCount} bills) — v4.1.0-Pilot active!`
       );
     }
 
@@ -696,7 +1213,11 @@ export default function App() {
           }
 
           const fType = master.fieldType || getParameterFieldType(master, master.name, master.category);
-          const dropOpts = master.dropdownOptions || getParameterDropdownOptions(master, master.name);
+          const dropOpts = master.dropdownOptionsCustomized
+            ? Array.isArray(master.dropdownOptions)
+              ? master.dropdownOptions
+              : []
+            : master.dropdownOptions || getParameterDropdownOptions(master, master.name);
 
           updatedResults.push({
             testId: master.id,
@@ -706,7 +1227,8 @@ export default function App() {
             result: '',
             numericResult: null,
             unit: master.unit,
-            normalRange: master.normalRange,
+            normalRange: master.normalRangeBlank ? '' : master.normalRange,
+            normalRangeBlank: master.normalRangeBlank,
             status: 'pending',
             fee: assignedFee,
             cost: assignedCost,
@@ -741,6 +1263,96 @@ export default function App() {
       const totals = calculateReportTotals(updatedResults, prevBilling.cbcPackageFee, prevBilling.groupCbcInBilling);
       return computeBilling(prevBilling, totals.gross, totals.totalCost, totals.outsourceCost);
     });
+  };
+
+  const handleSaveCustomProfile = (name: string, testIds: string[]) => {
+    const trimmed = name.trim();
+    if (!trimmed || testIds.length === 0) return;
+
+    const testMap = new Map<string, TestParameter>();
+    testMasters.forEach((t) => testMap.set(t.id, t));
+
+    const validIds = testIds.filter((id) => testMap.has(id));
+    if (validIds.length === 0) return;
+
+    const isCbcId = (id: string) => {
+      if (id === 'cbc-esr') return false;
+      const m = testMap.get(id);
+      return id.startsWith('cbc-') || (m ? m.category === 'Complete Blood Count (CBC)' : false);
+    };
+    const cbcIds = validIds.filter(isCbcId);
+    let packageFee = 0;
+    let individualSum = 0;
+    let cbcCounted = false;
+    validIds.forEach((id) => {
+      const m = testMap.get(id);
+      if (!m) return;
+      individualSum += m.defaultFee;
+      if (cbcIds.length > 1 && isCbcId(id)) {
+        if (!cbcCounted) {
+          packageFee += 350;
+          cbcCounted = true;
+        }
+      } else {
+        packageFee += m.defaultFee;
+      }
+    });
+
+    const newProfile: ProfilePackage = {
+      id: `prof-custom-${Date.now()}`,
+      name: trimmed,
+      marathiName: trimmed,
+      code: trimmed.slice(0, 6).toUpperCase().replace(/[^A-Z0-9]/g, '') || 'CUST',
+      department: 'Custom',
+      testIds: validIds,
+      packageRate: packageFee,
+      individualRate: individualSum,
+      discount: Math.max(0, individualSum - packageFee),
+      sampleType: 'Whole Blood (EDTA)',
+      description: isMr ? 'रुग्ण स्क्रीनवरून तयार केलेले स्वतःचे प्रोफाईल' : 'Custom profile created from patient entry',
+      active: true,
+      pageLayout: 'keep-together',
+      reportTemplate: 'general',
+    };
+
+    const existingIdx = profiles.findIndex((p) => p.name.trim().toLowerCase() === trimmed.toLowerCase());
+    const updatedProfiles =
+      existingIdx >= 0
+        ? profiles.map((p, idx) => (idx === existingIdx ? { ...p, testIds: validIds, packageRate: packageFee, individualRate: individualSum } : p))
+        : [...profiles, newProfile];
+
+    setProfiles(updatedProfiles);
+    saveStoredProfiles(updatedProfiles);
+    showToast(
+      isMr
+        ? `✅ प्रोफाईल "${trimmed}" सेव्ह केले व यादीत जोडले!`
+        : `✅ Profile "${trimmed}" saved and added to quick list!`
+    );
+  };
+
+  const handleDeleteProfile = (profileId: string) => {
+    const target = profiles.find((p) => p.id === profileId);
+    const updated = profiles.filter((p) => p.id !== profileId);
+    setProfiles(updated);
+    saveStoredProfiles(updated);
+    showToast(
+      isMr
+        ? `🗑️ प्रोफाईल "${target?.name || ''}" डिलीट केले.`
+        : `🗑️ Profile "${target?.name || ''}" deleted.`
+    );
+  };
+
+  const handleDeleteTest = (testId: string) => {
+    const target = testMasters.find((t) => t.id === testId);
+    const updatedMasters = testMasters.filter((t) => t.id !== testId);
+    setTestMasters(updatedMasters);
+    saveTests(updatedMasters);
+    setResults((prev) => prev.filter((r) => r.testId !== testId));
+    showToast(
+      isMr
+        ? `🗑️ टेस्ट "${target?.name || ''}" डिलीट केली.`
+        : `🗑️ Test "${target?.name || ''}" deleted.`
+    );
   };
 
   const handleUpdateResult = (index: number, updated: Partial<TestResultValue>) => {
@@ -803,7 +1415,11 @@ export default function App() {
   }, [patient.fullName, patient.patientId, results.length, activeSessionId, isMr]);
 
   const handleSelectWorkspaceTab = (tabId: string) => {
-    if (tabId === activeSessionId) return;
+    if (tabId === activeSessionId) {
+      setActiveTab('new-report');
+      setPrintView(null);
+      return;
+    }
 
     setPatientSessions((prev) => ({
       ...prev,
@@ -851,15 +1467,32 @@ export default function App() {
       return;
     }
     const remaining = workspaceTabs.filter((t) => t.id !== tabId);
+    const updatedSessions = { ...patientSessions };
+    delete updatedSessions[tabId];
     setWorkspaceTabs(remaining);
-    setPatientSessions((prev) => {
-      const copy = { ...prev };
-      delete copy[tabId];
-      return copy;
-    });
+    setPatientSessions(updatedSessions);
     if (activeSessionId === tabId) {
       const fallback = remaining[remaining.length - 1];
-      handleSelectWorkspaceTab(fallback.id);
+      const target = updatedSessions[fallback.id];
+      if (target) {
+        setActiveSessionId(fallback.id);
+        setActiveReportId(target.reportId);
+        setWorkflowStage(target.stage || 1);
+        setPatient(target.patient);
+        setResults(target.results);
+        setBilling(target.billing);
+        setOverallInterpretation(target.overallInterpretation);
+        setPageShifts(target.pageShifts || {});
+        setReportStatus(target.reportStatus);
+        setDetailedReportStatus(target.detailedReportStatus);
+        setCriticalContactLogs(target.criticalContactLogs || []);
+        setResultEditHistory(target.resultEditHistory || []);
+      } else {
+        setActiveSessionId(fallback.id);
+      }
+      setIncompleteSaveWarning(null);
+      setActiveTab('new-report');
+      setPrintView(null);
     }
     showToast(isMr ? 'स्क्रीन टॅब बंद केली!' : 'Screen tab closed!');
   };
@@ -1329,8 +1962,9 @@ export default function App() {
       clearDraftSession();
       void autoArchivePatientDocuments({
         report: reportToSave,
-        settings,
+        settings: effectiveSettings,
         testMasters,
+        allowBrowserPdfDownload: false,
       }).then((arcRes) => {
         if (arcRes.pdfSavedCount > 0 && arcRes.modes.includes('browser-download')) {
           showToast(
@@ -1359,6 +1993,7 @@ export default function App() {
     }
     handleSaveReport(true);
     setReportToPrint(currentReportObject);
+    setAutoPrintPending(true);
     setPrintView('report');
   };
 
@@ -1369,10 +2004,12 @@ export default function App() {
     }
     handleSaveReport(true);
     setReportToPrint(currentReportObject);
+    setAutoPrintPending(true);
     setPrintView('invoice');
   };
 
   const handleSelectReportFromHistory = (rep: PatientLabReport, mode: 'report' | 'invoice') => {
+    setAutoPrintPending(false);
     setReportToPrint(rep);
     setPrintView(mode);
   };
@@ -1593,8 +2230,12 @@ export default function App() {
         setActiveTab('new-report');
         setWorkflowStage(stg);
         setCurrentStep(stg === 1 ? 1 : stg === 2 ? 3 : 5);
+      } else if (e.altKey && (e.key === 'b' || e.key === 'B')) {
+        e.preventDefault();
+        setShowGlobalBillSearch((prev) => !prev);
       } else if (e.key === 'Escape') {
-        if (printView) setPrintView(null);
+        if (showGlobalBillSearch) setShowGlobalBillSearch(false);
+        else if (printView) setPrintView(null);
         else if (activeSubWindow) setActiveSubWindow(null);
         else if (showDoctorStatementModal) setShowDoctorStatementModal(false);
         else if (showAiAssistantModal) setShowAiAssistantModal(false);
@@ -1604,7 +2245,7 @@ export default function App() {
 
     window.addEventListener('keydown', handleGlobalKeyDown);
     return () => window.removeEventListener('keydown', handleGlobalKeyDown);
-  }, [currentReportObject, printView, activeSubWindow, showDoctorStatementModal, showAiAssistantModal, showGovernanceModal]);
+  }, [currentReportObject, printView, activeSubWindow, showDoctorStatementModal, showAiAssistantModal, showGovernanceModal, showGlobalBillSearch]);
 
   const handleAdvanceStage = () => {
     if (workflowStage === 1) {
@@ -1676,6 +2317,535 @@ export default function App() {
     const isStage2Done = results.length > 0;
     const isStage3Done = results.length > 0 && filledResultsCount === results.length;
     const formatLayoutBadge = (m: string) => (m === 'compact' ? 'Layout A' : m === 'dual' ? 'Layout B' : 'Layout C');
+    const isProPilotUnified = experienceMode === 'pro-pilot' && !isSplitView;
+    const todayDateIso = new Date().toISOString().split('T')[0];
+    const recentTodayReports = reports
+      .filter((r) => (r.patient.reportDate || r.createdAt.slice(0, 10)) === todayDateIso)
+      .slice(0, 4);
+
+    if (isProPilotUnified) {
+      const isResultsView = workflowStage === 3;
+      const handleProAdvanceToResults = () => {
+        if (!patient.fullName || patient.fullName.trim() === '') {
+          showToast(isMr ? '⚠️ कृपया आधी रुग्णाचे नाव प्रविष्ट करा.' : '⚠️ Please enter patient name first.');
+          document.getElementById('patient-name-input')?.focus();
+          return;
+        }
+        if (results.length === 0) {
+          showToast(isMr ? '⚠️ कृपया किमान एक चाचणी किंवा प्रोफाईल जोडा.' : '⚠️ Please select at least one test or profile.');
+          document.getElementById('quick-test-search-input')?.focus();
+          return;
+        }
+        const nowIso = new Date().toISOString();
+        saveDraftSession({
+          reportId: activeReportId,
+          stage: 3,
+          patient,
+          results,
+          billing,
+          overallInterpretation,
+          savedAt: nowIso,
+        });
+        setLastAutoSaveTime(
+          new Date(nowIso).toLocaleTimeString('en-IN', {
+            hour12: false,
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit',
+          })
+        );
+        setWorkflowStage(3);
+        setCurrentStep(5);
+      };
+
+      return (
+        <div className="pl-pro-dense space-y-2">
+          {/* Single Slim Unified Pro Action & 2-Step Stage Bar */}
+          <div className="no-print bg-white rounded-xl border border-[#CBD5E1] px-2 py-1.5 flex flex-wrap items-center justify-between gap-1.5 shadow-2xs">
+            <div className="flex items-center gap-1.5 flex-1 min-w-[260px]">
+              <button
+                type="button"
+                id="pro-stage-entry-billing"
+                onClick={() => {
+                  setWorkflowStage(1);
+                  setCurrentStep(1);
+                }}
+                className={`min-h-[32px] flex-1 flex items-center justify-between gap-1.5 px-2.5 py-1 rounded-lg text-xs font-extrabold transition cursor-pointer ${
+                  !isResultsView
+                    ? 'bg-[#0F766E] text-white shadow-xs'
+                    : isStage1Done && isStage2Done
+                      ? 'bg-emerald-50 text-[#166534] border border-emerald-300 hover:bg-emerald-100'
+                      : 'bg-[#F3F6F8] text-[#263746] border border-[#CBD5E1] hover:bg-slate-200'
+                }`}
+              >
+                <span className="flex items-center gap-1.5 truncate">
+                  <User className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">
+                    {isMr ? '१. नोंदणी, चाचण्या व बिलिंग' : '1. Entry, Tests & Billing'}
+                  </span>
+                </span>
+                <span className="text-[11px] font-mono tabular-nums shrink-0 opacity-90">
+                  {results.length > 0
+                    ? `${results.length} ${isMr ? 'टेस्ट' : 'tests'} · ₹${billing.netPatientPayable}`
+                    : `PID #${patient.patientId}`}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                id="pro-stage-results"
+                onClick={() => {
+                  setWorkflowStage(3);
+                  setCurrentStep(5);
+                }}
+                className={`min-h-[32px] flex-1 flex items-center justify-between gap-1.5 px-2.5 py-1 rounded-lg text-xs font-extrabold transition cursor-pointer ${
+                  isResultsView
+                    ? 'bg-[#0F766E] text-white shadow-xs'
+                    : isStage3Done
+                      ? 'bg-emerald-50 text-[#166534] border border-emerald-300 hover:bg-emerald-100'
+                      : 'bg-[#F3F6F8] text-[#263746] border border-[#CBD5E1] hover:bg-slate-200'
+                }`}
+              >
+                <span className="flex items-center gap-1.5 truncate">
+                  <ClipboardCheck className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">{isMr ? '२. निकाल नोंदणी व अंतिम रिपोर्ट' : '2. Results & Final Report'}</span>
+                </span>
+                <span className="text-[11px] font-mono tabular-nums shrink-0 opacity-90">
+                  {results.length > 0 ? `${filledResultsCount}/${results.length}` : 'Alt+3'}
+                </span>
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={handleStartNewPatientScreen}
+                className="min-h-[32px] flex items-center gap-1 px-2.5 py-1 bg-[#F1F5F9] hover:bg-slate-200 text-[#17324D] border border-[#CBD5E1] rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap"
+                title="F3"
+              >
+                <UserPlus className="w-3.5 h-3.5 text-[#0F766E]" />
+                <span>{isMr ? 'नवीन F3' : 'New F3'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSaveReport()}
+                className="min-h-[32px] flex items-center gap-1 px-2.5 py-1 bg-[#0F766E] hover:bg-[#115E59] text-white rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap"
+                title="F2"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>{isMr ? 'सेव्ह F2' : 'Save F2'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleOpenPrintInvoice}
+                className="min-h-[32px] flex items-center gap-1 px-2.5 py-1 bg-[#1D4ED8] hover:bg-blue-800 text-white rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap"
+                title="F10"
+              >
+                <Receipt className="w-3.5 h-3.5" />
+                <span>{isMr ? 'पावती F10' : 'Receipt F10'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleOpenPrintReport}
+                className="min-h-[32px] flex items-center gap-1 px-2.5 py-1 bg-[#17324D] hover:bg-slate-800 text-white rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap"
+                title="F9"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>{isMr ? 'प्रिंट F9' : 'Print F9'}</span>
+              </button>
+            </div>
+          </div>
+
+          {!isResultsView ? (
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-2.5 items-start animate-in fade-in">
+              {/* Left Column: Patient Details + Today's Quick Recall */}
+              <div className="lg:col-span-5 space-y-2 min-w-0">
+                <PatientForm
+                  patient={patient}
+                  setPatient={setPatient}
+                  availableTests={testMasters}
+                  selectedTestIds={results.map((r) => r.testId)}
+                  onAddTests={handleAddTests}
+                  onSaveCustomProfile={handleSaveCustomProfile}
+                  onDeleteProfile={handleDeleteProfile}
+                  onDeleteTest={handleDeleteTest}
+                  language={language}
+                  savedReports={reports}
+                  profiles={profiles}
+                  doctorNames={activeDoctorNames}
+                  onDoctorsChange={() => setDoctorProfiles(getStoredDoctorProfiles())}
+                  onSelectReportFromHistory={handleSelectReportFromHistory}
+                  renderMode="patient-only"
+                  registrationLayout="compact"
+                  testSelectionLayout={effectiveLayouts.testSelection}
+                  useShortTestNames={settings.useShortTestNames !== false}
+                  compactProMode={true}
+                  onAdvanceStage={() => document.getElementById('quick-test-search-input')?.focus()}
+                />
+
+                {/* Today's Recent Patients Quick Recall */}
+                {recentTodayReports.length > 0 && (
+                  <div className="bg-white rounded-xl border border-[#D4DEE6] p-2 space-y-1 shadow-2xs">
+                    <div className="flex items-center justify-between gap-2 border-b border-[#E9EEF2] pb-1">
+                      <span className="text-xs font-extrabold text-[#17324D]">
+                        {isMr ? 'आजचे अलीकडील रुग्ण (Today)' : "Today's Recent Patients"}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('patient-history')}
+                        className="text-[11px] font-bold text-[#1D4ED8] hover:underline cursor-pointer"
+                      >
+                        {isMr ? 'सर्व इतिहास →' : 'All History →'}
+                      </button>
+                    </div>
+                    <div className="divide-y divide-[#E9EEF2]">
+                      {recentTodayReports.slice(0, 3).map((rep) => (
+                        <div key={rep.id} className="py-1 flex items-center justify-between gap-2 text-xs">
+                          <button
+                            type="button"
+                            onClick={() => handleEditReportFromHistory(rep)}
+                            className="text-left min-w-0 flex-1 hover:text-[#0F766E] cursor-pointer"
+                            title={isMr ? 'संपादित करण्यासाठी क्लिक करा' : 'Click to open/edit'}
+                          >
+                            <div className="font-bold text-[#263746] truncate">
+                              #{rep.patient.patientId} · {rep.patient.fullName}
+                            </div>
+                          </button>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <span className="text-[11px] text-[#4B5563]">
+                              {rep.results.length}t ·{' '}
+                              {rep.billing.paymentStatus === 'Paid' ? (isMr ? 'जमा' : 'Paid') : isMr ? 'बाकी' : 'Due'}
+                            </span>
+                            <span className="font-mono font-bold text-[#17324D] tabular-nums">
+                              ₹{rep.billing.netPatientPayable}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleSelectReportFromHistory(rep, 'report')}
+                              className="px-1.5 py-0.5 rounded bg-[#F1F5F9] hover:bg-slate-200 text-[#17324D] font-bold text-[11px] cursor-pointer"
+                            >
+                              {isMr ? 'प्रिंट' : 'Print'}
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Right Column: Top Easy Test & Package Selection + Bottom Billing & Payment */}
+              <div className="lg:col-span-7 space-y-2 min-w-0">
+                <PatientForm
+                  patient={patient}
+                  setPatient={setPatient}
+                  availableTests={testMasters}
+                  selectedTestIds={results.map((r) => r.testId)}
+                  onAddTests={handleAddTests}
+                  onSaveCustomProfile={handleSaveCustomProfile}
+                  onDeleteProfile={handleDeleteProfile}
+                  onDeleteTest={handleDeleteTest}
+                  language={language}
+                  savedReports={reports}
+                  profiles={profiles}
+                  doctorNames={activeDoctorNames}
+                  onDoctorsChange={() => setDoctorProfiles(getStoredDoctorProfiles())}
+                  onSelectReportFromHistory={handleSelectReportFromHistory}
+                  renderMode="tests-only"
+                  registrationLayout={effectiveLayouts.registration}
+                  testSelectionLayout="dual"
+                  useShortTestNames={settings.useShortTestNames !== false}
+                  compactProMode={true}
+                  onAdvanceStage={handleProAdvanceToResults}
+                />
+
+                <BillingCalculator
+                  billing={billing}
+                  setBilling={setBilling}
+                  grossCalculated={grossCalculated}
+                  totalTestCostCalculated={totalTestCostCalculated}
+                  outsourceCostCalculated={outsourceCostCalculated}
+                  results={results}
+                  onUpdateResult={handleUpdateResult}
+                  patient={patient}
+                  doctorProfile={matchedDoctorProfile}
+                  language={language}
+                  useShortTestNames={settings.useShortTestNames !== false}
+                  compactLayout={true}
+                />
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-3 animate-in fade-in">
+              <ResultEntryTable
+                results={results}
+                testMasters={testMasters}
+                patientGender={patient.gender}
+                patientAge={patient.age}
+                patientAgeUnit={patient.ageUnit}
+                patientIdOrName={patient.patientId || patient.fullName}
+                savedReports={reports}
+                currentReportId={activeReportId}
+                onUpdateResult={handleUpdateResult}
+                onRemoveResult={handleRemoveResult}
+                onQuickAddCustomTest={handleQuickAddCustomTest}
+                onBatchUpdateResults={setResults}
+                criticalContactLogs={criticalContactLogs}
+                onLogCriticalContact={handleLogCriticalContact}
+                resultEditHistory={resultEditHistory}
+                language={language}
+                screenLayout={effectiveLayouts.resultEntry}
+                useShortTestNames={settings.useShortTestNames !== false}
+                onSaveParameterOptions={handleSaveParameterOptions}
+                onSyncParameterRange={handleSyncParameterRange}
+                onSyncParameterRangeMulti={handleSyncParameterRangeMulti}
+                onSyncParameterUnit={handleSyncParameterUnit}
+                onSyncParameterTestName={handleSyncParameterTestName}
+              />
+
+              {incompleteSaveWarning !== null && (
+                <div className="bg-amber-50 border-2 border-[#92400E] rounded-xl p-4 flex flex-wrap items-center justify-between gap-3 text-base text-[#263746] shadow-sm">
+                  <div>
+                    <div className="font-black text-[#92400E]">
+                      {isMr
+                        ? `⚠️ सावधान: ${incompleteSaveWarning} चाचण्यांचे रिझल्ट अद्याप रिकामे आहेत (Incomplete Results • 5.3)`
+                        : `⚠️ Warning: ${incompleteSaveWarning} test parameter(s) are still blank (5.3)`}
+                    </div>
+                    <div className="text-sm font-medium text-[#4B5563] mt-0.5">
+                      {isMr
+                        ? 'हा रिपोर्ट "Draft / Pending" म्हणून जतन करायचा का पूर्ण ("Completed") म्हणून?'
+                        : 'Save as Draft until results arrive, or confirm saving as Completed anyway?'}
+                    </div>
+                  </div>
+                  <div className="flex items-center flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleSaveReport(true, 'Draft')}
+                      className="min-h-[42px] px-4 py-2 bg-[#92400E] hover:bg-amber-800 text-white rounded-xl font-bold cursor-pointer"
+                    >
+                      {isMr ? 'Draft म्हणून जतन करा' : 'Save as Draft'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleSaveReport(true, 'Completed')}
+                      className="min-h-[42px] px-4 py-2 bg-[#0F766E] hover:bg-[#115E59] text-white rounded-xl font-bold cursor-pointer"
+                    >
+                      {isMr ? 'Completed जतन करा' : 'Confirm Completed'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setIncompleteSaveWarning(null)}
+                      className="min-h-[42px] px-3 py-2 bg-white border border-slate-300 text-[#263746] rounded-xl font-bold cursor-pointer"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {results.length > 0 && (
+                <div className="py-1">
+                  {!showNotesSection && !overallInterpretation ? (
+                    <button
+                      type="button"
+                      onClick={() => setShowNotesSection(true)}
+                      className="min-h-[38px] inline-flex items-center gap-2 px-3.5 py-1.5 text-sm font-bold text-[#263746] hover:text-[#0F766E] bg-white hover:bg-teal-50 rounded-xl border border-[#CBD5E1] transition cursor-pointer"
+                    >
+                      <Plus className="w-4 h-4 text-[#0F766E]" />
+                      <span>{isMr ? 'क्लिनिकल नोट्स व अंतिम शेरा जोडा (ऐच्छिक)' : 'Add Clinical Notes & Remarks (Optional)'}</span>
+                    </button>
+                  ) : (
+                    <div className="bg-white rounded-xl border border-[#CBD5E1] p-4 space-y-2.5 shadow-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[#263746]">
+                        <div className="flex items-center gap-2">
+                          <Stethoscope className="w-5 h-5 text-[#0F766E]" />
+                          <h3 className="font-bold text-lg text-[#263746]">
+                            {isMr ? 'क्लिनिकल नोट्स व अंतिम शेरा (Clinical Notes & Remarks):' : 'Clinical Notes & Remarks:'}
+                          </h3>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setShowFullNotesModal(true)}
+                            className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1 bg-[#F3F6F8] hover:bg-slate-200 text-[#1D4ED8] border border-slate-300 rounded-lg text-sm font-bold cursor-pointer"
+                          >
+                            <Eye className="w-4 h-4" />
+                            <span>{isMr ? 'पूर्ण मजकूर पहा' : 'View Full Text'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowNotesSection(false);
+                              setOverallInterpretation('');
+                            }}
+                            className="min-h-[38px] px-3 py-1 text-sm font-bold text-[#B91C1C] hover:bg-rose-50 rounded-lg border border-rose-200 cursor-pointer"
+                          >
+                            {isMr ? 'नोट्स काढा' : 'Clear Notes'}
+                          </button>
+                        </div>
+                      </div>
+                      <textarea
+                        rows={3}
+                        value={overallInterpretation}
+                        onChange={(e) => setOverallInterpretation(normalizeLiveInput(e.target.value))}
+                        onBlur={() => setOverallInterpretation((prev) => normalizeLiveInput(prev))}
+                        placeholder={
+                          isMr
+                            ? "उदा. 'हिमोग्लोबिन कमी असल्याने लोहयुक्त आहाराची गरज व डॉक्टरांचा सल्ला घ्यावा'..."
+                            : 'e.g. Clinical correlation advised...'
+                        }
+                        className="w-full min-h-[96px] px-3.5 py-2.5 bg-white border border-slate-300 rounded-xl text-base text-[#263746] focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/25"
+                      />
+                      <SpellingAssistBar
+                        value={overallInterpretation}
+                        onApply={(fixed) => setOverallInterpretation(fixed)}
+                        language={language}
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {showFullNotesModal && (
+                <div
+                  onClick={() => setShowFullNotesModal(false)}
+                  className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4"
+                >
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    className="bg-white rounded-2xl max-w-2xl w-full border border-slate-300 shadow-2xl overflow-hidden"
+                  >
+                    <div className="bg-[#17324D] text-white px-5 py-3.5 flex items-center justify-between">
+                      <h4 className="font-bold text-lg">
+                        {isMr ? 'संपूर्ण क्लिनिकल नोट्स व अंतिम शेरा' : 'Full Clinical Notes & Interpretation'}
+                      </h4>
+                      <button
+                        type="button"
+                        onClick={() => setShowFullNotesModal(false)}
+                        className="min-h-[40px] px-3 py-1 bg-rose-600 hover:bg-rose-500 text-white rounded-lg font-bold cursor-pointer"
+                      >
+                        ✕ {isMr ? 'बंद करा' : 'Close'}
+                      </button>
+                    </div>
+                    <div className="p-5 space-y-3">
+                      <textarea
+                        rows={7}
+                        value={overallInterpretation}
+                        onChange={(e) => setOverallInterpretation(normalizeLiveInput(e.target.value))}
+                        onBlur={() => setOverallInterpretation((prev) => normalizeLiveInput(prev))}
+                        placeholder={isMr ? 'सविस्तर क्लिनिकल नोट्स येथे लिहा...' : 'Write detailed clinical notes here...'}
+                        className="w-full px-4 py-3 bg-white border border-slate-300 rounded-xl text-base text-[#263746] focus:border-[#0F766E] focus:ring-2 focus:ring-[#0F766E]/25"
+                      />
+                      <SpellingAssistBar
+                        value={overallInterpretation}
+                        onApply={(fixed) => setOverallInterpretation(fixed)}
+                        language={language}
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Sticky Bottom Action Bar (Pro Pilot Compact) */}
+          <div className="sticky bottom-1 z-30 bg-white/95 backdrop-blur-md py-1.5 px-3 rounded-xl shadow-md border border-[#CBD5E1] flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <button
+                type="button"
+                onClick={() => {
+                  if (isResultsView) {
+                    setWorkflowStage(1);
+                    setCurrentStep(1);
+                  } else {
+                    setActiveTab('dashboard');
+                  }
+                }}
+                className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 bg-[#F3F6F8] hover:bg-slate-200 text-[#263746] border border-[#CBD5E1] rounded-lg text-xs font-bold transition cursor-pointer shrink-0"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>{isResultsView ? (isMr ? 'नोंदणी व बिल' : 'Entry & Billing') : isMr ? 'डॅशबोर्ड' : 'Dashboard'}</span>
+              </button>
+              <div className="text-xs font-extrabold text-[#263746] truncate">
+                {patient.fullName || (isMr ? 'नवीन रुग्ण' : 'New Patient')}
+                {results.length > 0 && (
+                  <>
+                    {' • '}
+                    <span className="text-[#1D4ED8]">
+                      {results.length} {isMr ? 'चाचण्या' : 'tests'}
+                    </span>
+                    {' • '}
+                    <span className="text-[#166534] font-mono font-black tabular-nums">₹{billing.netPatientPayable}</span>
+                  </>
+                )}
+              </div>
+            </div>
+
+            <div className="flex items-center flex-wrap gap-1.5 shrink-0">
+              {!isResultsView ? (
+                <>
+                  <button
+                    type="button"
+                    id="primary-save-next-btn"
+                    onClick={handleProAdvanceToResults}
+                    className="min-h-[34px] flex items-center gap-1.5 px-3.5 py-1 bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-black rounded-lg shadow-xs transition cursor-pointer focus:outline-none focus:ring-2 focus:ring-offset-1 focus:ring-[#1D4ED8]"
+                  >
+                    <ClipboardCheck className="w-3.5 h-3.5 text-white" />
+                    <span>{isMr ? 'जतन करा व निकाल भरा →' : 'Save & Enter Results →'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    onClick={() => handleSaveReport()}
+                    title={isMr ? 'मॅन्युअल सेव्ह (आपोआप सेव्ह चालू आहे) • शॉर्टकट: F2' : 'Manual Save (auto-save is active) • Shortcut: F2'}
+                    className="min-h-[30px] flex items-center gap-1 px-2 py-0.5 bg-slate-100 hover:bg-slate-200 text-slate-600 border border-slate-300 text-[11px] font-semibold rounded-md transition cursor-pointer"
+                  >
+                    <Save className="w-3 h-3" />
+                    <span>F2</span>
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => handleSaveReport()}
+                  className="min-h-[34px] flex items-center gap-1.5 px-4 py-1 bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-black rounded-lg shadow-xs transition cursor-pointer"
+                >
+                  <Save className="w-3.5 h-3.5 text-white" />
+                  <span>{isMr ? 'रिपोर्ट सेव्ह करा (F2)' : 'Save Report (F2)'}</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setIsSplitView((prev) => !prev)}
+                className="min-h-[34px] flex items-center gap-1 px-2.5 py-1 bg-[#F3F6F8] hover:bg-slate-200 text-[#263746] border border-slate-300 text-xs font-bold rounded-lg transition cursor-pointer"
+              >
+                <Eye className="w-3.5 h-3.5" />
+                <span>{isMr ? 'प्रिव्ह्यू' : 'Preview'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleOpenPrintInvoice}
+                className="min-h-[34px] flex items-center gap-1 px-2.5 py-1 bg-[#1D4ED8] hover:bg-blue-800 text-white text-xs font-bold rounded-lg shadow-2xs transition cursor-pointer"
+              >
+                <Receipt className="w-3.5 h-3.5 text-white" />
+                <span>{isMr ? 'पावती' : 'Receipt'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleOpenPrintReport}
+                className="min-h-[34px] flex items-center gap-1 px-3 py-1 bg-[#17324D] hover:bg-slate-800 text-white text-xs font-black rounded-lg shadow-xs transition cursor-pointer"
+              >
+                <Printer className="w-3.5 h-3.5 text-white" />
+                <span>{isMr ? 'रिपोर्ट प्रिंट' : 'Print'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
 
     return (
       <div className="space-y-2.5">
@@ -1812,6 +2982,9 @@ export default function App() {
               availableTests={testMasters}
               selectedTestIds={results.map((r) => r.testId)}
               onAddTests={handleAddTests}
+              onSaveCustomProfile={handleSaveCustomProfile}
+              onDeleteProfile={handleDeleteProfile}
+              onDeleteTest={handleDeleteTest}
               language={language}
               savedReports={reports}
               profiles={profiles}
@@ -1839,6 +3012,9 @@ export default function App() {
               availableTests={testMasters}
               selectedTestIds={results.map((r) => r.testId)}
               onAddTests={handleAddTests}
+              onSaveCustomProfile={handleSaveCustomProfile}
+              onDeleteProfile={handleDeleteProfile}
+              onDeleteTest={handleDeleteTest}
               language={language}
               savedReports={reports}
               profiles={profiles}
@@ -1892,6 +3068,11 @@ export default function App() {
               language={language}
               screenLayout={effectiveLayouts.resultEntry}
               useShortTestNames={settings.useShortTestNames !== false}
+              onSaveParameterOptions={handleSaveParameterOptions}
+              onSyncParameterRange={handleSyncParameterRange}
+              onSyncParameterRangeMulti={handleSyncParameterRangeMulti}
+              onSyncParameterUnit={handleSyncParameterUnit}
+              onSyncParameterTestName={handleSyncParameterTestName}
             />
 
             {incompleteSaveWarning !== null && (
@@ -2177,7 +3358,7 @@ export default function App() {
           }}
           language={language}
           setLanguage={handleSetLanguage}
-          settings={settings}
+          settings={effectiveSettings}
           onUpdateSettings={(updated) => {
             setSettings(updated);
             saveSettings(updated);
@@ -2187,6 +3368,7 @@ export default function App() {
           isDesktopView={isDesktopView}
           onToggleDesktopView={handleToggleDesktopView}
           onLockScreen={() => setIsScreenLocked(true)}
+          onOpenBillSearch={() => setShowGlobalBillSearch(true)}
         />
 
         <div className={`flex-1 flex w-full ${isDesktopView ? 'overflow-hidden min-h-0' : 'overflow-hidden'}`}>
@@ -2214,6 +3396,12 @@ export default function App() {
                 onNewPatientTab={handleStartNewPatientScreen}
                 isSplitView={isSplitView}
                 onToggleSplitView={() => setIsSplitView((prev) => !prev)}
+                experienceMode={experienceMode}
+                onToggleExperienceMode={handleToggleExperienceMode}
+                screenWidth={activeScreenPref.width}
+                onChangeScreenWidth={handleChangeScreenWidth}
+                screenScale={activeScreenPref.scale}
+                onStepScreenScale={handleStepScreenScale}
                 language={language}
               />
             )}
@@ -2251,36 +3439,56 @@ export default function App() {
               )}
 
             <main
+              style={
+                !printView && !isSplitView && activeScreenPref.scale !== 100
+                  ? ({ zoom: activeScreenPref.scale / 100 } as React.CSSProperties)
+                  : undefined
+              }
               className={`flex-1 w-full mx-auto ${
-                isDesktopView
-                  ? 'max-w-none px-3 sm:px-4 py-2 pb-4'
-                  : isSplitView
-                    ? 'max-w-[99vw] p-2 sm:p-3 pb-10'
-                    : 'max-w-7xl p-2 sm:p-3 pb-10'
+                printView
+                  ? 'max-w-none p-2'
+                  : isDesktopView
+                    ? `${getScreenWidthContainerClass(activeScreenPref.width, activeScreenKey, isSplitView)} py-2 pb-4`
+                    : isSplitView
+                      ? 'max-w-[99vw] p-2 sm:p-3 pb-10'
+                      : `${getScreenWidthContainerClass(activeScreenPref.width, activeScreenKey, false)} p-2 sm:p-3 pb-10`
               }`}
             >
               {printView === 'report' && reportToPrint && (
                 <PrintableReport
                   report={reportToPrint}
-                  settings={settings}
+                  settings={effectiveSettings}
                   testMasters={testMasters}
-                  onBack={() => setPrintView(null)}
+                  onBack={() => {
+                    setAutoPrintPending(false);
+                    setPrintView(null);
+                  }}
                   language={language}
                   onAuthorizeUnpaidRelease={handleAuthorizeUnpaidRelease}
                   onUpdateReportStatus={(newStatus, reason) =>
                     handleUpdateReportStatusForId(reportToPrint.id, newStatus, reason)
                   }
                   onUpdatePageShifts={(shifts) => handleUpdatePageShiftsForReport(reportToPrint.id, shifts)}
+                  autoTriggerPrint={autoPrintPending}
+                  onAutoTriggerPrintConsumed={() => setAutoPrintPending(false)}
                 />
               )}
 
               {printView === 'invoice' && reportToPrint && (
                 <PrintableInvoice
                   report={reportToPrint}
-                  settings={settings}
-                  onBack={() => setPrintView(null)}
+                  settings={effectiveSettings}
+                  onBack={() => {
+                    setAutoPrintPending(false);
+                    setPrintView(null);
+                  }}
                   onInvoiceUpdated={handleSyncReportsAfterInvoiceMutation}
+                  onSelectBillReport={(rep, target) =>
+                    handleSelectReportFromHistory(rep, target || 'invoice')
+                  }
                   language={language}
+                  autoTriggerPrint={autoPrintPending}
+                  onAutoTriggerPrintConsumed={() => setAutoPrintPending(false)}
                 />
               )}
 
@@ -2480,7 +3688,7 @@ export default function App() {
                             {splitRightMode === 'report' ? (
                               <PrintableReport
                                 report={currentReportObject}
-                                settings={settings}
+                                settings={effectiveSettings}
                                 testMasters={testMasters}
                                 onBack={() => setIsSplitView(false)}
                                 language={language}
@@ -2497,9 +3705,12 @@ export default function App() {
                             ) : (
                               <PrintableInvoice
                                 report={currentReportObject}
-                                settings={settings}
+                                settings={effectiveSettings}
                                 onBack={() => setIsSplitView(false)}
                                 onInvoiceUpdated={handleSyncReportsAfterInvoiceMutation}
+                                onSelectBillReport={(rep, target) =>
+                                  handleSelectReportFromHistory(rep, target || 'invoice')
+                                }
                                 language={language}
                               />
                             )}
@@ -2723,7 +3934,7 @@ export default function App() {
                     {isMr ? 'विंडोज कॉम्प्युटर व ब्राउझरवर १००% ऑफलाइन कार्यक्षम' : '100% Offline Ready on Windows PC'}
                   </p>
                   <p className="font-mono text-xs text-emerald-300">
-                    {isMr ? 'v4.0.0 Word/PDF Archive + Live OTA' : 'v4.0.0 Word/PDF Archive + Live OTA'}
+                    {isMr ? 'v4.1.0-Pilot · v4.0.0 Vault Protected' : 'v4.1.0-Pilot · v4.0.0 Vault Protected'}
                   </p>
                 </div>
               </footer>
@@ -2819,6 +4030,18 @@ export default function App() {
           handleSelectReportFromHistory(selectedRep, 'report');
           setActiveSubWindow(null);
         }}
+      />
+
+      <BillSearchModal
+        isOpen={showGlobalBillSearch}
+        onClose={() => setShowGlobalBillSearch(false)}
+        onSelectRecord={(rep, target) => {
+          setShowGlobalBillSearch(false);
+          handleSelectReportFromHistory(rep, target);
+        }}
+        language={language}
+        variant="modal"
+        currentReportId={reportToPrint?.id || activeReportId}
       />
 
       <LoginGateModal

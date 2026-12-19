@@ -73,7 +73,17 @@ export default defineConfig(() => {
       },
     },
     optimizeDeps: {
-      include: ['react', 'react-dom', 'react-dom/client', 'lucide-react', 'recharts', 'motion', 'motion/react'],
+      include: [
+        'react',
+        'react-dom',
+        'react-dom/client',
+        'lucide-react',
+        'recharts',
+        'motion',
+        'motion/react',
+        'docx',
+        'pdf-lib',
+      ],
     },
     build: {
       target: ['es2015', 'chrome80', 'firefox78', 'edge80'],

@@ -6,10 +6,18 @@ import {
   TestParameter,
 } from '../types/pathology';
 import { ARCHIVE_WRITE_LOG_KEY, BASE_STORAGE_KEYS, IDB_NAME, IDB_STORE, resolveTenantStorageKey } from './storageKeys';
-import { getStoredPrintPageSettings, getStoredSignatories, saveSettings, syncInvoiceFromReport } from './storage';
+import {
+  getStoredBillPageSettings,
+  getStoredPrintPageSettings,
+  getStoredSignatories,
+  saveSettings,
+  syncInvoiceFromReport,
+} from './storage';
 import { paginateReportResults } from './reportPagination';
 import { generateInvoicePdf, generateVectorPdfReport, mergePdfDocuments } from './pdfReportGenerator';
 import { generateWordBillDocx, generateWordReportDocx } from './wordReportGenerator';
+import { getBillShortTestName } from './testDisplay';
+import { computeBillLogicalSignature, computeReportLogicalSignature } from './documentFilename';
 
 const ARCHIVE_DIR_HANDLE_IDB_KEY = '__patholab_fs_archive_dir_handle_v1';
 const PDF_AUTOSAVE_SIGS_KEY = 'patholab_pdf_autosave_sigs_v1';
@@ -30,10 +38,17 @@ export const ARCHIVE_MONTH_FOLDERS = [
 ] as const;
 
 export function sanitizeArchiveFilename(filename: string): string {
-  return String(filename || 'PathoLab_Document.bin')
-    .replace(/[<>:"/\\|?*\x00-\x1F]+/g, '_')
-    .replace(/\s+/g, '_')
-    .slice(0, 160);
+  const raw = String(filename || 'Document.bin')
+    .replace(/[<>:"/\\|?*\x00-\x1F]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const dotIdx = raw.lastIndexOf('.');
+  if (dotIdx > 0) {
+    const stem = raw.slice(0, dotIdx).replace(/[\s.]+$/g, '').trim().slice(0, 140);
+    const ext = raw.slice(dotIdx);
+    return `${stem || 'Document'}${ext}`;
+  }
+  return raw.slice(0, 160) || 'Document.bin';
 }
 
 /**
@@ -82,7 +97,7 @@ function computeQuickByteSignature(bytes: Uint8Array): string {
   return `${bytes.length}:${(hash >>> 0).toString(16)}`;
 }
 
-function hasAlreadyAutoDownloadedSignature(filename: string, sig: string): boolean {
+export function hasAlreadyAutoDownloadedSignature(filename: string, sig: string): boolean {
   try {
     if (typeof localStorage === 'undefined') return false;
     const raw = localStorage.getItem(resolveTenantStorageKey(PDF_AUTOSAVE_SIGS_KEY));
@@ -94,7 +109,7 @@ function hasAlreadyAutoDownloadedSignature(filename: string, sig: string): boole
   }
 }
 
-function markAutoDownloadedSignature(filename: string, sig: string): void {
+export function markAutoDownloadedSignature(filename: string, sig: string): void {
   try {
     if (typeof localStorage === 'undefined') return;
     const key = resolveTenantStorageKey(PDF_AUTOSAVE_SIGS_KEY);
@@ -108,6 +123,16 @@ function markAutoDownloadedSignature(filename: string, sig: string): void {
   } catch {
     // ignore
   }
+}
+
+export function hasAlreadyAutoSavedLogicalKey(logicalKey: string): boolean {
+  if (!logicalKey) return false;
+  return hasAlreadyAutoDownloadedSignature(`logical:${logicalKey}`, 'saved');
+}
+
+export function markAutoSavedLogicalKey(logicalKey: string): void {
+  if (!logicalKey) return;
+  markAutoDownloadedSignature(`logical:${logicalKey}`, 'saved');
 }
 
 function triggerBrowserFileDownload(bytes: Uint8Array, filename: string, mimeType: string = 'application/pdf'): boolean {
@@ -275,7 +300,9 @@ export async function saveDocumentLazilyToArchive(params: {
   requestPermissionIfNeeded?: boolean;
   allowBrowserDownloadFallback?: boolean;
   forceBrowserDownload?: boolean;
-}): Promise<{ ok: boolean; mode: ArchiveWriteLogEntry['mode']; relativePath: string; fullPath?: string; error?: string }> {
+  dedupeKey?: string;
+  silentAutoSave?: boolean;
+}): Promise<{ ok: boolean; mode: ArchiveWriteLogEntry['mode']; relativePath: string; fullPath?: string; skippedDuplicate?: boolean; error?: string }> {
   const {
     settings,
     dateStr,
@@ -285,6 +312,8 @@ export async function saveDocumentLazilyToArchive(params: {
     requestPermissionIfNeeded = false,
     allowBrowserDownloadFallback = false,
     forceBrowserDownload = false,
+    dedupeKey,
+    silentAutoSave = false,
   } = params;
   const safeName = sanitizeArchiveFilename(filename);
   const relativePath = buildLazyArchiveRelativePath(dateStr, safeName);
@@ -401,19 +430,38 @@ export async function saveDocumentLazilyToArchive(params: {
     }
   }
 
-  if (allowBrowserDownloadFallback && (kind === 'report-pdf' || kind === 'bill-pdf')) {
+  if (
+    allowBrowserDownloadFallback &&
+    (kind === 'report-pdf' || kind === 'bill-pdf' || kind === 'report-docx' || kind === 'bill-docx')
+  ) {
     const sig = computeQuickByteSignature(bytes);
-    if (!forceBrowserDownload && hasAlreadyAutoDownloadedSignature(safeName, sig)) {
+    if (
+      !forceBrowserDownload &&
+      ((dedupeKey && hasAlreadyAutoSavedLogicalKey(dedupeKey)) || hasAlreadyAutoDownloadedSignature(safeName, sig))
+    ) {
       return {
         ok: true,
         mode: 'browser-download',
         relativePath,
         fullPath: `PC Downloads/${safeName} (Already Saved)`,
+        skippedDuplicate: true,
       };
     }
-    const downloaded = triggerBrowserFileDownload(bytes, safeName, 'application/pdf');
+    const isDocx = kind === 'report-docx' || kind === 'bill-docx';
+    // Use application/octet-stream on silent auto-save for Word (.docx) so Firefox/Windows saves quietly
+    // instead of auto-opening Microsoft Word in Protected View.
+    const mime =
+      isDocx && silentAutoSave
+        ? 'application/octet-stream'
+        : isDocx
+        ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+        : silentAutoSave
+        ? 'application/octet-stream'
+        : 'application/pdf';
+    const downloaded = triggerBrowserFileDownload(bytes, safeName, mime);
     if (downloaded) {
       markAutoDownloadedSignature(safeName, sig);
+      if (dedupeKey) markAutoSavedLogicalKey(dedupeKey);
       appendArchiveWriteLog({
         id: `arc-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
         savedAt: new Date().toISOString(),
@@ -423,7 +471,9 @@ export async function saveDocumentLazilyToArchive(params: {
         fullPath: `PC Downloads/${safeName}`,
         bytes: bytes.length,
         mode: 'browser-download',
-        message: 'Auto-saved PDF directly to PC Downloads (just like Daily JSON Auto-Backup).',
+        message: isDocx
+          ? 'Auto-saved exact print Word (.docx) document directly to PC Downloads.'
+          : 'Auto-saved PDF directly to PC Downloads.',
       });
       return {
         ok: true,
@@ -465,17 +515,28 @@ function buildReportBillRows(report: PatientLabReport, invoice: LabInvoice) {
     const fee = report.billing?.cbcPackageFee !== undefined ? report.billing.cbcPackageFee : 350;
     billRows.push({
       srNo: sr++,
-      name: 'Complete Blood Count (CBC Profile)',
-      subtext: `Hemogram Profile (${cbcTests.length} parameters)`,
+      name: 'Complete Blood Count (CBC)',
       rate: fee,
       qty: 1,
       amount: fee,
     });
   } else if (cbcTests.length === 1) {
-    billRows.push({ srNo: sr++, name: cbcTests[0].testName, rate: cbcTests[0].fee || 0, qty: 1, amount: cbcTests[0].fee || 0 });
+    billRows.push({
+      srNo: sr++,
+      name: getBillShortTestName(cbcTests[0].testId, cbcTests[0].testName),
+      rate: cbcTests[0].fee || 0,
+      qty: 1,
+      amount: cbcTests[0].fee || 0,
+    });
   }
   nonCbc.forEach((t) => {
-    billRows.push({ srNo: sr++, name: t.testName, rate: t.fee || 0, qty: 1, amount: t.fee || 0 });
+    billRows.push({
+      srNo: sr++,
+      name: getBillShortTestName(t.testId, t.testName),
+      rate: t.fee || 0,
+      qty: 1,
+      amount: t.fee || 0,
+    });
   });
   return {
     billRows,
@@ -494,12 +555,20 @@ export async function autoArchivePatientDocuments(params: {
   testMasters: TestParameter[];
   pageConfig?: PrintPageSettings;
   forceDownload?: boolean;
+  allowBrowserPdfDownload?: boolean;
 }): Promise<{
   savedCount: number;
   pdfSavedCount: number;
   modes: ArchiveWriteLogEntry['mode'][];
 }> {
-  const { report, invoice, settings, testMasters, forceDownload = false } = params;
+  const {
+    report,
+    invoice,
+    settings,
+    testMasters,
+    forceDownload = false,
+    allowBrowserPdfDownload: allowBrowserPdfDownloadOverride,
+  } = params;
   const pilot = settings.v4PilotConfig;
   const pdfDailyEnabled = settings.autoPdfBackupDaily !== false;
   const allowWord = Boolean(pilot?.experimentalModeEnabled && pilot?.autoSaveWordReport && (pilot.autoSaveFormat === 'docx' || pilot.autoSaveFormat === 'both'));
@@ -508,7 +577,11 @@ export async function autoArchivePatientDocuments(params: {
   );
   const allowBill = Boolean(pilot?.experimentalModeEnabled && pilot?.autoSaveBillDocument);
   const allowBrowserPdfDownload = Boolean(
-    settings.autoDownloadDailyPdfFile !== false && (pilot?.autoDownloadPdfToPc ?? true)
+    allowBrowserPdfDownloadOverride === true ||
+      (allowBrowserPdfDownloadOverride === undefined &&
+        forceDownload &&
+        settings.autoDownloadDailyPdfFile !== false &&
+        (pilot?.autoDownloadPdfToPc ?? true))
   );
 
   let savedCount = 0;
@@ -573,8 +646,16 @@ export async function autoArchivePatientDocuments(params: {
           filename: docxOut.filename,
           bytes: docxOut.bytes,
           kind: 'report-docx',
+          dedupeKey: computeReportLogicalSignature({
+            report,
+            pageConfig,
+            reportStatus: report.reportStatus || 'Draft',
+            isDuplicateCopy: Boolean(report.isDuplicateCopy),
+            kind: 'docx',
+          }),
+          silentAutoSave: true,
         });
-        if (res.ok) {
+        if (res.ok && !res.skippedDuplicate) {
           savedCount++;
           modes.push(res.mode);
         }
@@ -608,8 +689,16 @@ export async function autoArchivePatientDocuments(params: {
           kind: 'report-pdf',
           allowBrowserDownloadFallback: allowBrowserPdfDownload,
           forceBrowserDownload: forceDownload,
+          dedupeKey: computeReportLogicalSignature({
+            report,
+            pageConfig,
+            reportStatus: report.reportStatus || 'Draft',
+            isDuplicateCopy: Boolean(report.isDuplicateCopy),
+            kind: 'pdf',
+          }),
+          silentAutoSave: true,
         });
-        if (res.ok) {
+        if (res.ok && !res.skippedDuplicate) {
           savedCount++;
           pdfSavedCount++;
           modes.push(res.mode);
@@ -623,6 +712,7 @@ export async function autoArchivePatientDocuments(params: {
   if (allowBill) {
     try {
       const inv = invoice || syncInvoiceFromReport(report);
+      const billPageSetup = getStoredBillPageSettings();
       const { billRows, amountInWords } = buildReportBillRows(report, inv);
       if (pilot?.autoSaveFormat === 'docx' || pilot?.autoSaveFormat === 'both') {
         const billDocx = await generateWordBillDocx({
@@ -631,6 +721,8 @@ export async function autoArchivePatientDocuments(params: {
           settings,
           billRows,
           amountInWords,
+          pageConfig,
+          billPageSetup,
         });
         const res = await saveDocumentLazilyToArchive({
           settings,
@@ -638,8 +730,15 @@ export async function autoArchivePatientDocuments(params: {
           filename: billDocx.filename,
           bytes: billDocx.bytes,
           kind: 'bill-docx',
+          dedupeKey: computeBillLogicalSignature({
+            invoice: inv,
+            rows: billRows,
+            kind: 'docx',
+            paperSize: billPageSetup.format,
+          }),
+          silentAutoSave: true,
         });
-        if (res.ok) {
+        if (res.ok && !res.skippedDuplicate) {
           savedCount++;
           modes.push(res.mode);
         }
@@ -652,6 +751,7 @@ export async function autoArchivePatientDocuments(params: {
           billRows,
           amountInWords,
           pageConfig,
+          billPageSetup,
         });
         const res = await saveDocumentLazilyToArchive({
           settings,
@@ -661,8 +761,15 @@ export async function autoArchivePatientDocuments(params: {
           kind: 'bill-pdf',
           allowBrowserDownloadFallback: allowBrowserPdfDownload && activeResults.length === 0,
           forceBrowserDownload: forceDownload && activeResults.length === 0,
+          dedupeKey: computeBillLogicalSignature({
+            invoice: inv,
+            rows: billRows,
+            kind: 'pdf',
+            paperSize: billPageSetup.format,
+          }),
+          silentAutoSave: true,
         });
-        if (res.ok) {
+        if (res.ok && !res.skippedDuplicate) {
           savedCount++;
           pdfSavedCount++;
           modes.push(res.mode);

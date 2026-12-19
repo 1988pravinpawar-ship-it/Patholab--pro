@@ -22,6 +22,69 @@ jobs:
         with:
           node-version: 20
 
+      - name: Auto-Configure Version & GitHub Auto-Update Feed
+        shell: pwsh
+        run: |
+          @'
+          const fs = require('fs');
+          const repo = process.env.GITHUB_REPOSITORY;
+          const runNumber = String(process.env.GITHUB_RUN_NUMBER || '1').trim();
+          const epkgPath = 'electron/package.json';
+          const epkg = JSON.parse(fs.readFileSync(epkgPath, 'utf8'));
+          const parts = String(epkg.version || '4.1.0').split('.');
+          const major = parts[0] || '4';
+          const minor = parts[1] || '1';
+          const buildVersion = `${major}.${minor}.${runNumber}`;
+          const feedUrl = `https://github.com/${repo}/releases/latest/download/`;
+
+          epkg.version = buildVersion;
+          epkg.build = epkg.build || {};
+          epkg.build.publish = [
+            {
+              provider: 'generic',
+              url: feedUrl,
+            },
+          ];
+          fs.writeFileSync(epkgPath, JSON.stringify(epkg, null, 2) + '\n');
+
+          const cfgPath = 'electron/desktop-config.json';
+          const cfg = fs.existsSync(cfgPath)
+            ? JSON.parse(fs.readFileSync(cfgPath, 'utf8'))
+            : {};
+          cfg.autoCheckUpdates = true;
+          cfg.githubRepo = repo;
+          cfg.githubUpdateFeedUrl = feedUrl;
+          fs.writeFileSync(cfgPath, JSON.stringify(cfg, null, 2) + '\n');
+
+          const appVerPath = 'src/utils/appVersion.ts';
+          if (fs.existsSync(appVerPath)) {
+            const src = fs.readFileSync(appVerPath, 'utf8');
+            fs.writeFileSync(
+              appVerPath,
+              src.replace(
+                /export const APP_VERSION = '[^']+';/,
+                `export const APP_VERSION = '${buildVersion}';`
+              )
+            );
+          }
+
+          const serverPath = 'server.ts';
+          if (fs.existsSync(serverPath)) {
+            const s = fs.readFileSync(serverPath, 'utf8');
+            fs.writeFileSync(
+              serverPath,
+              s.replace(
+                /const APP_VERSION = '[^']+';/,
+                `const APP_VERSION = '${buildVersion}';`
+              )
+            );
+          }
+
+          fs.appendFileSync(process.env.GITHUB_ENV, `BUILD_VERSION=${buildVersion}\n`);
+          fs.appendFileSync(process.env.GITHUB_ENV, `UPDATE_FEED_URL=${feedUrl}\n`);
+          console.log('Configured PathoLab Pro Auto-Update build:', { buildVersion, feedUrl });
+          '@ | node
+
       - name: Install Root Dependencies & Build Web App
         run: |
           npm install --legacy-peer-deps
@@ -40,45 +103,53 @@ jobs:
         working-directory: electron
         run: npm install --legacy-peer-deps
 
-      - name: Build Windows 7/8/10/11 Setup.exe & latest.yml
+      - name: Build Windows 7/8/10/11 Setup.exe, blockmap & latest.yml
         working-directory: electron
         run: npm run dist:win
 
-      - name: Create Clean Standard ZIP (Windows 7 & Android ZArchiver Compatible)
+      - name: Verify Auto-Update Manifest & Create Clean ZIP
         shell: pwsh
         run: |
-          python -c "import glob, os, zipfile; exes = sorted(glob.glob('electron/dist-installer/*.exe')); assert exes, 'No EXE built'; exe = exes[0]; zpath = 'electron/dist-installer/PathoLab_Pro_Setup_4.0.0_Win7_11.zip'; z = zipfile.ZipFile(zpath, 'w', zipfile.ZIP_DEFLATED); z.write(exe, arcname=os.path.basename(exe)); z.close(); print('Created clean ZIP:', zpath, 'containing:', os.path.basename(exe))"
+          $ver = $env:BUILD_VERSION
+          if (-not (Test-Path "electron/dist-installer/latest.yml")) {
+            throw "latest.yml was not generated! Auto-update requires latest.yml."
+          }
+          Write-Host "=== Generated latest.yml ==="
+          Get-Content "electron/dist-installer/latest.yml"
+          python -c "import glob, os, zipfile; ver = os.environ['BUILD_VERSION']; exes = sorted(glob.glob('electron/dist-installer/*.exe')); assert exes, 'No EXE built'; exe = exes[0]; zpath = f'electron/dist-installer/PathoLab_Pro_Setup_{ver}_Win7_11.zip'; z = zipfile.ZipFile(zpath, 'w', zipfile.ZIP_DEFLATED); z.write(exe, arcname=os.path.basename(exe)); z.close(); print('Created clean ZIP:', zpath, 'containing:', os.path.basename(exe))"
 
-      - name: Upload Windows Installer Artifact (.exe + clean .zip)
+      - name: Upload Windows Installer Artifact (.exe + .blockmap + latest.yml + .zip)
         uses: actions/upload-artifact@v4
         with:
           name: PathoLab-Pro-Windows-Setup
           compression-level: 0
           path: |
             electron/dist-installer/*.exe
-            electron/dist-installer/PathoLab_Pro_Setup_4.0.0_Win7_11.zip
+            electron/dist-installer/*.blockmap
+            electron/dist-installer/*.zip
             electron/dist-installer/latest.yml
 
-      - name: Publish Direct .EXE & Clean .ZIP to GitHub Releases
+      - name: Publish Latest Release to GitHub Releases (Auto-Update Feed)
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $ErrorActionPreference = "Continue"
-          $tag = "v4.0.0-latest"
+          $ErrorActionPreference = "Stop"
+          $ver = $env:BUILD_VERSION
+          $tag = "v$ver"
           $exeFiles = @(Get-ChildItem "electron/dist-installer/*.exe" | Select-Object -ExpandProperty FullName)
+          $blockmapFiles = @(Get-ChildItem "electron/dist-installer/*.blockmap" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName)
           $zipFiles = @(Get-ChildItem "electron/dist-installer/*.zip" | Select-Object -ExpandProperty FullName)
           $ymlFile = "electron/dist-installer/latest.yml"
           if ($exeFiles.Count -eq 0) { throw "No .exe installer found in electron/dist-installer" }
+          if (-not (Test-Path $ymlFile)) { throw "latest.yml missing in electron/dist-installer" }
 
           gh release view $tag --json url 2>&1 | Out-Null
           if ($LASTEXITCODE -ne 0) {
-            gh release create $tag --title "PathoLab Pro v4.0.0 Windows Setup (Win 7-11)" --notes "Direct standalone Windows Setup.exe and clean Win7/Android-compatible ZIP (No Chrome/Edge required). Double-click Setup.exe to install."
-            if ($LASTEXITCODE -ne 0) { throw "Failed to create GitHub Release $tag. Please enable Read and write permissions in Repo Settings -> Actions -> General -> Workflow permissions." }
+            gh release create $tag --latest --title "PathoLab Pro v$ver (Win 7-11)" --notes "Automatic OTA update release built from main branch. Installed desktop PCs check releases/latest/download/latest.yml automatically and show a safe update popup (all patient data preserved)."
           }
 
-          $uploadArgs = @($tag) + $exeFiles + $zipFiles
-          if (Test-Path $ymlFile) { $uploadArgs += $ymlFile }
+          $uploadArgs = @($tag) + $exeFiles + $blockmapFiles + $zipFiles + @($ymlFile)
           gh release upload @uploadArgs --clobber
-          if ($LASTEXITCODE -ne 0) { throw "Failed to upload Setup.exe to GitHub Release $tag" }
-
+          gh release edit $tag --latest
+          Write-Host "Published GitHub Release $tag as Latest! Auto-update feed: $env:UPDATE_FEED_URL"

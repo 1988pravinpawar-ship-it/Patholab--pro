@@ -1,4 +1,5 @@
 import React, { useState, useMemo } from 'react';
+import { DateInputDMY } from './DateInputDMY';
 import { ReagentItem, LabSettings } from '../types/pathology';
 import {
   addStoredInventoryItem,
@@ -369,11 +370,11 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
             </div>
             <div>
               <label className="text-[15px] font-bold text-[#263746] block mb-1">{isMr ? 'खरेदी तारीख:' : 'Purchase Date:'}</label>
-              <input
-                type="date"
+              <DateInputDMY
                 value={purchaseDate}
-                onChange={(e) => setPurchaseDate(e.target.value)}
-                className="w-full min-h-[44px] px-3 py-2 bg-white border border-[#CBD5E1] rounded-xl text-base font-mono text-[#263746]"
+                onChange={setPurchaseDate}
+                language={language}
+                className="w-full"
               />
             </div>
             <div>
@@ -442,11 +443,12 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
             {settings.enableExpiryTracking && (
               <div>
                 <label className="text-[15px] font-bold text-[#263746] block mb-1">{isMr ? 'एक्सपायरी (ऐच्छिक):' : 'Expiry (Optional):'}</label>
-                <input
-                  type="date"
+                <DateInputDMY
                   value={expiryDate}
-                  onChange={(e) => setExpiryDate(e.target.value)}
-                  className="w-full min-h-[44px] px-3 py-2 bg-white border border-[#CBD5E1] rounded-xl text-base text-[#263746]"
+                  onChange={setExpiryDate}
+                  language={language}
+                  allowClear={true}
+                  className="w-full"
                 />
               </div>
             )}

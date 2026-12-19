@@ -19,6 +19,7 @@ import {
   X,
   Check,
   Lock,
+  Search,
 } from 'lucide-react';
 import { LabSettings } from '../types/pathology';
 import { UserGuideModal } from './UserGuideModal';
@@ -43,6 +44,31 @@ interface HeaderProps {
   isDesktopView?: boolean;
   onToggleDesktopView?: () => void;
   onLockScreen?: () => void;
+  onOpenBillSearch?: () => void;
+}
+
+interface DesktopUpdatePayload {
+  status: 'idle' | 'checking' | 'available' | 'downloading' | 'downloaded' | 'up-to-date' | 'error' | 'unpackaged';
+  version?: string;
+  currentVersion?: string;
+  percent?: number;
+  manual?: boolean;
+  message?: string;
+}
+
+interface PatholabDesktopBridge {
+  isElectron?: boolean;
+  getAppVersion?: () => Promise<string>;
+  getUpdateStatus?: () => Promise<DesktopUpdatePayload>;
+  checkForUpdates?: () => Promise<DesktopUpdatePayload>;
+  installUpdateNow?: () => Promise<boolean>;
+  setAutoCheckUpdates?: (enabled: boolean) => Promise<{ ok: boolean; enabled: boolean }>;
+  onUpdateStatus?: (cb: (payload: DesktopUpdatePayload) => void) => () => void;
+}
+
+function getDesktopBridge(): PatholabDesktopBridge | undefined {
+  if (typeof window === 'undefined') return undefined;
+  return (window as unknown as { patholabDesktop?: PatholabDesktopBridge }).patholabDesktop;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -57,6 +83,7 @@ export const Header: React.FC<HeaderProps> = ({
   isDesktopView = true,
   onToggleDesktopView,
   onLockScreen,
+  onOpenBillSearch,
 }) => {
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showSetupMenu, setShowSetupMenu] = useState(false);
@@ -68,6 +95,9 @@ export const Header: React.FC<HeaderProps> = ({
   const [labEditSaved, setLabEditSaved] = useState(false);
   const [availableUpdate, setAvailableUpdate] = useState<UpdateManifest | null>(null);
   const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
+  const [desktopUpdateState, setDesktopUpdateState] = useState<DesktopUpdatePayload | null>(null);
+  const [showDesktopUpdateModal, setShowDesktopUpdateModal] = useState(false);
+  const [isInstallingDesktopUpdate, setIsInstallingDesktopUpdate] = useState(false);
 
   const isMr = language === 'mr';
   const zoomPct = Math.min(135, Math.max(65, Number(settings.uiZoomPct ?? 100)));
@@ -92,6 +122,71 @@ export const Header: React.FC<HeaderProps> = ({
         }
         return;
       }
+
+      const desktop = getDesktopBridge();
+      if (desktop?.isElectron && typeof desktop.checkForUpdates === 'function') {
+        setIsCheckingUpdate(true);
+        try {
+          const res = await desktop.checkForUpdates();
+          const curVer = res?.currentVersion || APP_VERSION;
+          if (res?.status === 'downloaded') {
+            setDesktopUpdateState({ ...res, status: 'downloaded', percent: 100 });
+            setAvailableUpdate({ version: res.version || 'latest' });
+            setShowDesktopUpdateModal(true);
+          } else if (res?.status === 'available') {
+            setDesktopUpdateState(res);
+            setAvailableUpdate({ version: res.version || 'latest' });
+            if (manual) {
+              setDownloadBanner({
+                ok: true,
+                text: isMr
+                  ? `🆕 नवीन अपडेट (${res.version}) मिळाले! बॅकग्राउंडमध्ये डाउनलोड सुरू झाले आहे...`
+                  : `🆕 Update (${res.version}) found! Downloading automatically in the background...`,
+              });
+            }
+          } else if (res?.status === 'up-to-date') {
+            setAvailableUpdate(null);
+            if (manual) {
+              setDownloadBanner({
+                ok: true,
+                text: isMr
+                  ? `✅ तुमचे सॉफ्टवेअर पूर्णपणे अद्ययावत आहे (v${curVer})!`
+                  : `✅ PathoLab Pro is up to date (v${curVer})!`,
+              });
+              setTimeout(() => setDownloadBanner(null), 4000);
+            }
+          } else if (res?.status === 'unpackaged') {
+            if (manual) {
+              setDownloadBanner({
+                ok: false,
+                text: isMr
+                  ? 'ऑटो-अपडेट फक्त इन्स्टॉल केलेल्या Windows Setup.exe मध्ये चालते.'
+                  : 'Auto-update runs in the installed Windows Setup.exe build.',
+              });
+            }
+          } else if (manual) {
+            setDownloadBanner({
+              ok: false,
+              text: isMr
+                ? `GitHub अपडेट सर्व्हरशी संपर्क होऊ शकला नाही (${res?.message || 'Error'}).`
+                : `Could not reach GitHub update server (${res?.message || 'Error'}).`,
+            });
+          }
+        } catch {
+          if (manual) {
+            setDownloadBanner({
+              ok: false,
+              text: isMr
+                ? 'GitHub अपडेट सर्व्हरशी संपर्क होऊ शकला नाही.'
+                : 'Could not reach GitHub update server.',
+            });
+          }
+        } finally {
+          setIsCheckingUpdate(false);
+        }
+        return;
+      }
+
       const apiBase = resolveOnlineApiBase(settings.onlineServerUrl);
       setIsCheckingUpdate(true);
       try {
@@ -144,19 +239,104 @@ export const Header: React.FC<HeaderProps> = ({
     [isMr, settings.onlineServerUrl]
   );
 
+  // Subscribe to background GitHub Releases auto-updater events inside Windows Desktop .exe
   useEffect(() => {
-    if (settings.autoCheckUpdates !== true) return;
+    const desktop = getDesktopBridge();
+    if (!desktop?.isElectron || typeof desktop.onUpdateStatus !== 'function') return;
+
+    const unsubscribe = desktop.onUpdateStatus((payload) => {
+      setDesktopUpdateState(payload);
+      if (payload.status === 'checking') {
+        setIsCheckingUpdate(true);
+      } else {
+        setIsCheckingUpdate(false);
+      }
+
+      if (payload.status === 'available' || payload.status === 'downloading') {
+        if (payload.version) {
+          setAvailableUpdate((prev) => ({ version: payload.version || prev?.version || 'latest' }));
+        }
+      } else if (payload.status === 'downloaded') {
+        setAvailableUpdate({ version: payload.version || 'latest' });
+        setShowDesktopUpdateModal(true);
+      } else if (payload.status === 'up-to-date') {
+        setAvailableUpdate(null);
+        if (payload.manual) {
+          setDownloadBanner({
+            ok: true,
+            text: isMr
+              ? `✅ तुमचे सॉफ्टवेअर पूर्णपणे अद्ययावत आहे (v${payload.currentVersion || APP_VERSION})!`
+              : `✅ PathoLab Pro is up to date (v${payload.currentVersion || APP_VERSION})!`,
+          });
+          setTimeout(() => setDownloadBanner(null), 4000);
+        }
+      } else if (payload.status === 'error' && payload.manual) {
+        setDownloadBanner({
+          ok: false,
+          text: isMr
+            ? `⚠️ अपडेट तपासताना त्रुटी: ${payload.message || 'Network error'}`
+            : `⚠️ Update check error: ${payload.message || 'Network error'}`,
+        });
+      }
+    });
+
+    if (typeof desktop.getUpdateStatus === 'function') {
+      desktop.getUpdateStatus().then((initial) => {
+        if (!initial) return;
+        setDesktopUpdateState(initial);
+        if (initial.status === 'downloaded') {
+          setAvailableUpdate({ version: initial.version || 'latest' });
+          setShowDesktopUpdateModal(true);
+        }
+      }).catch(() => {});
+    }
+
+    return () => {
+      unsubscribe();
+    };
+  }, [isMr]);
+
+  // Keep Electron background polling toggle synchronized with Settings
+  useEffect(() => {
+    const desktop = getDesktopBridge();
+    if (!desktop?.isElectron || typeof desktop.setAutoCheckUpdates !== 'function') return;
+    desktop.setAutoCheckUpdates(settings.autoCheckUpdates !== false).catch(() => {});
+  }, [settings.autoCheckUpdates]);
+
+  useEffect(() => {
+    const desktop = getDesktopBridge();
+    if (desktop?.isElectron) {
+      // Electron main process handles startup + 30-min polling; also re-check when internet returns
+      const onOnline = () => {
+        if (settings.autoCheckUpdates !== false) checkForUpdate(false);
+      };
+      window.addEventListener('online', onOnline);
+      return () => window.removeEventListener('online', onOnline);
+    }
+    if (settings.autoCheckUpdates === false) return;
     checkForUpdate(false);
     const onOnline = () => {
-      if (settings.autoCheckUpdates === true) checkForUpdate(false);
+      if (settings.autoCheckUpdates !== false) checkForUpdate(false);
     };
     window.addEventListener('online', onOnline);
     return () => window.removeEventListener('online', onOnline);
   }, [checkForUpdate, settings.autoCheckUpdates]);
 
   const handleApplyUpdate = async () => {
+    const desktop = getDesktopBridge();
     await createPreUpdateAutoSnapshot();
-    setPendingUpdateNotice(APP_VERSION, availableUpdate?.version || 'latest');
+    setPendingUpdateNotice(APP_VERSION, availableUpdate?.version || desktopUpdateState?.version || 'latest');
+
+    if (desktop?.isElectron && typeof desktop.installUpdateNow === 'function') {
+      if (desktopUpdateState?.status === 'downloaded') {
+        setIsInstallingDesktopUpdate(true);
+        await desktop.installUpdateNow();
+        return;
+      }
+      await checkForUpdate(true);
+      return;
+    }
+
     if (typeof window !== 'undefined' && window.location.protocol === 'file:') {
       const apiBase = resolveOnlineApiBase(settings.onlineServerUrl);
       const bundleUrl =
@@ -327,6 +507,21 @@ export const Header: React.FC<HeaderProps> = ({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          {onOpenBillSearch && (
+            <button
+              type="button"
+              onClick={onOpenBillSearch}
+              className="min-h-[34px] flex items-center gap-1.5 px-2.5 py-1 bg-[#0F766E] hover:bg-[#115E59] text-white text-xs sm:text-sm font-bold rounded-lg border border-teal-300/60 shadow-xs transition cursor-pointer whitespace-nowrap"
+              title={
+                isMr
+                  ? 'कोणत्याही तारखेचे किंवा नावाचे बिल शोधा (Alt+B)'
+                  : 'Search Bills by Date, Bill No or Patient (Alt+B)'
+              }
+            >
+              <Search className="w-3.5 h-3.5 text-teal-100" />
+              <span>{isMr ? 'बिल शोधा' : 'Search Bills'}</span>
+            </button>
+          )}
           <UserGuideModal language={language} />
 
           <div className="relative">
@@ -593,7 +788,7 @@ export const Header: React.FC<HeaderProps> = ({
                             ? '१-क्लिक Windows Setup.exe'
                             : '1-Click Windows Setup.exe'}
                         </span>
-                        <span className="text-xs bg-white/20 text-white px-1.5 py-0.5 rounded font-mono">v4.0</span>
+                        <span className="text-xs bg-white/20 text-white px-1.5 py-0.5 rounded font-mono">v4.1</span>
                       </div>
                       <div className="text-xs text-teal-100 font-normal">
                         {isMr ? 'Win 7/8/10/11 • डबल-क्लिक इन्स्टॉल' : 'Win 7-11 • Double-click auto-install'}
@@ -720,20 +915,42 @@ export const Header: React.FC<HeaderProps> = ({
 
       {availableUpdate && (
         <div className="px-4 py-2 bg-amber-500 text-slate-950 text-xs font-extrabold flex flex-wrap items-center justify-center gap-3 border-t border-amber-600">
-          <span>
-            🆕{' '}
-            {isMr
-              ? `नवीन सॉफ्टवेअर अपडेट (${availableUpdate.version}) उपलब्ध आहे! तुमची जुनी Settings जतन करून अपडेट करा:`
-              : `New Software Update (${availableUpdate.version}) available! Update safely with auto Pre-Update Snapshot:`}
-          </span>
-          <button
-            type="button"
-            onClick={handleApplyUpdate}
-            className="px-3 py-1 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-[11px] font-bold cursor-pointer flex items-center gap-1"
-          >
-            <RefreshCw className="w-3 h-3" />
-            <span>{isMr ? 'Snapshot जतन करून अपडेट करा' : 'Save Snapshot & Update Now'}</span>
-          </button>
+          {desktopUpdateState?.status === 'downloading' ? (
+            <span>
+              {isMr
+                ? `⬇️ नवीन अपडेट (v${availableUpdate.version}) डाउनलोड होत आहे... ${desktopUpdateState.percent ?? 0}% (काम चालू ठेवू शकता)`
+                : `⬇️ Downloading update (v${availableUpdate.version})... ${desktopUpdateState.percent ?? 0}% (you can keep working)`}
+            </span>
+          ) : (
+            <>
+              <span>
+                {isMr
+                  ? desktopUpdateState?.status === 'downloaded'
+                    ? `✅ नवीन अपडेट (v${availableUpdate.version}) तयार आहे! सर्व डेटा सुरक्षित राहील.`
+                    : `नवीन सॉफ्टवेअर अपडेट (${availableUpdate.version}) उपलब्ध आहे! तुमची जुनी Settings जतन करून अपडेट करा:`
+                  : desktopUpdateState?.status === 'downloaded'
+                  ? `✅ Update v${availableUpdate.version} is ready to install! All lab data stays safe.`
+                  : `New Software Update (${availableUpdate.version}) available! Update safely with auto Pre-Update Snapshot:`}
+              </span>
+              <button
+                type="button"
+                disabled={isInstallingDesktopUpdate}
+                onClick={handleApplyUpdate}
+                className="px-3 py-1 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-[11px] font-bold cursor-pointer flex items-center gap-1 disabled:opacity-60"
+              >
+                <RefreshCw className={`w-3 h-3 ${isInstallingDesktopUpdate ? 'animate-spin' : ''}`} />
+                <span>
+                  {desktopUpdateState?.status === 'downloaded'
+                    ? isMr
+                      ? 'आता अपडेट व रीस्टार्ट करा'
+                      : 'Update & Restart Now'
+                    : isMr
+                    ? 'Snapshot जतन करून अपडेट करा'
+                    : 'Save Snapshot & Update Now'}
+                </span>
+              </button>
+            </>
+          )}
         </div>
       )}
 
@@ -899,6 +1116,72 @@ export const Header: React.FC<HeaderProps> = ({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+      {showDesktopUpdateModal && (
+        <div
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-950/75 backdrop-blur-xs p-4"
+          onClick={() => setShowDesktopUpdateModal(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white rounded-2xl max-w-md w-full shadow-2xl border border-[#D4DEE6] overflow-hidden text-[#263746]"
+          >
+            <div className="bg-[#17324D] px-5 py-4 text-white flex items-center gap-3 border-b border-[#102438]">
+              <div className="w-10 h-10 rounded-xl bg-teal-500/20 border border-teal-400/40 flex items-center justify-center shrink-0">
+                <RefreshCw className="w-5 h-5 text-teal-200" />
+              </div>
+              <div>
+                <h3 className="font-extrabold text-lg leading-tight">
+                  {isMr ? 'नवीन अपडेट तयार आहे!' : 'New Update Ready to Install'}
+                </h3>
+                <p className="text-xs text-teal-200 font-semibold mt-0.5">
+                  PathoLab Pro v{desktopUpdateState?.version || availableUpdate?.version || 'latest'}
+                </p>
+              </div>
+            </div>
+
+            <div className="p-5 space-y-4">
+              <p className="text-sm text-[#334155] leading-relaxed font-medium">
+                {isMr
+                  ? 'GitHub वरून नवीन अपडेट सुरक्षितपणे डाउनलोड झाले आहे. अपडेट केल्यानंतरही तुमचे सर्व पेशंट रेकॉर्ड, रिपोर्ट्स, बिले आणि सेटिंग्ज १००% सुरक्षित राहतील.'
+                  : 'The latest update has been downloaded automatically from GitHub. All patient records, reports, bills, and lab settings remain 100% preserved.'}
+              </p>
+
+              <div className="bg-[#F0FDF4] border border-[#86EFAC] rounded-xl px-3.5 py-2.5 text-xs font-bold text-[#166534]">
+                {isMr
+                  ? 'अपडेट करण्यापूर्वी आपोआप Pre-Update डेटा Snapshot जतन केला जातो.'
+                  : 'An automatic Pre-Update Data Snapshot is saved before restarting.'}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-end gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setShowDesktopUpdateModal(false)}
+                  className="min-h-[42px] px-4 py-2 rounded-xl border border-[#CBD5E1] bg-white hover:bg-[#F1F5F9] font-bold text-sm text-[#263746] cursor-pointer"
+                >
+                  {isMr ? 'नंतर (काम चालू ठेवा)' : 'Later (Keep Working)'}
+                </button>
+                <button
+                  type="button"
+                  disabled={isInstallingDesktopUpdate}
+                  onClick={handleApplyUpdate}
+                  className="min-h-[42px] px-5 py-2 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white font-extrabold text-sm shadow-md cursor-pointer flex items-center gap-2 disabled:opacity-60"
+                >
+                  <RefreshCw className={`w-4 h-4 ${isInstallingDesktopUpdate ? 'animate-spin' : ''}`} />
+                  <span>
+                    {isInstallingDesktopUpdate
+                      ? isMr
+                        ? 'रीस्टार्ट होत आहे...'
+                        : 'Restarting...'
+                      : isMr
+                      ? 'आता अपडेट व रीस्टार्ट करा'
+                      : 'Update & Restart Now'}
+                  </span>
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}

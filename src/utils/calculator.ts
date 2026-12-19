@@ -106,6 +106,7 @@ export function isParameterRangeConfigured(
   ageYears?: number
 ): boolean {
   if (!testParam) return false;
+  if (testParam.normalRangeBlank) return true;
   const resolved = resolveReferenceBounds(testParam, gender, ageYears);
   if (
     resolved.min !== undefined ||
@@ -166,7 +167,7 @@ export function evaluateResultStatus(
     return 'normal';
   }
 
-  if (!testParam) {
+  if (!testParam || testParam.normalRangeBlank) {
     return 'normal';
   }
 
@@ -212,6 +213,9 @@ export function getGenderFilteredNormalRange(
         ? parseFloat(String(ageOrYears))
         : undefined;
 
+  if (testMaster?.normalRangeBlank) {
+    return '';
+  }
   if (testMaster) {
     if (ageYears !== undefined && Array.isArray(testMaster.ageSpecific) && testMaster.ageSpecific.length > 0) {
       const matched = testMaster.ageSpecific.find(

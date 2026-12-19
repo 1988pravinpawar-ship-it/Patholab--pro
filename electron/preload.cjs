@@ -7,14 +7,24 @@ try {
   // fallback to default URL
 }
 
+let updateFeedUrl = '';
+try {
+  updateFeedUrl = ipcRenderer.sendSync('patholab:get-update-feed') || '';
+} catch {
+  // optional
+}
+
 contextBridge.exposeInMainWorld('patholabDesktop', {
   isElectron: true,
   platform: process.platform,
   onlineApiBase,
   apiOrigin: onlineApiBase,
+  updateFeedUrl,
   getAppVersion: () => ipcRenderer.invoke('patholab:get-version'),
+  getUpdateStatus: () => ipcRenderer.invoke('patholab:get-update-status'),
   checkForUpdates: () => ipcRenderer.invoke('patholab:check-updates'),
   installUpdateNow: () => ipcRenderer.invoke('patholab:install-update'),
+  setAutoCheckUpdates: (enabled) => ipcRenderer.invoke('patholab:set-auto-check-updates', enabled),
   printToPdf: (options) => ipcRenderer.invoke('patholab:print-to-pdf', options),
   selectArchiveFolder: () => ipcRenderer.invoke('patholab:select-archive-folder'),
   saveDocumentAtomic: (payload) => ipcRenderer.invoke('patholab:save-document-atomic', payload),

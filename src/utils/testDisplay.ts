@@ -159,14 +159,50 @@ export const TEST_SEARCH_KEYWORDS: Record<string, string> = {
   'iron-tibc': 'tibc total iron binding capacity',
 };
 
+const CUSTOM_DISPLAY_NAMES_KEY = 'patholab_custom_display_test_names_v1';
+
+export function getCustomDisplayTestNames(): Record<string, string> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(CUSTOM_DISPLAY_NAMES_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveCustomDisplayTestName(testId: string, newName: string): void {
+  if (typeof window === 'undefined' || !testId) return;
+  try {
+    const map = getCustomDisplayTestNames();
+    const trimmed = newName.trim();
+    if (trimmed) {
+      map[testId] = trimmed;
+    } else {
+      delete map[testId];
+    }
+    window.localStorage.setItem(CUSTOM_DISPLAY_NAMES_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export function getDisplayTestName(
   testId?: string,
   fullName?: string,
   useShortNames: boolean = true
 ): string {
   const clean = String(fullName || '').trim();
-  if (!useShortNames) return clean;
   const id = String(testId || '').trim();
+  if (id) {
+    const customMap = getCustomDisplayTestNames();
+    if (customMap[id] && customMap[id].trim()) {
+      return customMap[id].trim();
+    }
+  }
+  if (!useShortNames) return clean;
   if (id && SHORT_TEST_NAMES[id]) return SHORT_TEST_NAMES[id];
   const lower = clean.toLowerCase();
   if (/^hemoglobin\s*\(hb\)$/i.test(clean)) return 'Hb';
@@ -203,6 +239,15 @@ export function getDisplayTestName(
   if (lower.startsWith('total t3')) return 'Total T3';
   if (lower.startsWith('total t4')) return 'Total T4';
   return clean;
+}
+
+export function getBillShortTestName(testId?: string, fullName?: string): string {
+  const short = getDisplayTestName(testId, fullName, true);
+  if (!short) return '';
+  // Strip verbose parenthetical scientific expansions (>14 chars inside parens) unless already concise acronym
+  const stripped = short.replace(/\s*\([^)]{15,}\)/g, '').trim();
+  const compact = stripped || short;
+  return compact.length > 42 ? `${compact.slice(0, 40).trim()}…` : compact;
 }
 
 export function matchesTestSearch(test: TestParameter, query: string): boolean {
