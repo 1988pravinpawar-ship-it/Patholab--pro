@@ -28,7 +28,7 @@ import { getDisplayTestName } from '../utils/testDisplay';
 import {
   getHematologySubSectionHeading,
   getCbcCanonicalRank,
-} from '../utils/pdfReportGenerator';
+} from '../utils/cbcOrder';
 import { ResultFileUploader } from './ResultFileUploader';
 import { SpellingAssistBar } from './SpellingAssistBar';
 import { InlineOptionCombobox } from './InlineOptionCombobox';
@@ -986,29 +986,29 @@ export const ResultEntryTable: React.FC<ResultEntryTableProps> = ({
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="bg-[#F3F6F8] text-[#17324D] font-bold border-b border-[#CBD5E1] text-xs">
-                    <th className="py-1.5 px-1.5 w-[108px] text-center">{isMr ? 'क्रम' : 'Seq'}</th>
-                    <th className="py-1.5 px-2 min-w-[165px]">
+                    <th className="py-2 px-2 w-[104px] min-w-[96px] text-center">{isMr ? 'क्रम' : 'Seq'}</th>
+                    <th className="py-2 px-2.5 min-w-[190px]">
                       {isMr ? 'चाचणीचे नाव (Test)' : 'Test Name'}
                     </th>
-                    <th className="py-1.5 px-2 min-w-[205px]">
+                    <th className="py-2 px-2.5 min-w-[275px]">
                       {isMr ? 'निकाल (Result) *' : 'Result *'}
                     </th>
-                    <th className="py-1.5 px-1.5 w-20">{isMr ? 'एकक' : 'Unit'}</th>
-                    <th className="py-1 px-1.5 w-36">
+                    <th className="py-2 px-2 min-w-[96px] w-[108px]">{isMr ? 'एकक' : 'Unit'}</th>
+                    <th className="py-2 px-2 min-w-[225px]">
                       {isMr ? 'नॉर्मल रेंज (सर्वत्र अपडेट)' : 'Ref. Range'}
                     </th>
                     {showFeeCostCols && (
                       <>
-                        <th className="py-1 px-1.5 w-18 text-right">{isMr ? 'शुल्क' : 'Fee'}</th>
+                        <th className="py-2 px-2 min-w-[82px] text-right">{isMr ? 'शुल्क' : 'Fee'}</th>
                         <th
-                          className="py-1 px-1.5 w-18 text-right text-[#92400E] bg-[#FEF3C7]/60"
+                          className="py-2 px-2 min-w-[82px] text-right text-[#92400E] bg-[#FEF3C7]/60"
                           title={isMr ? 'या चाचणीचा रिएजंट/लॅब खर्च (Cost)' : 'Test reagent cost'}
                         >
                           {isMr ? 'खर्च' : 'Cost'}
                         </th>
                       </>
                     )}
-                    <th className="py-1 px-1 w-8 text-center"></th>
+                    <th className="py-2 px-1.5 w-10 min-w-[40px] text-center"></th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#E9EEF2]">
@@ -1358,7 +1358,7 @@ export const ResultEntryTable: React.FC<ResultEntryTableProps> = ({
                                 <div className="space-y-0.5">
                                   {(fieldType === 'Numeric' || fieldType === 'Calculated') && (
                                     <div className="space-y-0.5">
-                                      <div className="flex items-center flex-wrap gap-1.5">
+                                      <div className="flex items-center flex-nowrap gap-1.5">
                                         <InlineOptionCombobox
                                           id={`result-input-${index}`}
                                           value={displayedNumericValue}
@@ -1433,7 +1433,7 @@ export const ResultEntryTable: React.FC<ResultEntryTableProps> = ({
                                               />
                                             ) : undefined
                                           }
-                                          inputClassName={`pl-compact-input scroll-my-24 w-32 h-7 pl-2 py-0.5 rounded-md text-xs sm:text-sm font-mono font-bold transition border focus:outline-none focus:ring-2 focus:ring-[#D97706] focus:border-[#D97706] ${
+                                          inputClassName={`pl-compact-input scroll-my-24 w-36 min-w-[136px] h-8 pl-2.5 py-0.5 rounded-md text-xs sm:text-sm font-mono font-bold transition border focus:outline-none focus:ring-2 focus:ring-[#D97706] focus:border-[#D97706] ${
                                             item.status === 'high'
                                               ? 'border-red-400 bg-[#FEE2E2] text-[#B91C1C]'
                                               : item.status === 'low'
@@ -1496,7 +1496,7 @@ export const ResultEntryTable: React.FC<ResultEntryTableProps> = ({
                                         onSelectOption={(opt) => applyQuickResult(index, opt)}
                                         onUpdateOptions={persistOptionsForRow}
                                         placeholder={isMr ? 'पर्याय निवडा / टाईप करा' : 'Select or type...'}
-                                        inputClassName={`pl-compact-input scroll-my-24 w-48 h-7 pl-2 py-0.5 rounded-md text-xs sm:text-sm font-bold transition border focus:outline-none focus:ring-2 focus:ring-[#D97706] focus:border-[#D97706] bg-white ${
+                                        inputClassName={`pl-compact-input scroll-my-24 w-full min-w-[235px] max-w-[380px] min-h-[32px] pl-2.5 py-1 rounded-md text-xs sm:text-sm font-bold transition border focus:outline-none focus:ring-2 focus:ring-[#D97706] focus:border-[#D97706] bg-white ${
                                           item.result
                                             ? 'text-[#166534] border-[#86EFAC]'
                                             : 'text-[#4B5563] border-[#CBD5E1]'
@@ -1605,7 +1605,7 @@ export const ResultEntryTable: React.FC<ResultEntryTableProps> = ({
                                           onSelectOption={(opt) => applyQuickResult(index, opt)}
                                           onUpdateOptions={persistOptionsForRow}
                                           placeholder="e.g. 1-2 /HPF, Absent"
-                                          inputClassName="pl-compact-input scroll-my-24 w-44 h-7 pl-2 py-0.5 rounded-md text-xs sm:text-sm font-mono font-bold bg-white border border-[#CBD5E1] focus:outline-none focus:ring-2 focus:ring-[#D97706] focus:border-[#D97706] text-[#263746]"
+                                          inputClassName="pl-compact-input scroll-my-24 w-full min-w-[225px] max-w-[360px] min-h-[32px] pl-2.5 py-1 rounded-md text-xs sm:text-sm font-mono font-bold bg-white border border-[#CBD5E1] focus:outline-none focus:ring-2 focus:ring-[#D97706] focus:border-[#D97706] text-[#263746]"
                                         />
                                         {renderStatusBadge(item.status)}
                                       </div>

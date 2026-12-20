@@ -48,11 +48,15 @@ import {
   ACTIVE_DRAFT_KEY,
   BASE_STORAGE_KEYS,
   SHADOW_KEYS,
+  KNOWN_DEFAULT_TEST_IDS_KEY,
+  DELETED_DEFAULT_TEST_IDS_KEY,
+  UNLIMITED_SNAPSHOTS_IDB_KEY,
   getActiveTenantId,
   setActiveTenantId,
   resolveTenantStorageKey,
   openShadowDb,
   putShadowKey,
+  getShadowKey,
   syncAllToShadowVault,
   quarantineCorruptKey,
   getQuarantinedKeys,
@@ -85,9 +89,45 @@ const STORAGE_KEYS = new Proxy(BASE_STORAGE_KEYS, {
   },
 });
 
+let cachedReportsRaw: string | null = null;
+let cachedReportsTenant: string | null = null;
+let cachedReportsList: PatientLabReport[] | null = null;
+let cachedReportsOverflowed = false;
+let cachedStorageMetrics: { usedKB: number; percentUsed: number; itemCount: number } | null = null;
+let cachedStorageMetricsAt = 0;
+
+function invalidateStorageMetricsCache(): void {
+  cachedStorageMetricsAt = 0;
+}
+
 function writeStorageAndShadow(key: string, serialized: string): void {
-  localStorage.setItem(key, serialized);
   void putShadowKey(key, serialized);
+  if (key.endsWith(BASE_STORAGE_KEYS.REPORTS)) {
+    cachedReportsRaw = null;
+    cachedReportsList = null;
+  }
+  try {
+    localStorage.setItem(key, serialized);
+    invalidateStorageMetricsCache();
+  } catch (e) {
+    // IMMUTABLE BUILD RULE: Never delete or drop any report, bill, or record on quota limit —
+    // full dataset is safely persisted in PC storage (IndexedDB + Electron Disk Vault).
+    console.warn(`localStorage quota reached for ${key}; preserving 100% in PC IndexedDB/Vault:`, e);
+    try {
+      const bridge = typeof window !== 'undefined'
+        ? (window as unknown as {
+            patholabDesktop?: {
+              savePersistentVault?: (entries: Record<string, string>, opts?: { allowOverwriteEmpty?: boolean }) => Promise<unknown>;
+            };
+          }).patholabDesktop
+        : undefined;
+      if (bridge?.savePersistentVault) {
+        void bridge.savePersistentVault({ [key]: serialized }, { allowOverwriteEmpty: false });
+      }
+    } catch {
+      // non-fatal
+    }
+  }
 }
 
 export async function hydrateFromShadowVault(): Promise<{ restoredKeys: string[] }> {
@@ -102,7 +142,6 @@ export async function hydrateFromShadowVault(): Promise<{ restoredKeys: string[]
       const keys = SHADOW_KEYS.map((baseKey) => (tenant && tenant !== 'default' ? `${tenant}__${baseKey}` : baseKey));
       let remaining = keys.length;
       if (remaining === 0) {
-        db.close();
         resolve();
         return;
       }
@@ -111,33 +150,58 @@ export async function hydrateFromShadowVault(): Promise<{ restoredKeys: string[]
         const req = store.get(key);
         req.onsuccess = () => {
           const shadowVal = req.result;
+          const isReportsOrInvoices =
+            key.endsWith(BASE_STORAGE_KEYS.REPORTS) || key.endsWith(BASE_STORAGE_KEYS.INVOICES);
+          const shadowHasMoreData =
+            isReportsOrInvoices &&
+            typeof shadowVal === 'string' &&
+            typeof localVal === 'string' &&
+            shadowVal.length > localVal.length;
           if (
             typeof shadowVal === 'string' &&
             shadowVal.trim().length > 2 &&
             (!localVal ||
               localVal === '[]' ||
               localVal === '{}' ||
+              shadowHasMoreData ||
               (key.endsWith(BASE_STORAGE_KEYS.REPORTS) &&
                 localVal.includes('rep-demo-001') &&
                 !shadowVal.includes('rep-demo-001')))
           ) {
             try {
               localStorage.setItem(key, shadowVal);
+              if (key.endsWith(BASE_STORAGE_KEYS.REPORTS)) {
+                cachedReportsRaw = null;
+                cachedReportsList = null;
+                cachedReportsOverflowed = false;
+              }
               restoredKeys.push(key);
             } catch {
-              // ignore
+              // If localStorage is full, still hydrate full reports array straight into memory from PC IndexedDB!
+              if (key.endsWith(BASE_STORAGE_KEYS.REPORTS)) {
+                try {
+                  const parsed = JSON.parse(shadowVal);
+                  if (Array.isArray(parsed)) {
+                    cachedReportsTenant = key;
+                    cachedReportsRaw = shadowVal;
+                    cachedReportsList = parsed.map((r: any, idx: number) => normalizeStoredReport(r, idx));
+                    cachedReportsOverflowed = true;
+                    restoredKeys.push(key);
+                  }
+                } catch {
+                  // ignore corrupt shadow payload
+                }
+              }
             }
           }
           remaining--;
           if (remaining === 0) {
-            db.close();
             resolve();
           }
         };
         req.onerror = () => {
           remaining--;
           if (remaining === 0) {
-            db.close();
             resolve();
           }
         };
@@ -198,6 +262,44 @@ export function saveSettings(settings: LabSettings): void {
   } catch (e) {
     console.error('Failed to save settings:', e);
   }
+}
+
+function getDeletedDefaultTestIds(): Set<string> {
+  try {
+    const raw = localStorage.getItem(resolveTenantStorageKey(DELETED_DEFAULT_TEST_IDS_KEY));
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return new Set(parsed.filter((id) => typeof id === 'string'));
+    }
+  } catch {
+    // ignore
+  }
+  return new Set();
+}
+
+export function markDefaultTestDeleted(testId: string): void {
+  if (!testId) return;
+  try {
+    const key = resolveTenantStorageKey(DELETED_DEFAULT_TEST_IDS_KEY);
+    const set = getDeletedDefaultTestIds();
+    set.add(testId);
+    writeStorageAndShadow(key, JSON.stringify(Array.from(set)));
+  } catch {
+    // ignore
+  }
+}
+
+function getKnownDefaultTestIds(): Set<string> | null {
+  try {
+    const raw = localStorage.getItem(resolveTenantStorageKey(KNOWN_DEFAULT_TEST_IDS_KEY));
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return new Set(parsed.filter((id) => typeof id === 'string'));
+    }
+  } catch {
+    // ignore
+  }
+  return null;
 }
 
 export function getStoredTests(): TestParameter[] {
@@ -263,12 +365,33 @@ export function getStoredTests(): TestParameter[] {
             }
 
             const existingIds = new Set(working.map((t: TestParameter) => t.id));
+            const deletedIds = getDeletedDefaultTestIds();
+            const knownDefaultIds = getKnownDefaultTestIds();
             DEFAULT_TESTS.forEach((defT) => {
-              if (!existingIds.has(defT.id)) {
-                working.push(defT);
-                changed = true;
-              }
+              if (existingIds.has(defT.id) || deletedIds.has(defT.id)) return;
+              // Once known defaults are recorded, only append genuinely NEW tests added in future updates
+              if (knownDefaultIds && knownDefaultIds.has(defT.id)) return;
+              working.push(defT);
+              changed = true;
             });
+            try {
+              const allKnown = new Set<string>(knownDefaultIds ? Array.from(knownDefaultIds) : []);
+              let knownUpdated = !knownDefaultIds;
+              DEFAULT_TESTS.forEach((d) => {
+                if (!allKnown.has(d.id)) {
+                  allKnown.add(d.id);
+                  knownUpdated = true;
+                }
+              });
+              if (knownUpdated) {
+                writeStorageAndShadow(
+                  resolveTenantStorageKey(KNOWN_DEFAULT_TEST_IDS_KEY),
+                  JSON.stringify(Array.from(allKnown))
+                );
+              }
+            } catch {
+              // ignore
+            }
             if (changed) {
               saveTests(working);
             }
@@ -290,9 +413,8 @@ export function getStoredTests(): TestParameter[] {
   } catch (e) {
     console.error('Failed to load tests master:', e);
   }
-  const defaultsEnriched = DEFAULT_TESTS.map(enrich);
-  saveTests(defaultsEnriched);
-  return defaultsEnriched;
+  // Return defaults in memory ONLY without clobbering IndexedDB Shadow Vault or Disk Vault
+  return DEFAULT_TESTS.map(enrich);
 }
 
 export function saveTests(tests: TestParameter[]): void {
@@ -522,20 +644,32 @@ export function normalizeStoredReport(raw: any, idx = 0): PatientLabReport {
 
 export function getStoredReports(): PatientLabReport[] {
   try {
-    const data = localStorage.getItem(STORAGE_KEYS.REPORTS);
+    const reportsKey = STORAGE_KEYS.REPORTS;
+    // If reports overflowed localStorage quota into PC IndexedDB/Vault, always serve the complete in-memory set
+    if (cachedReportsOverflowed && cachedReportsList && cachedReportsTenant === reportsKey) {
+      return cachedReportsList;
+    }
+    const data = localStorage.getItem(reportsKey);
     const isInit = localStorage.getItem(STORE_INITIALIZED_KEY) === '1';
     if (data !== null) {
+      if (cachedReportsList && cachedReportsTenant === reportsKey && cachedReportsRaw === data) {
+        return cachedReportsList;
+      }
       try {
         const parsed = JSON.parse(data);
         if (Array.isArray(parsed)) {
-          if (parsed.length === 0) return [];
-          return parsed.map((r: any, idx: number) => normalizeStoredReport(r, idx));
+          const normalized = parsed.length === 0 ? [] : parsed.map((r: any, idx: number) => normalizeStoredReport(r, idx));
+          cachedReportsTenant = reportsKey;
+          cachedReportsRaw = data;
+          cachedReportsList = normalized;
+          cachedReportsOverflowed = false;
+          return normalized;
         }
-        quarantineCorruptKey(STORAGE_KEYS.REPORTS, data, 'Reports store is not an array');
+        quarantineCorruptKey(reportsKey, data, 'Reports store is not an array');
         return [];
       } catch (parseErr) {
         console.error('Corrupt reports JSON quarantined:', parseErr);
-        quarantineCorruptKey(STORAGE_KEYS.REPORTS, data, String(parseErr));
+        quarantineCorruptKey(reportsKey, data, String(parseErr));
         return [];
       }
     }
@@ -546,15 +680,41 @@ export function getStoredReports(): PatientLabReport[] {
     console.error('Failed to load reports:', e);
     return [];
   }
-  saveReports(SAMPLE_REPORTS);
+  // Return sample reports in memory ONLY so an empty origin never overwrites the saved vault
   return SAMPLE_REPORTS;
 }
 
 export function saveReports(reports: PatientLabReport[]): void {
+  const reportsKey = STORAGE_KEYS.REPORTS;
+  const serialized = JSON.stringify(reports);
+  // Always update in-memory cache and IndexedDB (GBs of PC storage) so ZERO reports are ever lost
+  cachedReportsTenant = reportsKey;
+  cachedReportsRaw = serialized;
+  cachedReportsList = reports;
+  void putShadowKey(reportsKey, serialized);
   try {
-    writeStorageAndShadow(STORAGE_KEYS.REPORTS, JSON.stringify(reports));
+    localStorage.setItem(reportsKey, serialized);
+    cachedReportsOverflowed = false;
+    invalidateStorageMetricsCache();
   } catch (e) {
-    console.error('Failed to save reports:', e);
+    // IMMUTABLE RULE: Never truncate or delete any report if localStorage fills up —
+    // full dataset is safely persisted in memory + PC storage (IndexedDB + Electron Disk Vault).
+    cachedReportsOverflowed = true;
+    console.warn('localStorage quota reached for reports; preserving 100% of reports in PC IndexedDB/Vault:', e);
+    try {
+      const bridge = (typeof window !== 'undefined'
+        ? (window as unknown as {
+            patholabDesktop?: {
+              savePersistentVault?: (entries: Record<string, string>, opts?: { allowOverwriteEmpty?: boolean }) => Promise<unknown>;
+            };
+          }).patholabDesktop
+        : undefined);
+      if (bridge?.savePersistentVault) {
+        void bridge.savePersistentVault({ [reportsKey]: serialized }, { allowOverwriteEmpty: false });
+      }
+    } catch {
+      // non-fatal
+    }
   }
 }
 
@@ -884,17 +1044,71 @@ export function getDailySnapshots(): DailyBackupSnapshot[] {
 }
 
 /**
- * Save daily backup snapshots (keeps most recent 30 days)
+ * Reads ALL historical daily snapshots from unlimited PC storage (IndexedDB).
+ * No snapshot is ever auto-deleted regardless of days, months, or years.
+ */
+export async function getAllUnlimitedDailySnapshots(): Promise<DailyBackupSnapshot[]> {
+  try {
+    const tenantKey = resolveTenantStorageKey(UNLIMITED_SNAPSHOTS_IDB_KEY);
+    const raw = await getShadowKey(tenantKey);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch {
+    // fall back to localStorage cache
+  }
+  return getDailySnapshots();
+}
+
+/**
+ * Save daily backup snapshots:
+ * - IMMUTABLE RULE: 100% of ALL daily snapshots are merged and preserved FOREVER in PC storage (IndexedDB).
+ * - localStorage keeps only a compact fast-cache slice so the app stays ultra-fast with zero data loss.
  */
 export function saveDailySnapshots(snapshots: DailyBackupSnapshot[]): void {
+  const sorted = [...snapshots].sort((a, b) => b.date.localeCompare(a.date));
+
+  // Persist UNLIMITED archive in IndexedDB (computer storage) by merging with all previous days
+  const idbKey = resolveTenantStorageKey(UNLIMITED_SNAPSHOTS_IDB_KEY);
+  void (async () => {
+    try {
+      const prevRaw = await getShadowKey(idbKey);
+      const prevList: DailyBackupSnapshot[] = prevRaw ? JSON.parse(prevRaw) : [];
+      const byDate = new Map<string, DailyBackupSnapshot>();
+      if (Array.isArray(prevList)) {
+        for (const item of prevList) {
+          if (item && item.date) byDate.set(item.date, item);
+        }
+      }
+      for (const item of sorted) {
+        if (item && item.date) byDate.set(item.date, item);
+      }
+      const mergedAll = Array.from(byDate.values()).sort((a, b) => b.date.localeCompare(a.date));
+      await putShadowKey(idbKey, JSON.stringify(mergedAll));
+    } catch {
+      // non-fatal
+    }
+  })();
+
+  // Keep localStorage mirror small & fast (never deletes anything from the unlimited IndexedDB archive!)
   try {
-    // Sort descending by date
-    const sorted = [...snapshots].sort((a, b) => b.date.localeCompare(a.date));
-    // Keep max 30 days to optimize localStorage
-    const trimmed = sorted.slice(0, 30);
-    localStorage.setItem(STORAGE_KEYS.DAILY_SNAPSHOTS, JSON.stringify(trimmed));
-  } catch (e) {
-    console.error('Failed to save daily snapshots:', e);
+    let limit = Math.min(7, sorted.length);
+    let serialized = '';
+    while (limit >= 1) {
+      serialized = JSON.stringify(sorted.slice(0, limit));
+      if (serialized.length <= 1_200_000 || limit <= 2) break;
+      limit -= 1;
+    }
+    localStorage.setItem(STORAGE_KEYS.DAILY_SNAPSHOTS, serialized || '[]');
+    invalidateStorageMetricsCache();
+  } catch {
+    try {
+      localStorage.setItem(STORAGE_KEYS.DAILY_SNAPSHOTS, JSON.stringify(sorted.slice(0, 1)));
+      invalidateStorageMetricsCache();
+    } catch {
+      // full archive is already safely persisted in IndexedDB PC storage
+    }
   }
 }
 
@@ -927,6 +1141,8 @@ export function downloadBackupFile(customName?: string): void {
  * Executes a daily backup snapshot right now.
  * Saves to internal 30-day snapshot archive and optionally downloads a JSON file.
  */
+let lastSilentSnapshotAt = 0;
+
 export function executeDailyBackup(triggerDownload: boolean = true): {
   success: boolean;
   date: string;
@@ -938,33 +1154,39 @@ export function executeDailyBackup(triggerDownload: boolean = true): {
   const tests = getStoredTests();
   const reports = getStoredReports();
 
-  const snapshot: DailyBackupSnapshot = {
-    date: todayStr,
-    timestamp: new Date().toISOString(),
-    patientCount: reports.length,
-    testsCount: tests.length,
-    data: {
-      settings,
-      tests,
-      reports,
-    },
-  };
+  const nowMs = Date.now();
+  const shouldThrottleSilent =
+    !triggerDownload &&
+    settings.lastDailyBackupDate === todayStr &&
+    nowMs - lastSilentSnapshotAt < 10 * 60_000;
 
-  // Add/replace today's snapshot in history
-  const existing = getDailySnapshots();
-  const filtered = existing.filter((s) => s.date !== todayStr);
-  const updated = [snapshot, ...filtered];
-  saveDailySnapshots(updated);
+  if (!shouldThrottleSilent) {
+    const snapshot: DailyBackupSnapshot = {
+      date: todayStr,
+      timestamp: new Date(nowMs).toISOString(),
+      patientCount: reports.length,
+      testsCount: tests.length,
+      data: {
+        settings,
+        tests,
+        reports,
+      },
+    };
 
-  // Update last daily backup marker
-  localStorage.setItem(STORAGE_KEYS.LAST_DAILY_BACKUP, todayStr);
-  const updatedSettings: LabSettings = {
-    ...settings,
-    lastDailyBackupDate: todayStr,
-  };
-  saveSettings(updatedSettings);
+    const existing = getDailySnapshots();
+    const filtered = existing.filter((s) => s.date !== todayStr);
+    saveDailySnapshots([snapshot, ...filtered]);
+    lastSilentSnapshotAt = nowMs;
 
-  // If auto download requested
+    localStorage.setItem(STORAGE_KEYS.LAST_DAILY_BACKUP, todayStr);
+    if (settings.lastDailyBackupDate !== todayStr) {
+      saveSettings({
+        ...settings,
+        lastDailyBackupDate: todayStr,
+      });
+    }
+  }
+
   if (triggerDownload) {
     downloadBackupFile(`PathoLab_Daily_AutoBackup_${todayStr}.json`);
   }
@@ -1094,9 +1316,8 @@ export function getStoredDoctors(): string[] {
   } catch (e) {
     console.error('Failed to load doctors list:', e);
   }
-  const initialNames = DEFAULT_DOCTORS;
-  saveStoredDoctors(initialNames);
-  return initialNames;
+  // Return defaults in memory ONLY so an empty origin never overwrites the saved vault
+  return DEFAULT_DOCTORS;
 }
 
 export function saveStoredDoctors(doctors: string[]): void {
@@ -1721,7 +1942,7 @@ export function getStoredProfiles(): ProfilePackage[] {
   } catch (e) {
     console.error('Failed to load profiles:', e);
   }
-  saveStoredProfiles(DEFAULT_PROFILES);
+  // Return defaults in memory ONLY so an empty origin never overwrites the saved vault
   return DEFAULT_PROFILES;
 }
 
@@ -1865,7 +2086,7 @@ export function getStoredDoctorProfiles(): DoctorProfile[] {
   } catch (e) {
     console.error('Failed to load doctor profiles:', e);
   }
-  saveStoredDoctorProfiles(DEFAULT_DOCTOR_PROFILES);
+  // Return defaults in memory ONLY so an empty origin never overwrites the saved vault
   return DEFAULT_DOCTOR_PROFILES;
 }
 
@@ -2315,10 +2536,10 @@ export const DEFAULT_PRINT_PAGE_SETTINGS: PrintPageSettings = {
   billBarcodeScale: 'standard',
   barcodeValueSource: 'pid',
   showBarcodeLabel: true,
-  testNameColWidthPct: 42,
-  resultColWidthPct: 16,
-  unitColWidthPct: 15,
-  rangeColWidthPct: 27,
+  testNameColWidthPct: 27,
+  resultColWidthPct: 29,
+  unitColWidthPct: 11,
+  rangeColWidthPct: 33,
   flagColWidthPct: 0,
   patientDetailsOn: 'first-page',
   profileLayoutMode: 'multiple-per-page',
@@ -2342,7 +2563,20 @@ export function getStoredPrintPageSettings(): PrintPageSettings {
     const data = localStorage.getItem(STORAGE_KEYS.PRINT_PAGE_SETTINGS);
     if (data) {
       const parsed = JSON.parse(data);
-      return { ...DEFAULT_PRINT_PAGE_SETTINGS, ...parsed };
+      const merged = { ...DEFAULT_PRINT_PAGE_SETTINGS, ...parsed };
+      // Upgrade the old cramped factory default (42/16/15/27) so qualitative results print on 1 line cleanly
+      if (
+        merged.testNameColWidthPct === 42 &&
+        merged.resultColWidthPct === 16 &&
+        merged.unitColWidthPct === 15 &&
+        merged.rangeColWidthPct === 27
+      ) {
+        merged.testNameColWidthPct = 27;
+        merged.resultColWidthPct = 29;
+        merged.unitColWidthPct = 11;
+        merged.rangeColWidthPct = 33;
+      }
+      return merged;
     }
   } catch (e) {
     console.error('Failed to load print page settings:', e);
@@ -3739,7 +3973,9 @@ export function saveStoredUsers(users: UserAccount[]): void {
 }
 
 /**
- * ======================= SECTION 16.3: RECYCLE BIN (90-DAY RETENTION) =======================
+ * ======================= SECTION 16.3: RECYCLE BIN (PERMANENT — ZERO AUTO-DELETE) =======================
+ * IMMUTABLE BUILD RULE: No patient report or bill is EVER auto-deleted or expired,
+ * regardless of how many days, months, or years pass.
  */
 export function getStoredDeletedRecords(): DeletedRecordItem[] {
   try {
@@ -3747,12 +3983,7 @@ export function getStoredDeletedRecords(): DeletedRecordItem[] {
     if (data) {
       const parsed = JSON.parse(data);
       if (Array.isArray(parsed)) {
-        const now = Date.now();
-        return parsed.filter((item) => {
-          const days = item.retentionDays || 90;
-          const deletedTime = new Date(item.deletedAt).getTime();
-          return now - deletedTime <= days * 86400000;
-        });
+        return parsed;
       }
     }
   } catch (e) {}
@@ -4193,6 +4424,10 @@ export function setPendingUpdateNotice(fromVer: string, toVer: string): void {
 }
 
 export function getStorageMetrics(): { usedKB: number; percentUsed: number; itemCount: number } {
+  const now = Date.now();
+  if (cachedStorageMetrics && now - cachedStorageMetricsAt < 15_000) {
+    return cachedStorageMetrics;
+  }
   try {
     if (typeof localStorage === 'undefined') {
       return { usedKB: 0, percentUsed: 0, itemCount: 0 };
@@ -4206,7 +4441,9 @@ export function getStorageMetrics(): { usedKB: number; percentUsed: number; item
     }
     const usedKB = Math.round(totalBytes / 1024);
     const percentUsed = Math.min(100, Math.round((usedKB / 5120) * 100));
-    return { usedKB, percentUsed, itemCount: localStorage.length };
+    cachedStorageMetrics = { usedKB, percentUsed, itemCount: localStorage.length };
+    cachedStorageMetricsAt = now;
+    return cachedStorageMetrics;
   } catch {
     return { usedKB: 0, percentUsed: 0, itemCount: 0 };
   }

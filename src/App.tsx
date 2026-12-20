@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef, Suspense, lazy } from 'react';
+import { APP_VERSION } from './utils/appVersion';
 import {
   PatientInfo,
   TestResultValue,
@@ -36,7 +37,6 @@ import {
   getStoredInventory,
   saveStoredInventory,
   getStoredDoctorProfiles,
-  saveStoredDoctorProfiles,
   getStoredDoctors,
   addDoctorProfileRecord,
   deleteDoctorProfileRecord,
@@ -60,6 +60,7 @@ import {
   recoverInterruptedRestoreIfNeeded,
   ensurePreV400UpgradeSnapshot,
   ensurePreV410UpgradeSnapshot,
+  markDefaultTestDeleted,
 } from './utils/storage';
 import {
   ALLOWED_SCREEN_SCALES,
@@ -85,34 +86,70 @@ import { localizeSettingsForLanguage } from './utils/englishText';
 import { saveCustomDisplayTestName } from './utils/testDisplay';
 import { RangeSyncPayload } from './components/InlineRefRangeEditor';
 import { getParameterFieldType, getParameterDropdownOptions } from './utils/fieldTypes';
-import { getCbcCanonicalRank } from './utils/pdfReportGenerator';
+import { getCbcCanonicalRank } from './utils/cbcOrder';
 import { normalizeLiveInput } from './utils/textFormatting';
 import { Header } from './components/Header';
 import { PatientForm } from './components/PatientForm';
 import { ResultEntryTable } from './components/ResultEntryTable';
 import { BillingCalculator } from './components/BillingCalculator';
-import { PrintableReport } from './components/PrintableReport';
-import { PrintableInvoice } from './components/PrintableInvoice';
-import { PatientHistory, PatientHistoryStatusFilter } from './components/PatientHistory';
-import { TestMasterManager } from './components/TestMasterManager';
-import { ProfileBuilder } from './components/ProfileBuilder';
-import { SettingsModal } from './components/SettingsModal';
-import { Dashboard } from './components/Dashboard';
-import { AccountsDayBook } from './components/AccountsDayBook';
-import { InventoryManager } from './components/InventoryManager';
-import { DoctorStatementModal } from './components/DoctorStatementModal';
-import { AiAssistantModal } from './components/AiAssistantModal';
-import { SystemGovernanceModal, GovernanceTabId } from './components/SystemGovernanceModal';
-import { LoginGateModal } from './components/LoginGateModal';
-import { WindowManager, SubWindowType } from './components/WindowManager';
+import type { PatientHistoryStatusFilter } from './components/PatientHistory';
+import type { GovernanceTabId } from './components/SystemGovernanceModal';
+import type { SubWindowType } from './components/WindowManager';
 import { BottomStatusBar } from './components/BottomStatusBar';
 import { GuidedWorkflowStepper } from './components/GuidedWorkflowStepper';
 import { LeftNavPanel, NavModuleId } from './components/LeftNavPanel';
 import { MultiScreenTabs, WorkspaceScreenTab } from './components/MultiScreenTabs';
 import { FastActionToolbar } from './components/FastActionToolbar';
-import { OutsourceTracker } from './components/OutsourceTracker';
 import { SpellingAssistBar } from './components/SpellingAssistBar';
-import { BillSearchModal } from './components/BillSearchModal';
+
+const PrintableReport = lazy(() =>
+  import('./components/PrintableReport').then((m) => ({ default: m.PrintableReport }))
+);
+const PrintableInvoice = lazy(() =>
+  import('./components/PrintableInvoice').then((m) => ({ default: m.PrintableInvoice }))
+);
+const PatientHistory = lazy(() =>
+  import('./components/PatientHistory').then((m) => ({ default: m.PatientHistory }))
+);
+const TestMasterManager = lazy(() =>
+  import('./components/TestMasterManager').then((m) => ({ default: m.TestMasterManager }))
+);
+const ProfileBuilder = lazy(() =>
+  import('./components/ProfileBuilder').then((m) => ({ default: m.ProfileBuilder }))
+);
+const SettingsModal = lazy(() =>
+  import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal }))
+);
+const Dashboard = lazy(() =>
+  import('./components/Dashboard').then((m) => ({ default: m.Dashboard }))
+);
+const AccountsDayBook = lazy(() =>
+  import('./components/AccountsDayBook').then((m) => ({ default: m.AccountsDayBook }))
+);
+const InventoryManager = lazy(() =>
+  import('./components/InventoryManager').then((m) => ({ default: m.InventoryManager }))
+);
+const DoctorStatementModal = lazy(() =>
+  import('./components/DoctorStatementModal').then((m) => ({ default: m.DoctorStatementModal }))
+);
+const AiAssistantModal = lazy(() =>
+  import('./components/AiAssistantModal').then((m) => ({ default: m.AiAssistantModal }))
+);
+const SystemGovernanceModal = lazy(() =>
+  import('./components/SystemGovernanceModal').then((m) => ({ default: m.SystemGovernanceModal }))
+);
+const LoginGateModal = lazy(() =>
+  import('./components/LoginGateModal').then((m) => ({ default: m.LoginGateModal }))
+);
+const WindowManager = lazy(() =>
+  import('./components/WindowManager').then((m) => ({ default: m.WindowManager }))
+);
+const OutsourceTracker = lazy(() =>
+  import('./components/OutsourceTracker').then((m) => ({ default: m.OutsourceTracker }))
+);
+const BillSearchModal = lazy(() =>
+  import('./components/BillSearchModal').then((m) => ({ default: m.BillSearchModal }))
+);
 import {
   Save,
   Printer,
@@ -199,6 +236,7 @@ export default function App() {
   const [showFullNotesModal, setShowFullNotesModal] = useState(false);
   const [isScreenLocked, setIsScreenLocked] = useState<boolean>(() => Boolean(getStoredSettings().enableLoginLock));
   const [quarantineBannerDismissed, setQuarantineBannerDismissed] = useState<boolean>(false);
+  const [quarantinedCount, setQuarantinedCount] = useState<number>(0);
   const [workspacePrefs, setWorkspacePrefs] = useState(loadWorkspacePreferences);
 
   const effectiveLayouts = useMemo<ScreenLayoutPreferences>(
@@ -258,25 +296,15 @@ export default function App() {
 
   const isMr = language === 'mr';
 
-  const experienceMode = workspacePrefs.experienceMode;
+  const experienceMode: WorkspaceExperienceMode = 'pro-pilot';
   const activeScreenKey = resolveWorkspaceScreenKey(activeTab, workflowStage, experienceMode);
   const activeScreenPref = getEffectiveScreenPreference(workspacePrefs, activeScreenKey);
 
-  const handleToggleExperienceMode = (mode: WorkspaceExperienceMode) => {
-    if (mode === workspacePrefs.experienceMode) return;
-    const saved = saveWorkspacePreferences({
-      ...workspacePrefs,
-      experienceMode: mode,
-    });
-    setWorkspacePrefs(saved);
+  const handleToggleExperienceMode = (_mode: WorkspaceExperienceMode) => {
     showToast(
-      mode === 'pro-pilot'
-        ? isMr
-          ? '✨ Pro v4.1 (प्रायोगिक १-स्क्रीन मोड) सक्रिय — सर्व डेटा १००% सुरक्षित!'
-          : '✨ Pro v4.1 (Pilot 1-Screen Mode) activated — all records 100% intact!'
-        : isMr
-          ? '↩️ Classic v4.0 (मूळ ३-टप्पे मोड) परत आणला — सर्व डेटा सुरक्षित!'
-          : '↩️ Classic v4.0 layout restored — zero data changed!'
+      isMr
+        ? `PathoLab Pro v${APP_VERSION} सक्रिय आहे.`
+        : `PathoLab Pro v${APP_VERSION} is active.`
     );
   };
 
@@ -542,9 +570,14 @@ export default function App() {
   const [confirmResetProfiles, setConfirmResetProfiles] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
-  const showToast = (msg: string) => {
+  const toastTimerRef = useRef<number | null>(null);
+  const showToast = (msg: string, durationMs = 2400) => {
     setToastMessage(msg);
-    setTimeout(() => setToastMessage(null), 3000);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => {
+      setToastMessage(null);
+      toastTimerRef.current = null;
+    }, durationMs);
   };
 
   const handleSetLanguage = (lang: 'mr' | 'en') => {
@@ -1031,71 +1064,12 @@ export default function App() {
     setLayoutTick((t) => t + 1);
   };
 
-  // Hydrate from IndexedDB shadow vault, recover interrupted atomic restore if any, run daily backup, and restore unsaved active draft
+  // Restore unsaved draft IMMEDIATELY for snappy UX, and defer heavy vault/backup/PDF checks until after first paint
   useEffect(() => {
     let active = true;
     const refreshFromStorage = () => {
       refreshAllAppStores();
     };
-
-    recoverInterruptedRestoreIfNeeded()
-      .then((rec) => {
-        if (!active) return;
-        if (rec.recovered) {
-          refreshFromStorage();
-          showToast(
-            isMr
-              ? '🛡️ अपूर्ण रिस्टोअर मधून सर्व डेटा स्वयंचलितपणे सुरक्षित परत आणला!'
-              : '🛡️ Interrupted restore rolled back safely and data recovered!'
-          );
-        }
-        return hydrateFromShadowVault();
-      })
-      .then((res) => {
-        if (!active || !res || res.restoredKeys.length === 0) return;
-        refreshFromStorage();
-      })
-      .catch(() => {});
-
-    const preV4Res = ensurePreV400UpgradeSnapshot();
-    if (preV4Res.snapshot && !preV4Res.alreadyCaptured) {
-      showToast(
-        isMr
-          ? `🛡️ v3.4.0 जुना डेटा Snapshot सुरक्षित केला (${preV4Res.snapshot.reportsCount} रिपोर्ट्स, ${preV4Res.snapshot.invoicesCount} बिले)!`
-          : `🛡️ Pre-v4.0.0 snapshot protected (${preV4Res.snapshot.reportsCount} reports, ${preV4Res.snapshot.invoicesCount} bills)!`
-      );
-    }
-
-    const preV41Res = ensurePreV410UpgradeSnapshot();
-    if (preV41Res.snapshot && !preV41Res.alreadyCaptured) {
-      showToast(
-        isMr
-          ? `🛡️ v4.0.0 जुना डेटा Snapshot सुरक्षित केला (${preV41Res.snapshot.reportsCount} रिपोर्ट्स, ${preV41Res.snapshot.invoicesCount} बिले) — v4.1.0-Pilot सक्रिय!`
-          : `🛡️ v4.0.0 Vault snapshot preserved (${preV41Res.snapshot.reportsCount} reports, ${preV41Res.snapshot.invoicesCount} bills) — v4.1.0-Pilot active!`
-      );
-    }
-
-    const autoRes = checkAndRunDailyAutoBackup();
-    if (autoRes.ran) {
-      showToast(
-        isMr
-          ? '📅 आजचा दैनिक ऑटो-बॅकअप सुरक्षितरीत्या सेव्ह झाला आहे!'
-          : '📅 Daily auto-backup safely created for today!'
-      );
-    }
-
-    void checkAndRunDailyAutoPdfSave({
-      reports: getStoredReports(),
-      settings: getStoredSettings(),
-      testMasters: getStoredTests(),
-    }).then((pdfAutoRes) => {
-      if (!active || !pdfAutoRes.ran) return;
-      showToast(
-        isMr
-          ? `📄 आजच्या ${pdfAutoRes.reportCount || 1} रिपोर्ट्सची PDF कॉम्प्युटरवर ऑटो-सेव्ह झाली!`
-          : `📄 Daily PDF auto-saved (${pdfAutoRes.reportCount || 1} report(s)) on PC!`
-      );
-    });
 
     const draft = loadDraftSession<DraftSessionPayload>();
     if (draft && (draft.patient?.fullName?.trim() || (draft.results && draft.results.length > 0))) {
@@ -1116,8 +1090,93 @@ export default function App() {
         : null;
       setLastAutoSaveTime(savedTime);
     }
+
+    const runDeferredStartup = () => {
+      if (!active) return;
+      try {
+        setQuarantinedCount(getQuarantinedKeys().length);
+      } catch {
+        // ignore
+      }
+
+      recoverInterruptedRestoreIfNeeded()
+        .then((rec) => {
+          if (!active) return;
+          if (rec.recovered) {
+            refreshFromStorage();
+            showToast(
+              isMr
+                ? '🛡️ अपूर्ण रिस्टोअर मधून सर्व डेटा स्वयंचलितपणे सुरक्षित परत आणला!'
+                : '🛡️ Interrupted restore rolled back safely and data recovered!'
+            );
+          }
+          return hydrateFromShadowVault();
+        })
+        .then((res) => {
+          if (!active || !res || res.restoredKeys.length === 0) return;
+          refreshFromStorage();
+        })
+        .catch(() => {});
+
+      const preV4Res = ensurePreV400UpgradeSnapshot();
+      if (preV4Res.snapshot && !preV4Res.alreadyCaptured) {
+        showToast(
+          isMr
+            ? `🛡️ डेटा Snapshot सुरक्षित केला (${preV4Res.snapshot.reportsCount} रिपोर्ट्स, ${preV4Res.snapshot.invoicesCount} बिले)!`
+            : `🛡️ Data snapshot protected (${preV4Res.snapshot.reportsCount} reports, ${preV4Res.snapshot.invoicesCount} bills)!`
+        );
+      }
+
+      const preV41Res = ensurePreV410UpgradeSnapshot();
+      if (preV41Res.snapshot && !preV41Res.alreadyCaptured) {
+        showToast(
+          isMr
+            ? `🛡️ PathoLab Pro v${APP_VERSION} डेटा Snapshot सुरक्षित (${preV41Res.snapshot.reportsCount} रिपोर्ट्स, ${preV41Res.snapshot.invoicesCount} बिले)!`
+            : `🛡️ PathoLab Pro v${APP_VERSION} snapshot protected (${preV41Res.snapshot.reportsCount} reports, ${preV41Res.snapshot.invoicesCount} bills)!`
+        );
+      }
+
+      const autoRes = checkAndRunDailyAutoBackup();
+      if (autoRes.ran) {
+        showToast(
+          isMr
+            ? '📅 आजचा दैनिक ऑटो-बॅकअप सुरक्षितरीत्या सेव्ह झाला आहे!'
+            : '📅 Daily auto-backup safely created for today!'
+        );
+      }
+
+      window.setTimeout(() => {
+        if (!active) return;
+        void checkAndRunDailyAutoPdfSave({
+          reports: getStoredReports(),
+          settings: getStoredSettings(),
+          testMasters: getStoredTests(),
+        }).then((pdfAutoRes) => {
+          if (!active || !pdfAutoRes.ran) return;
+          showToast(
+            isMr
+              ? `📄 आजच्या ${pdfAutoRes.reportCount || 1} रिपोर्ट्सची PDF ऑटो-सेव्ह झाली!`
+              : `📄 Daily PDF auto-saved (${pdfAutoRes.reportCount || 1} report(s))!`
+          );
+        });
+      }, 2200);
+    };
+
+    const ric = (window as unknown as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number })
+      .requestIdleCallback;
+    const cancelRic = (window as unknown as { cancelIdleCallback?: (id: number) => void }).cancelIdleCallback;
+    let idleHandle: number | null = null;
+    let timeoutHandle: number | null = null;
+    if (typeof ric === 'function') {
+      idleHandle = ric(runDeferredStartup, { timeout: 1800 });
+    } else {
+      timeoutHandle = window.setTimeout(runDeferredStartup, 1200);
+    }
+
     return () => {
       active = false;
+      if (idleHandle !== null && typeof cancelRic === 'function') cancelRic(idleHandle);
+      if (timeoutHandle !== null) window.clearTimeout(timeoutHandle);
     };
   }, []);
 
@@ -1140,7 +1199,114 @@ export default function App() {
     };
   }, [settings.enableLoginLock, settings.autoLockMinutes, isScreenLocked]);
 
-  // Debounced auto-save draft session (400ms)
+  // Ref-backed silent report auto-saver so users never need to press Save at any stage
+  const silentSaveSnapshotRef = useRef<{
+    activeReportId: string;
+    workflowStage: 1 | 2 | 3;
+    patient: PatientInfo;
+    results: TestResultValue[];
+    billing: BillingDetails;
+    overallInterpretation: string;
+    pageShifts: Record<string, number>;
+    reportStatus: PatientLabReport['status'];
+    detailedReportStatus: PatientLabReport['reportStatus'];
+    criticalContactLogs: NonNullable<PatientLabReport['criticalContactLogs']>;
+    resultEditHistory: NonNullable<PatientLabReport['resultEditHistory']>;
+    technicianName?: string;
+    pathologistName?: string;
+  }>({
+    activeReportId,
+    workflowStage,
+    patient,
+    results,
+    billing,
+    overallInterpretation,
+    pageShifts,
+    reportStatus,
+    detailedReportStatus,
+    criticalContactLogs,
+    resultEditHistory,
+    technicianName: settings.technicianName,
+    pathologistName: settings.pathologistName,
+  });
+
+  silentSaveSnapshotRef.current = {
+    activeReportId,
+    workflowStage,
+    patient,
+    results,
+    billing,
+    overallInterpretation,
+    pageShifts,
+    reportStatus,
+    detailedReportStatus,
+    criticalContactLogs,
+    resultEditHistory,
+    technicianName: settings.technicianName,
+    pathologistName: settings.pathologistName,
+  };
+
+  const flushSilentReportAutoSave = (opts?: { skipReactReportsUpdate?: boolean }) => {
+    const snap = silentSaveSnapshotRef.current;
+    const hasDraft =
+      snap.patient.fullName.trim() ||
+      snap.patient.contact.trim() ||
+      String(snap.patient.age ?? '').trim() ||
+      snap.results.length > 0 ||
+      snap.overallInterpretation.trim();
+    if (!hasDraft) return;
+
+    const nowIso = new Date().toISOString();
+    saveDraftSession({
+      reportId: snap.activeReportId,
+      stage: snap.workflowStage,
+      patient: snap.patient,
+      results: snap.results,
+      billing: snap.billing,
+      overallInterpretation: snap.overallInterpretation,
+      pageShifts: snap.pageShifts,
+      savedAt: nowIso,
+    });
+
+    if (snap.patient.fullName.trim() && snap.results.length > 0) {
+      try {
+        const existingList = getStoredReports();
+        const existing = existingList.find((r) => r.id === snap.activeReportId);
+        const reportToPersist: PatientLabReport = {
+          id: snap.activeReportId,
+          createdAt: existing?.createdAt || nowIso,
+          updatedAt: nowIso,
+          patient: snap.patient,
+          results: snap.results,
+          billing: snap.billing,
+          overallInterpretation: snap.overallInterpretation,
+          pageShifts: Object.keys(snap.pageShifts).length > 0 ? snap.pageShifts : undefined,
+          technicianName: snap.technicianName || '',
+          pathologistName: snap.pathologistName || '',
+          status: snap.reportStatus,
+          reportStatus: snap.detailedReportStatus,
+          criticalContactLogs: snap.criticalContactLogs,
+          resultEditHistory: snap.resultEditHistory,
+        };
+        const updated = saveSingleReport(reportToPersist);
+        if (!opts?.skipReactReportsUpdate) {
+          setReports(updated);
+        }
+      } catch {
+        // Respect closed-month locks silently during background auto-save
+      }
+    }
+
+    const timeLabel = new Date(nowIso).toLocaleTimeString('en-IN', {
+      hour12: false,
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    });
+    setLastAutoSaveTime((prev) => (prev === timeLabel ? prev : timeLabel));
+  };
+
+  // Debounced silent auto-save draft + full report at ANY stage
   useEffect(() => {
     const hasContent =
       patient.fullName.trim() ||
@@ -1151,29 +1317,35 @@ export default function App() {
     if (!hasContent) return;
 
     const timer = window.setTimeout(() => {
-      const nowIso = new Date().toISOString();
-      saveDraftSession({
-        reportId: activeReportId,
-        stage: workflowStage,
-        patient,
-        results,
-        billing,
-        overallInterpretation,
-        pageShifts,
-        savedAt: nowIso,
-      });
-      setLastAutoSaveTime(
-        new Date(nowIso).toLocaleTimeString('en-IN', {
-          hour12: false,
-          hour: '2-digit',
-          minute: '2-digit',
-          second: '2-digit',
-        })
-      );
-    }, 400);
+      flushSilentReportAutoSave();
+    }, 850);
 
     return () => window.clearTimeout(timer);
-  }, [activeReportId, workflowStage, patient, results, billing, overallInterpretation, pageShifts]);
+  }, [
+    activeReportId,
+    workflowStage,
+    patient,
+    results,
+    billing,
+    overallInterpretation,
+    pageShifts,
+    reportStatus,
+    detailedReportStatus,
+  ]);
+
+  // Flush silently when closing tab or switching away so zero edits are ever lost
+  useEffect(() => {
+    const onLeave = () => flushSilentReportAutoSave({ skipReactReportsUpdate: true });
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') onLeave();
+    };
+    window.addEventListener('beforeunload', onLeave);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('beforeunload', onLeave);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, []);
 
   const handleAddTests = (testIds: string[]) => {
     const masterMap = new Map<string, TestParameter>();
@@ -1478,6 +1650,7 @@ export default function App() {
     const updatedMasters = testMasters.filter((t) => t.id !== testId);
     setTestMasters(updatedMasters);
     saveTests(updatedMasters);
+    markDefaultTestDeleted(testId);
     setResults((prev) => prev.filter((r) => r.testId !== testId));
     showToast(
       isMr
@@ -3010,14 +3183,16 @@ export default function App() {
                 <span>{isMr ? 'पावती' : 'Receipt'}</span>
               </button>
 
-              <button
-                type="button"
-                onClick={handleOpenPrintReport}
-                className="min-h-[34px] flex items-center gap-1 px-3 py-1 bg-[#17324D] hover:bg-slate-800 text-white text-xs font-black rounded-lg shadow-xs transition cursor-pointer"
-              >
-                <Printer className="w-3.5 h-3.5 text-white" />
-                <span>{isMr ? 'रिपोर्ट प्रिंट' : 'Print'}</span>
-              </button>
+              {isResultsView && (
+                <button
+                  type="button"
+                  onClick={handleOpenPrintReport}
+                  className="min-h-[34px] flex items-center gap-1 px-3 py-1 bg-[#17324D] hover:bg-slate-800 text-white text-xs font-black rounded-lg shadow-xs transition cursor-pointer"
+                >
+                  <Printer className="w-3.5 h-3.5 text-white" />
+                  <span>{isMr ? 'रिपोर्ट प्रिंट' : 'Print'}</span>
+                </button>
+              )}
             </div>
           </div>
         </div>
@@ -3485,15 +3660,17 @@ export default function App() {
               <span>{isMr ? 'पावती' : 'Receipt'}</span>
             </button>
 
-            <button
-              type="button"
-              id="bottom-print-button"
-              onClick={handleOpenPrintReport}
-              className="min-h-[48px] flex items-center gap-2 px-5 py-2.5 bg-[#17324D] hover:bg-slate-800 text-white text-base font-black rounded-xl shadow-sm transition cursor-pointer"
-            >
-              <Printer className="w-4 h-4 text-white" />
-              <span>{isMr ? 'रिपोर्ट प्रिंट' : 'Print'}</span>
-            </button>
+            {workflowStage !== 1 && (
+              <button
+                type="button"
+                id="bottom-print-button"
+                onClick={handleOpenPrintReport}
+                className="min-h-[48px] flex items-center gap-2 px-5 py-2.5 bg-[#17324D] hover:bg-slate-800 text-white text-base font-black rounded-xl shadow-sm transition cursor-pointer"
+              >
+                <Printer className="w-4 h-4 text-white" />
+                <span>{isMr ? 'रिपोर्ट प्रिंट' : 'Print'}</span>
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -3532,6 +3709,7 @@ export default function App() {
         <Header
           activeTab={activeTab}
           setActiveTab={(tab) => {
+            flushSilentReportAutoSave();
             setActiveTab(tab);
             setPrintView(null);
           }}
@@ -3587,15 +3765,15 @@ export default function App() {
 
             {!printView &&
               !quarantineBannerDismissed &&
-              (Boolean(settings.corruptStorageQuarantineNotice) || getQuarantinedKeys().length > 0) && (
+              (Boolean(settings.corruptStorageQuarantineNotice) || quarantinedCount > 0) && (
                 <div className="mx-3 mt-2 bg-amber-50 border-2 border-amber-500 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950 shadow-xs">
                   <div className="flex items-center gap-2 font-bold">
                     <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
                     <span>
                       {settings.corruptStorageQuarantineNotice ||
                         (isMr
-                          ? `⚠️ ${getQuarantinedKeys().length} सदोष स्टोरेज की (Quarantined Storage Key) वेगळ्या ठेवल्या आहेत. तपासणीसाठी Security & Audit उघडा.`
-                          : `⚠️ ${getQuarantinedKeys().length} corrupt storage key(s) quarantined safely. Open Security & Audit to inspect.`)}
+                          ? `⚠️ ${quarantinedCount} सदोष स्टोरेज की (Quarantined Storage Key) वेगळ्या ठेवल्या आहेत. तपासणीसाठी Security & Audit उघडा.`
+                          : `⚠️ ${quarantinedCount} corrupt storage key(s) quarantined safely. Open Security & Audit to inspect.`)}
                     </span>
                   </div>
                   <div className="flex items-center gap-2">
@@ -3634,41 +3812,45 @@ export default function App() {
               }`}
             >
               {printView === 'report' && reportToPrint && (
-                <PrintableReport
-                  report={reportToPrint}
-                  settings={effectiveSettings}
-                  testMasters={testMasters}
-                  onBack={() => {
-                    setAutoPrintPending(false);
-                    setPrintView(null);
-                  }}
-                  language={language}
-                  onAuthorizeUnpaidRelease={handleAuthorizeUnpaidRelease}
-                  onUpdateReportStatus={(newStatus, reason) =>
-                    handleUpdateReportStatusForId(reportToPrint.id, newStatus, reason)
-                  }
-                  onUpdatePageShifts={(shifts) => handleUpdatePageShiftsForReport(reportToPrint.id, shifts)}
-                  autoTriggerPrint={autoPrintPending}
-                  onAutoTriggerPrintConsumed={() => setAutoPrintPending(false)}
-                />
+                <Suspense fallback={<div className="p-8 text-center text-sm font-bold text-slate-600">{isMr ? 'प्रिंट प्रिव्ह्यू लोड होत आहे...' : 'Loading print preview...'}</div>}>
+                  <PrintableReport
+                    report={reportToPrint}
+                    settings={effectiveSettings}
+                    testMasters={testMasters}
+                    onBack={() => {
+                      setAutoPrintPending(false);
+                      setPrintView(null);
+                    }}
+                    language={language}
+                    onAuthorizeUnpaidRelease={handleAuthorizeUnpaidRelease}
+                    onUpdateReportStatus={(newStatus, reason) =>
+                      handleUpdateReportStatusForId(reportToPrint.id, newStatus, reason)
+                    }
+                    onUpdatePageShifts={(shifts) => handleUpdatePageShiftsForReport(reportToPrint.id, shifts)}
+                    autoTriggerPrint={autoPrintPending}
+                    onAutoTriggerPrintConsumed={() => setAutoPrintPending(false)}
+                  />
+                </Suspense>
               )}
 
               {printView === 'invoice' && reportToPrint && (
-                <PrintableInvoice
-                  report={reportToPrint}
-                  settings={effectiveSettings}
-                  onBack={() => {
-                    setAutoPrintPending(false);
-                    setPrintView(null);
-                  }}
-                  onInvoiceUpdated={handleSyncReportsAfterInvoiceMutation}
-                  onSelectBillReport={(rep, target) =>
-                    handleSelectReportFromHistory(rep, target || 'invoice')
-                  }
-                  language={language}
-                  autoTriggerPrint={autoPrintPending}
-                  onAutoTriggerPrintConsumed={() => setAutoPrintPending(false)}
-                />
+                <Suspense fallback={<div className="p-8 text-center text-sm font-bold text-slate-600">{isMr ? 'बिल प्रिव्ह्यू लोड होत आहे...' : 'Loading bill preview...'}</div>}>
+                  <PrintableInvoice
+                    report={reportToPrint}
+                    settings={effectiveSettings}
+                    onBack={() => {
+                      setAutoPrintPending(false);
+                      setPrintView(null);
+                    }}
+                    onInvoiceUpdated={handleSyncReportsAfterInvoiceMutation}
+                    onSelectBillReport={(rep, target) =>
+                      handleSelectReportFromHistory(rep, target || 'invoice')
+                    }
+                    language={language}
+                    autoTriggerPrint={autoPrintPending}
+                    onAutoTriggerPrintConsumed={() => setAutoPrintPending(false)}
+                  />
+                </Suspense>
               )}
 
               {!printView && (
@@ -3709,34 +3891,36 @@ export default function App() {
                   )}
 
                   {activeTab === 'dashboard' && (
-                    <Dashboard
-                      reports={reports}
-                      testMasters={testMasters}
-                      profiles={profiles}
-                      expenses={expenses}
-                      inventory={inventory}
-                      doctorProfiles={doctorProfiles}
-                      settings={settings}
-                      language={language}
-                      onNavigateTab={(tab, options) => {
-                        if (options?.stage) {
-                          setWorkflowStage(options.stage);
-                          setCurrentStep(options.stage === 1 ? 1 : options.stage === 2 ? 2 : 5);
-                        }
-                        if (options?.historyFilter) {
-                          setHistoryStatusFilter(options.historyFilter);
-                        } else if (tab === 'patient-history') {
-                          setHistoryStatusFilter('All');
-                        }
-                        setActiveTab(tab);
-                      }}
-                      onSelectReportToPrint={handleSelectReportFromHistory}
-                      onNewPatientClick={handleStartNewPatientScreen}
-                      onOpenDoctorLedger={() => setShowDoctorStatementModal(true)}
-                      onUpdateSettings={handleSaveSettings}
-                      onOpenGovernance={handleOpenGovernance}
-                      onOpenAiAssistant={() => setShowAiAssistantModal(true)}
-                    />
+                    <Suspense fallback={<div className="p-8 text-center text-sm font-bold text-slate-600">{isMr ? 'डॅशबोर्ड लोड होत आहे...' : 'Loading dashboard...'}</div>}>
+                      <Dashboard
+                        reports={reports}
+                        testMasters={testMasters}
+                        profiles={profiles}
+                        expenses={expenses}
+                        inventory={inventory}
+                        doctorProfiles={doctorProfiles}
+                        settings={settings}
+                        language={language}
+                        onNavigateTab={(tab, options) => {
+                          if (options?.stage) {
+                            setWorkflowStage(options.stage);
+                            setCurrentStep(options.stage === 1 ? 1 : options.stage === 2 ? 2 : 5);
+                          }
+                          if (options?.historyFilter) {
+                            setHistoryStatusFilter(options.historyFilter);
+                          } else if (tab === 'patient-history') {
+                            setHistoryStatusFilter('All');
+                          }
+                          setActiveTab(tab);
+                        }}
+                        onSelectReportToPrint={handleSelectReportFromHistory}
+                        onNewPatientClick={handleStartNewPatientScreen}
+                        onOpenDoctorLedger={() => setShowDoctorStatementModal(true)}
+                        onUpdateSettings={handleSaveSettings}
+                        onOpenGovernance={handleOpenGovernance}
+                        onOpenAiAssistant={() => setShowAiAssistantModal(true)}
+                      />
+                    </Suspense>
                   )}
 
                   {activeTab === 'new-report' &&
@@ -3864,35 +4048,37 @@ export default function App() {
                           </div>
 
                           <div className="flex-1 overflow-y-auto overflow-x-hidden rounded-xl border border-slate-300 bg-slate-200/70 p-2 shadow-inner">
-                            {splitRightMode === 'report' ? (
-                              <PrintableReport
-                                report={currentReportObject}
-                                settings={effectiveSettings}
-                                testMasters={testMasters}
-                                onBack={() => setIsSplitView(false)}
-                                language={language}
-                                onAuthorizeUnpaidRelease={handleAuthorizeUnpaidRelease}
-                                onUpdateReportStatus={(newStatus, reason) =>
-                                  handleUpdateReportStatusForId(currentReportObject.id, newStatus, reason)
-                                }
-                                onUpdatePageShifts={(shifts) =>
-                                  handleUpdatePageShiftsForReport(currentReportObject.id, shifts)
-                                }
-                                previewZoom={previewZoom}
-                                isCompactSplitPreview={true}
-                              />
-                            ) : (
-                              <PrintableInvoice
-                                report={currentReportObject}
-                                settings={effectiveSettings}
-                                onBack={() => setIsSplitView(false)}
-                                onInvoiceUpdated={handleSyncReportsAfterInvoiceMutation}
-                                onSelectBillReport={(rep, target) =>
-                                  handleSelectReportFromHistory(rep, target || 'invoice')
-                                }
-                                language={language}
-                              />
-                            )}
+                            <Suspense fallback={<div className="p-6 text-center text-xs font-bold text-slate-600">{isMr ? 'प्रिव्ह्यू लोड होत आहे...' : 'Loading preview...'}</div>}>
+                              {splitRightMode === 'report' ? (
+                                <PrintableReport
+                                  report={currentReportObject}
+                                  settings={effectiveSettings}
+                                  testMasters={testMasters}
+                                  onBack={() => setIsSplitView(false)}
+                                  language={language}
+                                  onAuthorizeUnpaidRelease={handleAuthorizeUnpaidRelease}
+                                  onUpdateReportStatus={(newStatus, reason) =>
+                                    handleUpdateReportStatusForId(currentReportObject.id, newStatus, reason)
+                                  }
+                                  onUpdatePageShifts={(shifts) =>
+                                    handleUpdatePageShiftsForReport(currentReportObject.id, shifts)
+                                  }
+                                  previewZoom={previewZoom}
+                                  isCompactSplitPreview={true}
+                                />
+                              ) : (
+                                <PrintableInvoice
+                                  report={currentReportObject}
+                                  settings={effectiveSettings}
+                                  onBack={() => setIsSplitView(false)}
+                                  onInvoiceUpdated={handleSyncReportsAfterInvoiceMutation}
+                                  onSelectBillReport={(rep, target) =>
+                                    handleSelectReportFromHistory(rep, target || 'invoice')
+                                  }
+                                  language={language}
+                                />
+                              )}
+                            </Suspense>
                           </div>
                         </div>
                       </div>
@@ -3929,51 +4115,59 @@ export default function App() {
                     ))}
 
                   {activeTab === 'patient-history' && (
-                    <PatientHistory
-                      reports={reports}
-                      onSelectReportToPrint={handleSelectReportFromHistory}
-                      onEditReport={handleEditReportFromHistory}
-                      onDuplicateReport={handleDuplicateReportFromHistory}
-                      onDeleteReport={handleDeleteReportFromHistory}
-                      language={language}
-                      controlledStatusFilter={historyStatusFilter}
-                      onStatusFilterChange={setHistoryStatusFilter}
-                    />
+                    <Suspense fallback={<div className="p-8 text-center text-sm font-bold text-slate-600">{isMr ? 'लोड होत आहे...' : 'Loading...'}</div>}>
+                      <PatientHistory
+                        reports={reports}
+                        onSelectReportToPrint={handleSelectReportFromHistory}
+                        onEditReport={handleEditReportFromHistory}
+                        onDuplicateReport={handleDuplicateReportFromHistory}
+                        onDeleteReport={handleDeleteReportFromHistory}
+                        language={language}
+                        controlledStatusFilter={historyStatusFilter}
+                        onStatusFilterChange={setHistoryStatusFilter}
+                      />
+                    </Suspense>
                   )}
 
                   {activeTab === 'accounts' && (
-                    <AccountsDayBook
-                      reports={reports}
-                      expenses={expenses}
-                      onExpensesChange={(updated) => {
-                        setExpenses(updated);
-                        saveStoredExpenses(updated);
-                        setReports(getStoredReports());
-                      }}
-                      settings={settings}
-                      language={language}
-                    />
+                    <Suspense fallback={<div className="p-8 text-center text-sm font-bold text-slate-600">{isMr ? 'लोड होत आहे...' : 'Loading...'}</div>}>
+                      <AccountsDayBook
+                        reports={reports}
+                        expenses={expenses}
+                        onExpensesChange={(updated) => {
+                          setExpenses(updated);
+                          saveStoredExpenses(updated);
+                          setReports(getStoredReports());
+                        }}
+                        settings={settings}
+                        language={language}
+                      />
+                    </Suspense>
                   )}
 
                   {activeTab === 'inventory' && (
-                    <InventoryManager
-                      inventory={inventory}
-                      onInventoryChange={(updated) => {
-                        setInventory(updated);
-                        saveStoredInventory(updated);
-                      }}
-                      settings={settings}
-                      language={language}
-                    />
+                    <Suspense fallback={<div className="p-8 text-center text-sm font-bold text-slate-600">{isMr ? 'लोड होत आहे...' : 'Loading...'}</div>}>
+                      <InventoryManager
+                        inventory={inventory}
+                        onInventoryChange={(updated) => {
+                          setInventory(updated);
+                          saveStoredInventory(updated);
+                        }}
+                        settings={settings}
+                        language={language}
+                      />
+                    </Suspense>
                   )}
 
                   {activeTab === 'outsource-tests' && (
-                    <OutsourceTracker
-                      reports={reports}
-                      language={language}
-                      onUpdateOutsourceStatus={handleUpdateOutsourceStatus}
-                      onOpenReport={(rep) => handleEditReportFromHistory(rep)}
-                    />
+                    <Suspense fallback={<div className="p-8 text-center text-sm font-bold text-slate-600">{isMr ? 'लोड होत आहे...' : 'Loading...'}</div>}>
+                      <OutsourceTracker
+                        reports={reports}
+                        language={language}
+                        onUpdateOutsourceStatus={handleUpdateOutsourceStatus}
+                        onOpenReport={(rep) => handleEditReportFromHistory(rep)}
+                      />
+                    </Suspense>
                   )}
 
                   {activeTab === 'test-master' && (
@@ -4003,13 +4197,15 @@ export default function App() {
                           </div>
                         </div>
                       )}
-                      <TestMasterManager
-                        testMasters={testMasters}
-                        onSaveTests={handleSaveTests}
-                        onResetDefaults={handleResetDefaults}
-                        onProfilesSynced={(updatedProfiles) => setProfiles(updatedProfiles)}
-                        language={language}
-                      />
+                      <Suspense fallback={<div className="p-8 text-center text-sm font-bold text-slate-600">{isMr ? 'लोड होत आहे...' : 'Loading...'}</div>}>
+                        <TestMasterManager
+                          testMasters={testMasters}
+                          onSaveTests={handleSaveTests}
+                          onResetDefaults={handleResetDefaults}
+                          onProfilesSynced={(updatedProfiles) => setProfiles(updatedProfiles)}
+                          language={language}
+                        />
+                      </Suspense>
                     </div>
                   )}
 
@@ -4043,50 +4239,54 @@ export default function App() {
                           </div>
                         </div>
                       )}
-                      <ProfileBuilder
-                        profiles={profiles}
-                        testMasters={testMasters}
-                        onSaveProfiles={(updated) => {
-                          setProfiles(updated);
-                          saveStoredProfiles(updated);
-                          showToast(isMr ? '✅ प्रोफाईल मास्टर यशस्वीरीत्या सेव्ह केले!' : '✅ Profiles master successfully saved!');
-                        }}
-                        onResetDefaults={() => setConfirmResetProfiles(true)}
-                        language={language}
-                      />
+                      <Suspense fallback={<div className="p-8 text-center text-sm font-bold text-slate-600">{isMr ? 'लोड होत आहे...' : 'Loading...'}</div>}>
+                        <ProfileBuilder
+                          profiles={profiles}
+                          testMasters={testMasters}
+                          onSaveProfiles={(updated) => {
+                            setProfiles(updated);
+                            saveStoredProfiles(updated);
+                            showToast(isMr ? '✅ प्रोफाईल मास्टर यशस्वीरीत्या सेव्ह केले!' : '✅ Profiles master successfully saved!');
+                          }}
+                          onResetDefaults={() => setConfirmResetProfiles(true)}
+                          language={language}
+                        />
+                      </Suspense>
                     </div>
                   )}
 
                   {activeTab === 'settings' && (
-                    <SettingsModal
-                      settings={settings}
-                      onSaveSettings={handleSaveSettings}
-                      language={language}
-                      onOpenGovernance={handleOpenGovernance}
-                      onOpenAiAssistant={() => setShowAiAssistantModal(true)}
-                      effectiveLayouts={effectiveLayouts}
-                      currentTheme={theme}
-                      onToggleTheme={handleToggleTheme}
-                      uiFontSize={uiFontSize}
-                      onChangeUiFontSize={handleChangeUiFontSize}
-                      onApplyLayouts={handleApplyLayouts}
-                      onRevertPreviousLayout={handleRevertPreviousLayout}
-                      onNumberingReset={(target, nextVal) => {
-                        if ((target === 'patient' || target === 'both') && !patient.fullName.trim() && results.length === 0) {
-                          const freshPid = getNextSequentialPatientId(reports);
-                          setPatient((prev) => ({ ...prev, patientId: freshPid }));
-                        }
-                        showToast(
-                          target === 'bill'
-                            ? isMr
-                              ? `✅ पुढील Bill No ${new Date().getFullYear()}/${nextVal} पासून सुरू होईल!`
-                              : `✅ Next Bill No set to start from ${new Date().getFullYear()}/${nextVal}!`
-                            : isMr
-                              ? `✅ पुढील Patient ID #${nextVal} पासून सुरू होईल!`
-                              : `✅ Next Patient ID set to start from #${nextVal}!`
-                        );
-                      }}
-                    />
+                    <Suspense fallback={<div className="p-8 text-center text-sm font-bold text-slate-600">{isMr ? 'लोड होत आहे...' : 'Loading...'}</div>}>
+                      <SettingsModal
+                        settings={settings}
+                        onSaveSettings={handleSaveSettings}
+                        language={language}
+                        onOpenGovernance={handleOpenGovernance}
+                        onOpenAiAssistant={() => setShowAiAssistantModal(true)}
+                        effectiveLayouts={effectiveLayouts}
+                        currentTheme={theme}
+                        onToggleTheme={handleToggleTheme}
+                        uiFontSize={uiFontSize}
+                        onChangeUiFontSize={handleChangeUiFontSize}
+                        onApplyLayouts={handleApplyLayouts}
+                        onRevertPreviousLayout={handleRevertPreviousLayout}
+                        onNumberingReset={(target, nextVal) => {
+                          if ((target === 'patient' || target === 'both') && !patient.fullName.trim() && results.length === 0) {
+                            const freshPid = getNextSequentialPatientId(reports);
+                            setPatient((prev) => ({ ...prev, patientId: freshPid }));
+                          }
+                          showToast(
+                            target === 'bill'
+                              ? isMr
+                                ? `✅ पुढील Bill No ${new Date().getFullYear()}/${nextVal} पासून सुरू होईल!`
+                                : `✅ Next Bill No set to start from ${new Date().getFullYear()}/${nextVal}!`
+                              : isMr
+                                ? `✅ पुढील Patient ID #${nextVal} पासून सुरू होईल!`
+                                : `✅ Next Patient ID set to start from #${nextVal}!`
+                          );
+                        }}
+                      />
+                    </Suspense>
                   )}
 
                   {activeTab !== 'new-report' && (
@@ -4113,7 +4313,7 @@ export default function App() {
                     {isMr ? 'विंडोज कॉम्प्युटर व ब्राउझरवर १००% ऑफलाइन कार्यक्षम' : '100% Offline Ready on Windows PC'}
                   </p>
                   <p className="font-mono text-xs text-emerald-300">
-                    {isMr ? 'v4.1.0-Pilot · v4.0.0 Vault Protected' : 'v4.1.0-Pilot · v4.0.0 Vault Protected'}
+                    v{APP_VERSION}
                   </p>
                 </div>
               </footer>
@@ -4135,104 +4335,128 @@ export default function App() {
         )}
       </div>
 
-      <DoctorStatementModal
-        doctors={doctorProfiles}
-        reports={reports}
-        settings={settings}
-        language={language}
-        isOpen={showDoctorStatementModal}
-        onClose={() => setShowDoctorStatementModal(false)}
-        onAddDoctor={(newDoc) => {
-          const updated = addDoctorProfileRecord(newDoc);
-          setDoctorProfiles(updated);
-          showToast(isMr ? 'नवीन डॉक्टर यशस्वीरीत्या जोडले!' : 'Doctor profile added!');
-        }}
-        onDeleteDoctor={(doctorId) => {
-          const target = doctorProfiles.find((d) => d.id === doctorId);
-          const updated = deleteDoctorProfileRecord(doctorId);
-          setDoctorProfiles(updated);
-          if (target && doesDoctorNameMatch(target.name, patient.referringDoctor)) {
-            setPatient((prev) => ({ ...prev, isSelfPatient: true, referringDoctor: 'Self' }));
-          }
-          showToast(
-            isMr
-              ? 'डॉक्टर नाव दोन्ही यादीतून यशस्वीरीत्या हटवले!'
-              : 'Doctor deleted and synced across all lists!'
-          );
-        }}
-      />
+      {showDoctorStatementModal && (
+        <Suspense fallback={null}>
+          <DoctorStatementModal
+            doctors={doctorProfiles}
+            reports={reports}
+            settings={settings}
+            language={language}
+            isOpen={showDoctorStatementModal}
+            onClose={() => setShowDoctorStatementModal(false)}
+            onAddDoctor={(newDoc) => {
+              const updated = addDoctorProfileRecord(newDoc);
+              setDoctorProfiles(updated);
+              showToast(isMr ? 'नवीन डॉक्टर यशस्वीरीत्या जोडले!' : 'Doctor profile added!');
+            }}
+            onDeleteDoctor={(doctorId) => {
+              const target = doctorProfiles.find((d) => d.id === doctorId);
+              const updated = deleteDoctorProfileRecord(doctorId);
+              setDoctorProfiles(updated);
+              if (target && doesDoctorNameMatch(target.name, patient.referringDoctor)) {
+                setPatient((prev) => ({ ...prev, isSelfPatient: true, referringDoctor: 'Self' }));
+              }
+              showToast(
+                isMr
+                  ? 'डॉक्टर नाव दोन्ही यादीतून यशस्वीरीत्या हटवले!'
+                  : 'Doctor deleted and synced across all lists!'
+              );
+            }}
+          />
+        </Suspense>
+      )}
 
-      <AiAssistantModal
-        isOpen={showAiAssistantModal}
-        onClose={() => setShowAiAssistantModal(false)}
-        language={language}
-        settings={settings}
-        onUpdateSettings={handleSaveSettings}
-        reports={reports}
-        inventory={inventory}
-        onOpenGovernanceTab={(tab) => handleOpenGovernance(tab)}
-        onSettingsRestored={(restored) => {
-          setSettings(restored);
-          setTheme(restored.theme || 'light');
-          showToast(
-            isMr
-              ? '✅ आधीची Settings यशस्वीरीत्या परत आणली (रुग्णांचे रिपोर्ट्स सुरक्षित आहेत)!'
-              : '✅ Pre-Change Settings restored cleanly (Patient records safe)!'
-          );
-        }}
-      />
+      {showAiAssistantModal && (
+        <Suspense fallback={null}>
+          <AiAssistantModal
+            isOpen={showAiAssistantModal}
+            onClose={() => setShowAiAssistantModal(false)}
+            language={language}
+            settings={settings}
+            onUpdateSettings={handleSaveSettings}
+            reports={reports}
+            inventory={inventory}
+            onOpenGovernanceTab={(tab) => handleOpenGovernance(tab)}
+            onSettingsRestored={(restored) => {
+              setSettings(restored);
+              setTheme(restored.theme || 'light');
+              showToast(
+                isMr
+                  ? '✅ आधीची Settings यशस्वीरीत्या परत आणली (रुग्णांचे रिपोर्ट्स सुरक्षित आहेत)!'
+                  : '✅ Pre-Change Settings restored cleanly (Patient records safe)!'
+              );
+            }}
+          />
+        </Suspense>
+      )}
 
-      <SystemGovernanceModal
-        isOpen={showGovernanceModal}
-        onClose={() => setShowGovernanceModal(false)}
-        initialTab={governanceInitialTab}
-        settings={settings}
-        onUpdateSettings={handleSaveSettings}
-        reports={reports}
-        onReportsRestored={(restoredReports) => {
-          setReports(restoredReports);
-          showToast(isMr ? '✅ डेटा यशस्वीरीत्या रिस्टोअर / अद्ययावत झाला!' : '✅ Reports database restored/synced!');
-        }}
-        onFullDatabaseRefresh={refreshAllAppStores}
-        inventory={inventory}
-        language={language}
-      />
+      {showGovernanceModal && (
+        <Suspense fallback={null}>
+          <SystemGovernanceModal
+            isOpen={showGovernanceModal}
+            onClose={() => setShowGovernanceModal(false)}
+            initialTab={governanceInitialTab}
+            settings={settings}
+            onUpdateSettings={handleSaveSettings}
+            reports={reports}
+            onReportsRestored={(restoredReports) => {
+              setReports(restoredReports);
+              showToast(isMr ? '✅ डेटा यशस्वीरीत्या रिस्टोअर / अद्ययावत झाला!' : '✅ Reports database restored/synced!');
+            }}
+            onFullDatabaseRefresh={refreshAllAppStores}
+            inventory={inventory}
+            language={language}
+          />
+        </Suspense>
+      )}
 
-      <WindowManager
-        activeWindow={activeSubWindow}
-        onClose={() => setActiveSubWindow(null)}
-        savedReports={reports}
-        testMasters={testMasters}
-        doctorProfiles={doctorProfiles}
-        language={language}
-        onSelectPatient={(selectedRep) => {
-          handleSelectReportFromHistory(selectedRep, 'report');
-          setActiveSubWindow(null);
-        }}
-      />
+      {activeSubWindow && (
+        <Suspense fallback={null}>
+          <WindowManager
+            activeWindow={activeSubWindow}
+            onClose={() => setActiveSubWindow(null)}
+            savedReports={reports}
+            testMasters={testMasters}
+            doctorProfiles={doctorProfiles}
+            language={language}
+            onSelectPatient={(selectedRep) => {
+              handleSelectReportFromHistory(selectedRep, 'report');
+              setActiveSubWindow(null);
+            }}
+          />
+        </Suspense>
+      )}
 
-      <BillSearchModal
-        isOpen={showGlobalBillSearch}
-        onClose={() => setShowGlobalBillSearch(false)}
-        onSelectRecord={(rep, target) => {
-          setShowGlobalBillSearch(false);
-          handleSelectReportFromHistory(rep, target);
-        }}
-        language={language}
-        variant="modal"
-        currentReportId={reportToPrint?.id || activeReportId}
-      />
+      {showGlobalBillSearch && (
+        <Suspense fallback={null}>
+          <BillSearchModal
+            isOpen={showGlobalBillSearch}
+            onClose={() => setShowGlobalBillSearch(false)}
+            onSelectRecord={(rep, target) => {
+              setShowGlobalBillSearch(false);
+              handleSelectReportFromHistory(rep, target);
+            }}
+            language={language}
+            variant="modal"
+            currentReportId={reportToPrint?.id || activeReportId}
+          />
+        </Suspense>
+      )}
 
-      <LoginGateModal
-        isOpen={Boolean(settings.enableLoginLock && isScreenLocked)}
-        settings={settings}
-        language={language}
-        onAuthenticated={(_user, updatedSettings) => {
-          setSettings(updatedSettings);
-          saveSettings(updatedSettings);
-          setIsScreenLocked(false);
-        }}
-      />
+      {Boolean(settings.enableLoginLock && isScreenLocked) && (
+        <Suspense fallback={null}>
+          <LoginGateModal
+            isOpen={Boolean(settings.enableLoginLock && isScreenLocked)}
+            settings={settings}
+            language={language}
+            onAuthenticated={(_user, updatedSettings) => {
+              setSettings(updatedSettings);
+              saveSettings(updatedSettings);
+              setIsScreenLocked(false);
+            }}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

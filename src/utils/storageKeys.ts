@@ -15,6 +15,18 @@ export const USER_LAYOUT_PREFIX = 'patholab_user_screen_layouts_v1_';
 export const USER_THEME_PREFIX = 'patholab_user_theme_v1_';
 export const USER_FONTSIZE_PREFIX = 'patholab_user_fontsize_v1_';
 export const ACTIVE_DRAFT_KEY = 'patholab_active_draft_session_v1';
+export const CUSTOM_SHORTCUT_CATEGORIES_KEY = 'patholab_custom_shortcut_categories_v1';
+export const CUSTOM_DISPLAY_NAMES_KEY = 'patholab_custom_display_test_names_v1';
+export const CUSTOM_UNITS_OPTIONS_KEY = 'patholab_custom_unit_options_v1';
+export const SIDEBAR_COLLAPSED_KEY = 'patholab_sidebar_collapsed_v1';
+export const CBC_TESTS_SYNC_KEY = 'patholab_cbc_tests_sync_v4_0_2';
+export const CBC_PROFILE_SYNC_KEY = 'patholab_cbc_profile_sync_v4_0_2';
+export const KNOWN_DEFAULT_TEST_IDS_KEY = 'patholab_known_default_test_ids_v1';
+export const DELETED_DEFAULT_TEST_IDS_KEY = 'patholab_deleted_default_test_ids_v1';
+export const AUTO_CAPITALIZE_RULE_KEY = 'patholab_autocap_rule_v1';
+export const PERMANENT_NO_AUTO_DELETE_RULE_KEY = 'patholab_rule_no_auto_delete_forever_v1';
+export const PERMANENT_NO_AUTO_DELETE_VALUE = 'NEVER_DELETE_REPORTS_OR_BILLS_FOREVER';
+export const UNLIMITED_SNAPSHOTS_IDB_KEY = 'patholab_unlimited_daily_snapshots_v1';
 
 export const BASE_STORAGE_KEYS = {
   TESTS: 'patholab_tests_master_v1',
@@ -60,6 +72,16 @@ export const STANDALONE_STORAGE_KEYS = [
   PRE_V410_SNAPSHOT_KEY,
   WORKSPACE_PREFS_KEY,
   ARCHIVE_WRITE_LOG_KEY,
+  CUSTOM_SHORTCUT_CATEGORIES_KEY,
+  CUSTOM_DISPLAY_NAMES_KEY,
+  CUSTOM_UNITS_OPTIONS_KEY,
+  SIDEBAR_COLLAPSED_KEY,
+  CBC_TESTS_SYNC_KEY,
+  CBC_PROFILE_SYNC_KEY,
+  KNOWN_DEFAULT_TEST_IDS_KEY,
+  DELETED_DEFAULT_TEST_IDS_KEY,
+  AUTO_CAPITALIZE_RULE_KEY,
+  PERMANENT_NO_AUTO_DELETE_RULE_KEY,
 ] as const;
 
 export const SHADOW_KEYS: string[] = [
@@ -68,6 +90,16 @@ export const SHADOW_KEYS: string[] = [
   'patholab_last_sequential_pid',
   PRE_V410_SNAPSHOT_KEY,
   WORKSPACE_PREFS_KEY,
+  CUSTOM_SHORTCUT_CATEGORIES_KEY,
+  CUSTOM_DISPLAY_NAMES_KEY,
+  CUSTOM_UNITS_OPTIONS_KEY,
+  SIDEBAR_COLLAPSED_KEY,
+  CBC_TESTS_SYNC_KEY,
+  CBC_PROFILE_SYNC_KEY,
+  KNOWN_DEFAULT_TEST_IDS_KEY,
+  DELETED_DEFAULT_TEST_IDS_KEY,
+  AUTO_CAPITALIZE_RULE_KEY,
+  PERMANENT_NO_AUTO_DELETE_RULE_KEY,
 ];
 
 export const IDB_NAME = 'patholab_idb_backup';
@@ -147,10 +179,17 @@ export function getQuarantinedKeys(): Array<{ quarantineKey: string; originalKey
   return out;
 }
 
+let cachedShadowDbPromise: Promise<IDBDatabase | null> | null = null;
+const pendingShadowWrites = new Map<string, string>();
+let shadowFlushTimer: ReturnType<typeof setTimeout> | null = null;
+let shadowUnloadBound = false;
+
 export function openShadowDb(): Promise<IDBDatabase | null> {
-  return new Promise((resolve) => {
+  if (cachedShadowDbPromise) return cachedShadowDbPromise;
+  cachedShadowDbPromise = new Promise((resolve) => {
     try {
       if (typeof indexedDB === 'undefined') {
+        cachedShadowDbPromise = null;
         resolve(null);
         return;
       }
@@ -161,30 +200,74 @@ export function openShadowDb(): Promise<IDBDatabase | null> {
           db.createObjectStore(IDB_STORE);
         }
       };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => resolve(null);
+      req.onsuccess = () => {
+        const db = req.result;
+        db.onversionchange = () => {
+          db.close();
+          cachedShadowDbPromise = null;
+        };
+        db.onclose = () => {
+          cachedShadowDbPromise = null;
+        };
+        resolve(db);
+      };
+      req.onerror = () => {
+        cachedShadowDbPromise = null;
+        resolve(null);
+      };
     } catch {
+      cachedShadowDbPromise = null;
       resolve(null);
     }
   });
+  return cachedShadowDbPromise;
 }
 
-export async function putShadowKey(key: string, val: string): Promise<void> {
+async function flushPendingShadowWrites(): Promise<void> {
+  if (shadowFlushTimer) {
+    clearTimeout(shadowFlushTimer);
+    shadowFlushTimer = null;
+  }
+  if (pendingShadowWrites.size === 0) return;
+  const entries = Array.from(pendingShadowWrites.entries());
+  pendingShadowWrites.clear();
   try {
     const db = await openShadowDb();
     if (!db) return;
     await new Promise<void>((resolve) => {
       const tx = db.transaction(IDB_STORE, 'readwrite');
-      tx.objectStore(IDB_STORE).put(val, key);
-      tx.oncomplete = () => { db.close(); resolve(); };
-      tx.onerror = () => { db.close(); resolve(); };
+      const store = tx.objectStore(IDB_STORE);
+      for (const [k, v] of entries) {
+        store.put(v, k);
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
     });
   } catch {
     // ignore IndexedDB errors cleanly
   }
 }
 
+export async function putShadowKey(key: string, val: string): Promise<void> {
+  pendingShadowWrites.set(key, val);
+  if (!shadowUnloadBound && typeof window !== 'undefined') {
+    shadowUnloadBound = true;
+    const flushNow = () => {
+      if (pendingShadowWrites.size > 0) void flushPendingShadowWrites();
+    };
+    window.addEventListener('beforeunload', flushNow);
+    window.addEventListener('pagehide', flushNow);
+  }
+  if (shadowFlushTimer) return;
+  shadowFlushTimer = setTimeout(() => {
+    void flushPendingShadowWrites();
+  }, 250);
+}
+
 export async function getShadowKey(key: string): Promise<string | null> {
+  if (pendingShadowWrites.has(key)) {
+    return pendingShadowWrites.get(key) ?? null;
+  }
   try {
     const db = await openShadowDb();
     if (!db) return null;
@@ -192,11 +275,9 @@ export async function getShadowKey(key: string): Promise<string | null> {
       const tx = db.transaction(IDB_STORE, 'readonly');
       const req = tx.objectStore(IDB_STORE).get(key);
       req.onsuccess = () => {
-        const res = typeof req.result === 'string' ? req.result : null;
-        db.close();
-        resolve(res);
+        resolve(typeof req.result === 'string' ? req.result : null);
       };
-      req.onerror = () => { db.close(); resolve(null); };
+      req.onerror = () => resolve(null);
     });
   } catch {
     return null;
@@ -204,14 +285,15 @@ export async function getShadowKey(key: string): Promise<string | null> {
 }
 
 export async function deleteShadowKey(key: string): Promise<void> {
+  pendingShadowWrites.delete(key);
   try {
     const db = await openShadowDb();
     if (!db) return;
     await new Promise<void>((resolve) => {
       const tx = db.transaction(IDB_STORE, 'readwrite');
       tx.objectStore(IDB_STORE).delete(key);
-      tx.oncomplete = () => { db.close(); resolve(); };
-      tx.onerror = () => { db.close(); resolve(); };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
     });
   } catch {
     // ignore
@@ -236,8 +318,8 @@ export async function syncAllToShadowVault(): Promise<void> {
         const val = localStorage.getItem(k);
         if (val !== null) store.put(val, k);
       });
-      tx.oncomplete = () => { db.close(); resolve(); };
-      tx.onerror = () => { db.close(); resolve(); };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
     });
   } catch {
     // ignore

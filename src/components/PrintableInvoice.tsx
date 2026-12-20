@@ -294,6 +294,30 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
   const [showResetPrintTip, setShowResetPrintTip] = useState(false);
   const [isExportingBill, setIsExportingBill] = useState(false);
   const [billArchiveToast, setBillArchiveToast] = useState<string | null>(null);
+  const [miniWordToast, setMiniWordToast] = useState<string | null>(null);
+  const miniWordTimerRef = useRef<number | null>(null);
+
+  const showMiniWordAutoSaveToast = (msg: string) => {
+    setMiniWordToast(msg);
+    if (miniWordTimerRef.current) window.clearTimeout(miniWordTimerRef.current);
+    miniWordTimerRef.current = window.setTimeout(() => {
+      setMiniWordToast(null);
+      miniWordTimerRef.current = null;
+    }, 1800);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (miniWordTimerRef.current) window.clearTimeout(miniWordTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!billArchiveToast) return;
+    const t = window.setTimeout(() => setBillArchiveToast(null), 1800);
+    return () => window.clearTimeout(t);
+  }, [billArchiveToast]);
+
   const billPageSettings = useMemo(() => getStoredPrintPageSettings(), []);
 
   const handleResetPrint = () => {
@@ -666,14 +690,14 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
         silentAutoSave: true,
       });
       if (arc.ok) {
-        setBillArchiveToast(
+        showMiniWordAutoSaveToast(
           arc.skippedDuplicate
             ? isMr
-              ? `ℹ️ "${filename}" आधीच सेव्ह केलेले आहे (डुप्लिकेट कॉपी टाळली).`
-              : `ℹ️ "${filename}" is already saved (duplicate skipped).`
+              ? 'ℹ️ Word बिल आधीच ऑटो-सेव्ह आहे'
+              : 'ℹ️ Word bill already auto-saved'
             : isMr
-            ? `✅ Word बिल शांतपणे ऑटो-सेव्ह झाले: ${filename}`
-            : `✅ Exact Word (.docx) bill auto-saved silently: ${filename}`
+            ? '✅ बिल Word मध्ये ऑटो-सेव्ह झाले'
+            : '✅ Bill auto-saved in Word'
         );
       }
     } catch (err) {
@@ -1577,6 +1601,12 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
           >
             ✕
           </button>
+        </div>
+      )}
+
+      {miniWordToast && (
+        <div className="no-print fixed bottom-5 right-5 z-[120] pointer-events-none bg-slate-950/95 text-emerald-300 border border-emerald-500/60 px-3.5 py-2 rounded-lg shadow-xl text-xs font-bold">
+          {miniWordToast}
         </div>
       )}
 

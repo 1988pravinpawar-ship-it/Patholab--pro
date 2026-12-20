@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { APP_VERSION } from '../utils/appVersion';
 import {
   LabSettings,
   DailyBackupSnapshot,
@@ -1034,8 +1035,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <div>
                     <h3 className="font-bold text-[#17324D] text-lg">
                       {isMr
-                        ? '३ क. PathoLab Pro v4.0.0 — ऑटो Word/PDF रिपोर्ट व बिल फोल्डर संग्रह'
-                        : '3C. PathoLab Pro v4.0.0 — Auto Word/PDF Archive & Lazy Folder Setup'}
+                        ? `३ क. PathoLab Pro v${APP_VERSION} — ऑटो Word/PDF रिपोर्ट व बिल फोल्डर संग्रह`
+                        : `3C. PathoLab Pro v${APP_VERSION} — Auto Word/PDF Archive & Lazy Folder Setup`}
                     </h3>
                     <p className="text-sm text-[#4B5563]">
                       {isMr
@@ -1050,7 +1051,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     onClick={() => onOpenGovernance('verification')}
                     className="min-h-[38px] px-3.5 py-1.5 bg-[#17324D] hover:bg-[#102438] text-white text-xs font-bold rounded-xl cursor-pointer"
                   >
-                    {isMr ? 'v4.0.0 चाचणी व Rollback तपासा' : 'Open v4.0.0 Verification & Rollback'}
+                    {isMr ? `v${APP_VERSION} चाचणी व Snapshot तपासा` : `Open v${APP_VERSION} Verification & Snapshot`}
                   </button>
                 )}
               </div>
@@ -1059,8 +1060,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <div className="p-3 bg-[#DCFCE7]/70 border border-emerald-400 rounded-xl text-xs sm:text-sm text-[#166534] font-semibold flex flex-wrap items-center justify-between gap-2">
                   <span>
                     {isMr
-                      ? `🛡️ v3.4.0 जुना डेटा Snapshot सुरक्षित आहे (${preSnap.reportsCount} रिपोर्ट्स, ${preSnap.invoicesCount} बिले, ${preSnap.testsCount} चाचण्या).`
-                      : `🛡️ v3.4.0 Pre-Upgrade Data Snapshot Protected (${preSnap.reportsCount} reports, ${preSnap.invoicesCount} bills, ${preSnap.testsCount} tests).`}
+                      ? `🛡️ डेटा Snapshot सुरक्षित आहे (${preSnap.reportsCount} रिपोर्ट्स, ${preSnap.invoicesCount} बिले, ${preSnap.testsCount} चाचण्या).`
+                      : `🛡️ Data Snapshot Protected (${preSnap.reportsCount} reports, ${preSnap.invoicesCount} bills, ${preSnap.testsCount} tests).`}
                   </span>
                   <span className="font-mono text-xs">{preSnap.checksum.slice(0, 22)}...</span>
                 </div>
@@ -1068,7 +1069,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-sm">
                 <label className="flex items-center justify-between gap-2 bg-[#F8FAFC] p-3 rounded-xl border border-[#D4DEE6] cursor-pointer font-bold">
-                  <span>{isMr ? 'v4.0 ऑटो-सेव्ह चालू' : 'Auto-Archive Active'}</span>
+                  <span>{isMr ? 'ऑटो-सेव्ह चालू' : 'Auto-Archive Active'}</span>
                   <input
                     type="checkbox"
                     checked={pilot.experimentalModeEnabled}

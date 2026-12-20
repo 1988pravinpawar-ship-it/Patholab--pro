@@ -12,7 +12,7 @@ import { fileURLToPath } from 'url';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const APP_VERSION = '4.1.0';
+const APP_VERSION = '4.1.7';
 const GEMINI_MODEL = 'gemini-4-hydrogen';
 
 const app = express();
@@ -56,13 +56,13 @@ function getGeminiClient(): GoogleGenAI | null {
   });
 }
 
-// Live OTA Update Manifest (v4.1.0-Pilot)
+// Live OTA Update Manifest (v4.1.7)
 app.get(['/api/app-update/manifest.json', '/api/app-update/manifest'], (_req, res) => {
   res.json({
     version: APP_VERSION,
     releasedAt: new Date().toISOString().slice(0, 10),
     notes:
-      'PathoLab Pro v4.1.0-Pilot (Experimental) — Adaptive Width/Scale, 1-Screen Entry+Test+Billing, Tab/Enter Lookup, Inline Edit/+/- & 1-Click Classic v4.0 Rollback (100% v4.0.0 Data Preserved).',
+      `PathoLab Pro v${APP_VERSION} — Adaptive Width/Scale, 1-Screen Entry+Test+Billing, Tab/Enter Lookup, Inline Edit/+/- & Auto-Update Support (100% Data Preserved).`,
     offlineBundleUrl: '/api/app-update/offline-bundle',
     offlineHtmlUrl: '/PathoLab_Pro_Win7_Offline.html',
     setupExeUrl: '/PathoLab_Pro_Setup.exe',
@@ -128,7 +128,7 @@ The user runs a pathology laboratory and uses PathoLab Pro on Windows desktop an
 Communicate politely, clearly, and concisely in Marathi (मराठी), Hindi, or English matching the user's language.
 Capabilities:
 1. Pathology guidance: Explain blood test reference ranges, abnormal [H]/[L] findings, and clinical context (CBC, BSL, HbA1c, KFT, LFT, Lipid, Thyroid, Widal, Dengue, Malaria, Urine). Always clarify that clinical correlation by a physician is essential.
-2. Software guidance (v4.1.0-Pilot): Pro v4.1 Unified 1-Screen Entry/Tests/Billing + Results mode & Classic v4.0 3-Stage Workflow, Page Shift buttons, Header/Footer height sliders, Split/DPI Preview, Zero-Double-Deduction Expense Ledger, Doctor Commission Base (after Discount, Direct Cost, Extra Expense & Outsource Cost), and JSON/IndexedDB Backup.`,
+2. Software guidance (v${APP_VERSION}): Unified 1-Screen Entry/Tests/Billing + Results workflow, Page Shift buttons, Header/Footer height sliders, Split/DPI Preview, Zero-Double-Deduction Expense Ledger, Doctor Commission Base (after Discount, Direct Cost, Extra Expense & Outsource Cost), and JSON/IndexedDB Backup.`,
       },
     });
 

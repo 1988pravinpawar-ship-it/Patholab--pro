@@ -31,6 +31,7 @@ import {
   setPendingUpdateNotice,
 } from '../utils/storage';
 import { APP_VERSION, resolveOnlineApiBase, UpdateManifest } from '../utils/appVersion';
+import { flushAllSettingsToPersistentVault } from '../utils/persistentVault';
 
 interface HeaderProps {
   activeTab: string;
@@ -109,6 +110,45 @@ export const Header: React.FC<HeaderProps> = ({
     onUpdateSettings?.({ ...settings, ...patch });
   };
 
+  const formatUpdateErrorMessage = useCallback(
+    (raw?: string) => {
+      const msg = String(raw || '').trim();
+      const lower = msg.toLowerCase();
+      if (
+        lower.includes('404') ||
+        lower.includes('latest.yml') ||
+        lower.includes('cannot find') ||
+        lower.includes('authentication token')
+      ) {
+        return isMr
+          ? 'GitHub Release (latest.yml) सापडली नाही (404). कृपया GitHub Repo "Public" ठेवा आणि Actions मध्ये Release तयार झाल्याची खात्री करा.'
+          : 'GitHub Release (latest.yml) not found (404). Make sure the GitHub repo is Public and the latest Release has finished publishing.';
+      }
+      if (
+        lower.includes('enotfound') ||
+        lower.includes('err_internet_disconnected') ||
+        lower.includes('econnrefused') ||
+        lower.includes('etimedout') ||
+        lower.includes('network')
+      ) {
+        return isMr
+          ? 'इंटरनेट किंवा GitHub सर्व्हरशी संपर्क होऊ शकला नाही. इंटरनेट कनेक्शन तपासा.'
+          : 'Could not reach GitHub update server. Please check your internet connection.';
+      }
+      if (lower.includes('403') || lower.includes('rate limit')) {
+        return isMr
+          ? 'GitHub कडून तात्पुरती मर्यादा आली आहे (403). काही मिनिटांनी पुन्हा प्रयत्न करा.'
+          : 'GitHub rate limit reached (403). Please try again in a few minutes.';
+      }
+      const singleLine = msg.replace(/\s+/g, ' ').split(/Headers:|"content-security-policy"/i)[0].trim();
+      if (!singleLine) {
+        return isMr ? 'अज्ञात अपडेट त्रुटी.' : 'Unknown update error.';
+      }
+      return singleLine.length > 140 ? `${singleLine.slice(0, 140)}…` : singleLine;
+    },
+    [isMr]
+  );
+
   const checkForUpdate = useCallback(
     async (manual = false) => {
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
@@ -165,11 +205,10 @@ export const Header: React.FC<HeaderProps> = ({
               });
             }
           } else if (manual) {
+            const friendly = formatUpdateErrorMessage(res?.message);
             setDownloadBanner({
               ok: false,
-              text: isMr
-                ? `GitHub अपडेट सर्व्हरशी संपर्क होऊ शकला नाही (${res?.message || 'Error'}).`
-                : `Could not reach GitHub update server (${res?.message || 'Error'}).`,
+              text: isMr ? `⚠️ ${friendly}` : `⚠️ ${friendly}`,
             });
           }
         } catch {
@@ -236,7 +275,7 @@ export const Header: React.FC<HeaderProps> = ({
         setIsCheckingUpdate(false);
       }
     },
-    [isMr, settings.onlineServerUrl]
+    [formatUpdateErrorMessage, isMr, settings.onlineServerUrl]
   );
 
   // Subscribe to background GitHub Releases auto-updater events inside Windows Desktop .exe
@@ -271,11 +310,10 @@ export const Header: React.FC<HeaderProps> = ({
           setTimeout(() => setDownloadBanner(null), 4000);
         }
       } else if (payload.status === 'error' && payload.manual) {
+        const friendly = formatUpdateErrorMessage(payload.message);
         setDownloadBanner({
           ok: false,
-          text: isMr
-            ? `⚠️ अपडेट तपासताना त्रुटी: ${payload.message || 'Network error'}`
-            : `⚠️ Update check error: ${payload.message || 'Network error'}`,
+          text: isMr ? `⚠️ ${friendly}` : `⚠️ ${friendly}`,
         });
       }
     });
@@ -294,7 +332,7 @@ export const Header: React.FC<HeaderProps> = ({
     return () => {
       unsubscribe();
     };
-  }, [isMr]);
+  }, [formatUpdateErrorMessage, isMr]);
 
   // Keep Electron background polling toggle synchronized with Settings
   useEffect(() => {
@@ -324,6 +362,10 @@ export const Header: React.FC<HeaderProps> = ({
 
   const handleApplyUpdate = async () => {
     const desktop = getDesktopBridge();
+    flushAllSettingsToPersistentVault({
+      createBackup: true,
+      backupLabel: `pre-update-v${APP_VERSION}`,
+    });
     await createPreUpdateAutoSnapshot();
     setPendingUpdateNotice(APP_VERSION, availableUpdate?.version || desktopUpdateState?.version || 'latest');
 
@@ -788,7 +830,7 @@ export const Header: React.FC<HeaderProps> = ({
                             ? '१-क्लिक Windows Setup.exe'
                             : '1-Click Windows Setup.exe'}
                         </span>
-                        <span className="text-xs bg-white/20 text-white px-1.5 py-0.5 rounded font-mono">v4.1</span>
+                        <span className="text-xs bg-white/20 text-white px-1.5 py-0.5 rounded font-mono">v{APP_VERSION}</span>
                       </div>
                       <div className="text-xs text-teal-100 font-normal">
                         {isMr ? 'Win 7/8/10/11 • डबल-क्लिक इन्स्टॉल' : 'Win 7-11 • Double-click auto-install'}
@@ -896,17 +938,17 @@ export const Header: React.FC<HeaderProps> = ({
 
       {downloadBanner && (
         <div
-          className={`px-4 py-1.5 text-xs font-bold flex items-center justify-center gap-2 border-t ${
+          className={`px-4 py-1.5 text-xs font-bold flex items-start justify-center gap-2 border-t max-h-24 overflow-y-auto ${
             downloadBanner.ok
               ? 'bg-emerald-950/90 text-emerald-200 border-emerald-700'
               : 'bg-rose-950/90 text-rose-200 border-rose-700'
           }`}
         >
-          <span>{downloadBanner.text}</span>
+          <span className="break-words text-center">{downloadBanner.text}</span>
           <button
             type="button"
             onClick={() => setDownloadBanner(null)}
-            className="px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[10px] cursor-pointer"
+            className="shrink-0 px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[10px] cursor-pointer"
           >
             ✕
           </button>
@@ -1151,8 +1193,8 @@ export const Header: React.FC<HeaderProps> = ({
 
               <div className="bg-[#F0FDF4] border border-[#86EFAC] rounded-xl px-3.5 py-2.5 text-xs font-bold text-[#166534]">
                 {isMr
-                  ? 'अपडेट करण्यापूर्वी आपोआप Pre-Update डेटा Snapshot जतन केला जातो.'
-                  : 'An automatic Pre-Update Data Snapshot is saved before restarting.'}
+                  ? '🛡️ अपडेट करण्यापूर्वी सर्व सेटिंग्ज, टेस्ट बदल, प्रोफाईल व रिपोर्ट्स कायमस्वरूपी Disk Vault (PathoLabProVault) मध्ये आपोआप सेव्ह केले जातात.'
+                  : '🛡️ All settings, edited tests, profiles, and reports are auto-saved to the permanent Disk Vault (PathoLabProVault) before updating.'}
               </div>
 
               <div className="flex flex-wrap items-center justify-end gap-2.5 pt-1">

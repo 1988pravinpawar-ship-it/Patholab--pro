@@ -24,10 +24,22 @@ jobs:
 
       - name: Auto-Configure Version & GitHub Auto-Update Feed
         shell: pwsh
+        env:
+          RELEASES_REPO: ${{ vars.RELEASES_REPO }}
+          HAS_RELEASES_TOKEN: ${{ secrets.RELEASES_TOKEN != '' }}
         run: |
           @'
           const fs = require('fs');
-          const repo = process.env.GITHUB_REPOSITORY;
+          const sourceRepo = String(process.env.GITHUB_REPOSITORY || '').trim();
+          const configuredReleasesRepo = String(process.env.RELEASES_REPO || '').trim().replace(/^https?:\/\/github\.com\//i, '').replace(/\.git$/i, '').replace(/^\/+|\/+$/g, '');
+          const targetRepo = configuredReleasesRepo || sourceRepo;
+          if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(targetRepo)) {
+            throw new Error(`Invalid RELEASES_REPO format: "${targetRepo}". Expected "owner/repo".`);
+          }
+          const isCrossRepo = targetRepo.toLowerCase() !== sourceRepo.toLowerCase();
+          if (isCrossRepo && process.env.HAS_RELEASES_TOKEN !== 'true') {
+            throw new Error(`RELEASES_REPO is set to "${targetRepo}", which differs from "${sourceRepo}". Please add repository secret RELEASES_TOKEN (fine-grained token with Contents: Read and write on ${targetRepo}).`);
+          }
           const runNumber = String(process.env.GITHUB_RUN_NUMBER || '1').trim();
           const epkgPath = 'electron/package.json';
           const epkg = JSON.parse(fs.readFileSync(epkgPath, 'utf8'));
@@ -35,7 +47,7 @@ jobs:
           const major = parts[0] || '4';
           const minor = parts[1] || '1';
           const buildVersion = `${major}.${minor}.${runNumber}`;
-          const feedUrl = `https://github.com/${repo}/releases/latest/download/`;
+          const feedUrl = `https://github.com/${targetRepo}/releases/latest/download/`;
 
           epkg.version = buildVersion;
           epkg.build = epkg.build || {};
@@ -52,7 +64,7 @@ jobs:
             ? JSON.parse(fs.readFileSync(cfgPath, 'utf8'))
             : {};
           cfg.autoCheckUpdates = true;
-          cfg.githubRepo = repo;
+          cfg.githubRepo = targetRepo;
           cfg.githubUpdateFeedUrl = feedUrl;
           fs.writeFileSync(cfgPath, JSON.stringify(cfg, null, 2) + '\n');
 
@@ -81,8 +93,10 @@ jobs:
           }
 
           fs.appendFileSync(process.env.GITHUB_ENV, `BUILD_VERSION=${buildVersion}\n`);
+          fs.appendFileSync(process.env.GITHUB_ENV, `RELEASE_REPO=${targetRepo}\n`);
           fs.appendFileSync(process.env.GITHUB_ENV, `UPDATE_FEED_URL=${feedUrl}\n`);
-          console.log('Configured PathoLab Pro Auto-Update build:', { buildVersion, feedUrl });
+          fs.appendFileSync(process.env.GITHUB_ENV, `IS_CROSS_REPO=${isCrossRepo}\n`);
+          console.log('Configured PathoLab Pro Auto-Update build:', { buildVersion, sourceRepo, targetRepo, isCrossRepo, feedUrl });
           '@ | node
 
       - name: Install Root Dependencies & Build Web App
@@ -132,11 +146,13 @@ jobs:
       - name: Publish Latest Release to GitHub Releases (Auto-Update Feed)
         shell: pwsh
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN || github.token }}
         run: |
           $ErrorActionPreference = "Stop"
           $ver = $env:BUILD_VERSION
           $tag = "v$ver"
+          $targetRepo = $env:RELEASE_REPO
+          if (-not $targetRepo) { $targetRepo = $env:GITHUB_REPOSITORY }
           $exeFiles = @(Get-ChildItem "electron/dist-installer/*.exe" | Select-Object -ExpandProperty FullName)
           $blockmapFiles = @(Get-ChildItem "electron/dist-installer/*.blockmap" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName)
           $zipFiles = @(Get-ChildItem "electron/dist-installer/*.zip" | Select-Object -ExpandProperty FullName)
@@ -144,12 +160,16 @@ jobs:
           if ($exeFiles.Count -eq 0) { throw "No .exe installer found in electron/dist-installer" }
           if (-not (Test-Path $ymlFile)) { throw "latest.yml missing in electron/dist-installer" }
 
-          gh release view $tag --json url 2>&1 | Out-Null
+          gh release view $tag --repo $targetRepo --json url 2>&1 | Out-Null
           if ($LASTEXITCODE -ne 0) {
-            gh release create $tag --latest --title "PathoLab Pro v$ver (Win 7-11)" --notes "Automatic OTA update release built from main branch. Installed desktop PCs check releases/latest/download/latest.yml automatically and show a safe update popup (all patient data preserved)."
+            gh release create $tag --repo $targetRepo --latest --title "PathoLab Pro v$ver (Win 7-11)" --notes "Automatic OTA update release for PathoLab Pro. Installed desktop PCs check releases/latest/download/latest.yml automatically and show a safe update popup (all patient data preserved)."
+            if ($LASTEXITCODE -ne 0) {
+              throw "Failed to create release $tag in $targetRepo. Make sure the repository has at least one commit (e.g., Add a README file) and RELEASES_TOKEN has Contents: Read and write permission."
+            }
           }
 
-          $uploadArgs = @($tag) + $exeFiles + $blockmapFiles + $zipFiles + @($ymlFile)
-          gh release upload @uploadArgs --clobber
-          gh release edit $tag --latest
-          Write-Host "Published GitHub Release $tag as Latest! Auto-update feed: $env:UPDATE_FEED_URL"
+          $uploadArgs = @($tag, "--repo", $targetRepo) + $exeFiles + $blockmapFiles + $zipFiles + @($ymlFile) + @("--clobber")
+          gh release upload @uploadArgs
+          if ($LASTEXITCODE -ne 0) { throw "Failed to upload release assets to $targetRepo." }
+          gh release edit $tag --repo $targetRepo --latest
+          Write-Host "Published GitHub Release $tag as Latest to $targetRepo! Auto-update feed: $env:UPDATE_FEED_URL"

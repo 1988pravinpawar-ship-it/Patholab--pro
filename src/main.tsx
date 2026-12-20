@@ -1,7 +1,30 @@
-import React, { Component, ErrorInfo, ReactNode } from 'react';
+import { Component, ErrorInfo, ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
 import './index.css';
+import {
+  hydrateLocalStorageFromDesktopVaultSync,
+  installPersistentVaultAutoSync,
+} from './utils/persistentVault';
+import { installPermanentAutoCapitalizeRule } from './utils/autoCapitalize';
+import {
+  PERMANENT_NO_AUTO_DELETE_RULE_KEY,
+  PERMANENT_NO_AUTO_DELETE_VALUE,
+} from './utils/storageKeys';
+
+// Hydrate 100% of settings, tests, profiles, shortcuts, doctors & reports BEFORE React reads localStorage
+hydrateLocalStorageFromDesktopVaultSync();
+installPersistentVaultAutoSync();
+// Permanently enforce immutable core rule: NO report or bill is EVER auto-deleted
+try {
+  if (typeof localStorage !== 'undefined' && localStorage.getItem(PERMANENT_NO_AUTO_DELETE_RULE_KEY) !== PERMANENT_NO_AUTO_DELETE_VALUE) {
+    localStorage.setItem(PERMANENT_NO_AUTO_DELETE_RULE_KEY, PERMANENT_NO_AUTO_DELETE_VALUE);
+  }
+} catch {
+  // non-fatal
+}
+// Permanently capitalize the first letter of every word typed anywhere in the software
+installPermanentAutoCapitalizeRule();
 
 interface Props {
   children: ReactNode;

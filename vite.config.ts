@@ -88,6 +88,22 @@ export default defineConfig(() => {
     build: {
       target: ['es2015', 'chrome80', 'firefox78', 'edge80'],
       sourcemap: false,
+      rollupOptions: {
+        output: {
+          manualChunks(id) {
+            if (!id.includes('node_modules')) return undefined;
+            if (id.includes('/docx/')) return 'vendor-docx';
+            if (id.includes('/pdf-lib/') || id.includes('/@pdf-lib/')) return 'vendor-pdf';
+            if (id.includes('/recharts/') || id.includes('/d3-')) return 'vendor-charts';
+            if (id.includes('/lucide-react/')) return 'vendor-icons';
+            if (id.includes('/motion/') || id.includes('/framer-motion/')) return 'vendor-motion';
+            if (id.includes('/react/') || id.includes('/react-dom/') || id.includes('/scheduler/')) {
+              return 'vendor-react';
+            }
+            return undefined;
+          },
+        },
+      },
     },
     server: {
       // HMR is disabled in AI Studio preview environment

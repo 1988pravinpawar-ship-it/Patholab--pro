@@ -149,8 +149,225 @@ if (!gotLock) {
   });
 }
 
-function startRendererServer(preferredPort) {
+function getVaultPaths() {
+  const appDataDir = app.getPath('appData');
+  const primaryDir = path.join(appDataDir, 'PathoLabProVault');
+  const primaryFile = path.join(primaryDir, 'patholab-vault.json');
+  const backupDir = path.join(primaryDir, 'backups');
+  const mirrorFile = path.join(app.getPath('userData'), 'patholab-vault.json');
+  return { primaryDir, primaryFile, backupDir, mirrorFile };
+}
+
+function readVaultFileSafe(filePath) {
+  try {
+    if (!fs.existsSync(filePath)) return null;
+    const raw = fs.readFileSync(filePath, 'utf8');
+    if (!raw || raw.trim().length < 2) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && parsed.entries && typeof parsed.entries === 'object') {
+      return parsed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function loadVaultFromDisk() {
+  const { primaryFile, mirrorFile, backupDir } = getVaultPaths();
+  let vault = readVaultFileSafe(primaryFile);
+  if (!vault) {
+    vault = readVaultFileSafe(mirrorFile);
+  }
+  if (!vault && fs.existsSync(backupDir)) {
+    try {
+      const snaps = fs
+        .readdirSync(backupDir)
+        .filter((f) => f.endsWith('.json'))
+        .sort()
+        .reverse();
+      for (const name of snaps) {
+        const candidate = readVaultFileSafe(path.join(backupDir, name));
+        if (candidate) {
+          vault = candidate;
+          break;
+        }
+      }
+    } catch {
+      // ignore backup scan errors
+    }
+  }
+  if (!vault) {
+    return {
+      schemaVersion: 1,
+      meta: {
+        lastAppVersion: app.getVersion(),
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      },
+      entries: {},
+    };
+  }
+  return {
+    schemaVersion: 1,
+    meta: vault.meta && typeof vault.meta === 'object' ? vault.meta : {},
+    entries: vault.entries && typeof vault.entries === 'object' ? vault.entries : {},
+  };
+}
+
+function createVaultBackupSnapshot(label) {
+  try {
+    const { primaryFile, backupDir } = getVaultPaths();
+    if (!fs.existsSync(primaryFile)) return { ok: false, reason: 'NO_VAULT' };
+    fs.mkdirSync(backupDir, { recursive: true });
+    const safeLabel = String(label || 'auto').replace(/[^a-zA-Z0-9._-]+/g, '_').slice(0, 48);
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const snapPath = path.join(backupDir, `${safeLabel}-${stamp}.json`);
+    const raw = fs.readFileSync(primaryFile);
+    if (raw.length > 2) {
+      writeFileAtomicSafe(snapPath, raw);
+    }
+    // IMMUTABLE RULE: Never auto-delete historical backup snapshots from PC disk.
+    return { ok: true, snapPath };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'BACKUP_FAILED' };
+  }
+}
+
+function isProtectedNonEmptyKey(key) {
+  return (
+    key.endsWith('patholab_settings_v1') ||
+    key.endsWith('patholab_tests_master_v1') ||
+    key.endsWith('patholab_patient_reports_v1') ||
+    key.endsWith('patholab_profile_packages_v1') ||
+    key.endsWith('patholab_doctor_profiles_v1') ||
+    key.endsWith('patholab_doctors_list_v1') ||
+    key.endsWith('patholab_invoices_v1') ||
+    key.endsWith('patholab_recycle_bin_v1') ||
+    key.endsWith('patholab_rule_no_auto_delete_forever_v1')
+  );
+}
+
+function isPersistableVaultKey(key) {
+  if (!key || typeof key !== 'string') return false;
+  if (key.startsWith('patholab_corrupt_quarantine_')) return false;
+  if (key === 'patholab_restore_wal_v1') return false;
+  if (key === 'patholab_pre_restore_snapshot_fallback_v1') return false;
+  return key.startsWith('patholab_') || key.includes('__patholab_');
+}
+
+function saveVaultToDisk(incomingEntries, options = {}) {
+  const { primaryFile, mirrorFile } = getVaultPaths();
+  const current = loadVaultFromDisk();
+  const merged = { ...current.entries };
+  const allowOverwriteEmpty = Boolean(options?.allowOverwriteEmpty);
+  let changed = false;
+
+  if (incomingEntries && typeof incomingEntries === 'object') {
+    for (const [k, v] of Object.entries(incomingEntries)) {
+      if (!isPersistableVaultKey(k) || typeof v !== 'string') continue;
+      const existing = merged[k];
+      // Anti-wipe guard: never replace non-empty saved data with empty arrays/objects during automatic sync
+      if (
+        !allowOverwriteEmpty &&
+        typeof existing === 'string' &&
+        existing.length > 10 &&
+        (v === '' || v === '[]' || v === '{}') &&
+        isProtectedNonEmptyKey(k)
+      ) {
+        continue;
+      }
+      // Never replace real reports with factory demo report automatically
+      if (
+        !allowOverwriteEmpty &&
+        k.endsWith('patholab_patient_reports_v1') &&
+        typeof existing === 'string' &&
+        existing.length > 20 &&
+        !existing.includes('rep-demo-001') &&
+        v.includes('rep-demo-001')
+      ) {
+        continue;
+      }
+      if (merged[k] !== v) {
+        merged[k] = v;
+        changed = true;
+      }
+    }
+  }
+
+  // Permanently lock immutable basic build rule inside PC Disk Vault
+  if (merged.patholab_rule_no_auto_delete_forever_v1 !== 'NEVER_DELETE_REPORTS_OR_BILLS_FOREVER') {
+    merged.patholab_rule_no_auto_delete_forever_v1 = 'NEVER_DELETE_REPORTS_OR_BILLS_FOREVER';
+    changed = true;
+  }
+
+  const curVer = app.getVersion();
+  const prevVer = String(current.meta?.lastAppVersion || '');
+  const versionChanged = Boolean(prevVer && prevVer !== curVer);
+  if (versionChanged && Object.keys(current.entries).length > 0) {
+    createVaultBackupSnapshot(`pre-upgrade-from-v${prevVer}`);
+  }
+
+  if (options?.createBackup && Object.keys(merged).length > 0) {
+    createVaultBackupSnapshot(options?.backupLabel || `pre-update-v${curVer}`);
+  }
+
+  if (changed || versionChanged || !fs.existsSync(primaryFile)) {
+    const nextPayload = {
+      schemaVersion: 1,
+      meta: {
+        ...current.meta,
+        lastAppVersion: curVer,
+        updatedAt: new Date().toISOString(),
+        keyCount: Object.keys(merged).length,
+      },
+      entries: merged,
+    };
+    const buf = Buffer.from(JSON.stringify(nextPayload), 'utf8');
+    writeFileAtomicSafe(primaryFile, buf);
+    try {
+      writeFileAtomicSafe(mirrorFile, buf);
+    } catch {
+      // mirror is secondary best-effort
+    }
+    if (options?.createBackup && !changed) {
+      createVaultBackupSnapshot(options?.backupLabel || `pre-update-v${curVer}`);
+    }
+  }
+
+  return {
+    ok: true,
+    vaultPath: primaryFile,
+    keyCount: Object.keys(merged).length,
+    changed,
+  };
+}
+
+function getVaultInfoSafe() {
+  const { primaryFile, backupDir } = getVaultPaths();
+  const vault = loadVaultFromDisk();
+  let backupCount = 0;
+  try {
+    if (fs.existsSync(backupDir)) {
+      backupCount = fs.readdirSync(backupDir).filter((f) => f.endsWith('.json')).length;
+    }
+  } catch {
+    backupCount = 0;
+  }
+  return {
+    ok: true,
+    vaultPath: primaryFile,
+    backupDir,
+    backupCount,
+    keyCount: Object.keys(vault.entries).length,
+    lastAppVersion: vault.meta?.lastAppVersion || app.getVersion(),
+    updatedAt: vault.meta?.updatedAt || null,
+  };
+}
+
+function startRendererServer(preferredPort, retryCount = 0) {
   const rendererDir = path.join(__dirname, 'renderer');
+  const FALLBACK_PORTS = [45821, 45822, 45823, 45824, 45825];
   return new Promise((resolve, reject) => {
     const server = http.createServer((req, res) => {
       const reqUrl = (req.url || '/').split('?')[0];
@@ -176,8 +393,16 @@ function startRendererServer(preferredPort) {
     });
 
     server.once('error', (err) => {
-      if (preferredPort !== 0 && err.code === 'EADDRINUSE') {
-        startRendererServer(0).then(resolve).catch(reject);
+      if (err.code === 'EADDRINUSE' && preferredPort !== 0) {
+        // During update restarts the previous instance may hold 45821 briefly; retry before switching port
+        if (retryCount < 6 && preferredPort === (config.preferFixedLoopbackPort || 45821)) {
+          setTimeout(() => {
+            startRendererServer(preferredPort, retryCount + 1).then(resolve).catch(reject);
+          }, 300);
+          return;
+        }
+        const nextPort = FALLBACK_PORTS.find((p) => p > preferredPort) || 0;
+        startRendererServer(nextPort, 0).then(resolve).catch(reject);
       } else {
         reject(err);
       }
@@ -249,6 +474,24 @@ function getEffectiveUpdateFeedUrl() {
     return `https://github.com/${repo}/releases/latest/download/`;
   }
   return '';
+}
+
+function summarizeUpdaterError(err) {
+  const raw = String(err?.message || err || 'Update check error').replace(/\s+/g, ' ').trim();
+  const lower = raw.toLowerCase();
+  if (lower.includes('404') || lower.includes('latest.yml') || lower.includes('authentication token')) {
+    return 'GitHub Release (latest.yml) not found (404). Make sure the repository is Public and the latest release is published.';
+  }
+  if (
+    lower.includes('enotfound') ||
+    lower.includes('err_internet_disconnected') ||
+    lower.includes('econnrefused') ||
+    lower.includes('etimedout')
+  ) {
+    return 'Could not reach GitHub update server. Please check your internet connection.';
+  }
+  const clean = raw.split(/Headers:|"content-security-policy"/i)[0].trim();
+  return clean.length > 180 ? `${clean.slice(0, 180)}…` : clean || 'Update check error';
 }
 
 function runSilentUpdateCheck() {
@@ -339,7 +582,7 @@ function initAutoUpdater() {
     sendUpdateStatus({
       status: 'error',
       manual: isManualUpdateCheck,
-      message: err?.message || 'Update check error',
+      message: summarizeUpdaterError(err),
     });
     isManualUpdateCheck = false;
   });
@@ -387,19 +630,67 @@ ipcMain.handle('patholab:check-updates', async () => {
     return {
       status: 'error',
       currentVersion: app.getVersion(),
-      message: err?.message || 'Could not reach GitHub update server',
+      message: summarizeUpdaterError(err),
     };
   }
 });
 
 ipcMain.handle('patholab:install-update', () => {
   if (autoUpdater && app.isPackaged) {
+    createVaultBackupSnapshot(`pre-update-v${app.getVersion()}`);
     setImmediate(() => {
       autoUpdater.quitAndInstall(false, true);
     });
     return true;
   }
   return false;
+});
+
+ipcMain.on('patholab:load-vault-sync', (event) => {
+  try {
+    const vault = loadVaultFromDisk();
+    const prevVer = String(vault.meta?.lastAppVersion || '');
+    const curVer = app.getVersion();
+    if (prevVer && prevVer !== curVer && Object.keys(vault.entries).length > 0) {
+      createVaultBackupSnapshot(`pre-upgrade-from-v${prevVer}`);
+    }
+    event.returnValue = {
+      ok: true,
+      entries: vault.entries,
+      meta: vault.meta,
+      vaultPath: getVaultPaths().primaryFile,
+    };
+  } catch (err) {
+    event.returnValue = { ok: false, entries: {}, error: err?.message || 'VAULT_READ_FAILED' };
+  }
+});
+
+ipcMain.handle('patholab:save-vault', (_event, payload) => {
+  try {
+    const entries = payload && typeof payload === 'object' && payload.entries ? payload.entries : payload;
+    const options = payload && typeof payload === 'object' && payload.options ? payload.options : {};
+    return saveVaultToDisk(entries, options);
+  } catch (err) {
+    return { ok: false, error: err?.message || 'VAULT_SAVE_FAILED' };
+  }
+});
+
+ipcMain.on('patholab:flush-vault-sync', (event, payload) => {
+  try {
+    const entries = payload && typeof payload === 'object' && payload.entries ? payload.entries : payload;
+    const options = payload && typeof payload === 'object' && payload.options ? payload.options : {};
+    event.returnValue = saveVaultToDisk(entries, options);
+  } catch (err) {
+    event.returnValue = { ok: false, error: err?.message || 'VAULT_FLUSH_FAILED' };
+  }
+});
+
+ipcMain.handle('patholab:get-vault-info', () => {
+  try {
+    return getVaultInfoSafe();
+  } catch (err) {
+    return { ok: false, error: err?.message || 'VAULT_INFO_FAILED' };
+  }
 });
 
 ipcMain.handle('patholab:set-auto-check-updates', (_event, enabled) => {
@@ -493,6 +784,14 @@ app.whenReady().then(async () => {
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
+});
+
+app.on('before-quit', () => {
+  try {
+    createVaultBackupSnapshot(`session-exit-v${app.getVersion()}`);
+  } catch {
+    // non-fatal
+  }
 });
 
 app.on('window-all-closed', () => {

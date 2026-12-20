@@ -118,8 +118,8 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
       time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       engine: typeof navigator !== 'undefined' && navigator.onLine ? 'Online Gemini AI' : 'Offline Engine',
       text: isMr
-        ? 'नमस्कार! मी PathoLab Pro v4.1 AI मदतनीस आहे. ऑनलाइन Gemini AI व समृद्ध ऑफलाइन क्लिनिकल/सॉफ्टवेअर ज्ञान दोन्ही सक्रिय आहेत — तुम्ही CBC, शुगर, LFT, KFT, थायरॉईड, PDF/WhatsApp रिपोर्ट, स्क्रीन झूम/अक्षर साईझ, पेज शिफ्ट, बिलिंग नियम किंवा कोणताही प्रश्न विचारू शकता.'
-        : 'Hello! I am the PathoLab Pro v4.1 AI Assistant with Online Gemini AI + Rich Offline Clinical/Software Knowledge. Ask about CBC/LFT/KFT/Diabetes/Thyroid ranges, zoom/font controls, page shifts, PDF/WhatsApp reports, billing math, or hotkeys.',
+        ? `नमस्कार! मी PathoLab Pro v${APP_VERSION} AI मदतनीस आहे. ऑनलाइन Gemini AI व समृद्ध ऑफलाइन क्लिनिकल/सॉफ्टवेअर ज्ञान दोन्ही सक्रिय आहेत — तुम्ही CBC, शुगर, LFT, KFT, थायरॉईड, PDF/WhatsApp रिपोर्ट, स्क्रीन झूम/अक्षर साईझ, पेज शिफ्ट, बिलिंग नियम किंवा कोणताही प्रश्न विचारू शकता.`
+        : `Hello! I am the PathoLab Pro v${APP_VERSION} AI Assistant with Online Gemini AI + Rich Offline Clinical/Software Knowledge. Ask about CBC/LFT/KFT/Diabetes/Thyroid ranges, zoom/font controls, page shifts, PDF/WhatsApp reports, billing math, or hotkeys.`,
     },
   ]);
 

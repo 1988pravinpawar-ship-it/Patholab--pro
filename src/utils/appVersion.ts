@@ -1,4 +1,4 @@
-export const APP_VERSION = '4.1.0';
+export const APP_VERSION = '4.1.7';
 export const PREVIOUS_STABLE_VERSION = '4.0.0';
 export const LEGACY_BASELINE_VERSION = '3.4.0';
 

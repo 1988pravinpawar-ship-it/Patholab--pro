@@ -29,6 +29,22 @@ contextBridge.exposeInMainWorld('patholabDesktop', {
   selectArchiveFolder: () => ipcRenderer.invoke('patholab:select-archive-folder'),
   saveDocumentAtomic: (payload) => ipcRenderer.invoke('patholab:save-document-atomic', payload),
   openArchiveFolder: (folderPath) => ipcRenderer.invoke('patholab:open-archive-folder', folderPath),
+  loadPersistentVaultSync: () => {
+    try {
+      return ipcRenderer.sendSync('patholab:load-vault-sync');
+    } catch {
+      return { ok: false, entries: {} };
+    }
+  },
+  savePersistentVault: (entries, options) => ipcRenderer.invoke('patholab:save-vault', { entries, options }),
+  flushPersistentVaultSync: (entries, options) => {
+    try {
+      return ipcRenderer.sendSync('patholab:flush-vault-sync', { entries, options });
+    } catch {
+      return { ok: false };
+    }
+  },
+  getPersistentVaultInfo: () => ipcRenderer.invoke('patholab:get-vault-info'),
   onUpdateStatus: (callback) => {
     if (typeof callback !== 'function') return () => {};
     const listener = (_event, data) => callback(data);

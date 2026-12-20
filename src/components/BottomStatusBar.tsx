@@ -10,6 +10,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { getStorageMetrics } from '../utils/storage';
+import { APP_VERSION } from '../utils/appVersion';
 
 interface BottomStatusBarProps {
   pendingReportsCount: number;
@@ -33,7 +34,13 @@ export const BottomStatusBar: React.FC<BottomStatusBarProps> = ({
   onOpenGovernance,
 }) => {
   const isMr = language === 'mr';
-  const metrics = getStorageMetrics();
+  const [metrics, setMetrics] = React.useState(() => getStorageMetrics());
+  React.useEffect(() => {
+    const id = window.setInterval(() => {
+      setMetrics(getStorageMetrics());
+    }, 15_000);
+    return () => window.clearInterval(id);
+  }, []);
 
   return (
     <footer
@@ -163,7 +170,7 @@ export const BottomStatusBar: React.FC<BottomStatusBarProps> = ({
           </button>
         )}
         <span className="px-2 py-0.5 rounded bg-[#17324D] text-teal-200 border border-[#2B4C6F] font-mono font-bold text-xs">
-          v4.1
+          v{APP_VERSION}
         </span>
       </div>
     </footer>

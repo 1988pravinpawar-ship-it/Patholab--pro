@@ -44,7 +44,11 @@ import {
   resolvePdfCssFontStack,
 } from '../utils/pdfReportGenerator';
 import { generateWordReportDocx } from '../utils/wordReportGenerator';
-import { markAutoSavedLogicalKey, saveDocumentLazilyToArchive } from '../utils/documentArchive';
+import {
+  autoArchiveReportAndBillWordOnPrint,
+  markAutoSavedLogicalKey,
+  saveDocumentLazilyToArchive,
+} from '../utils/documentArchive';
 import { buildPatientDocumentFilename, computeReportLogicalSignature } from '../utils/documentFilename';
 import { formatResultMatchingRange } from '../utils/numberFormat';
 import { localizeText } from '../utils/englishText';
@@ -180,7 +184,30 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
   const [waShareLink, setWaShareLink] = useState<string | null>(null);
   const [waShareMessage, setWaShareMessage] = useState<string>('');
   const [deliveryToast, setDeliveryToast] = useState<string | null>(null);
+  const [miniWordToast, setMiniWordToast] = useState<string | null>(null);
+  const miniWordTimerRef = useRef<number | null>(null);
   const [showPrintResetBat, setShowPrintResetBat] = useState(false);
+
+  const showMiniWordAutoSaveToast = (msg: string) => {
+    setMiniWordToast(msg);
+    if (miniWordTimerRef.current) window.clearTimeout(miniWordTimerRef.current);
+    miniWordTimerRef.current = window.setTimeout(() => {
+      setMiniWordToast(null);
+      miniWordTimerRef.current = null;
+    }, 1800);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (miniWordTimerRef.current) window.clearTimeout(miniWordTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!deliveryToast || waShareLink || showPrintResetBat) return;
+    const t = window.setTimeout(() => setDeliveryToast(null), 1800);
+    return () => window.clearTimeout(t);
+  }, [deliveryToast, waShareLink, showPrintResetBat]);
   const [isExportingPdf, setIsExportingPdf] = useState(false);
   const [isExportingDocx, setIsExportingDocx] = useState(false);
   const patientAgeYears = useMemo(
@@ -294,14 +321,7 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
 
   const autoSaveExactReportWordOnPrint = async () => {
     try {
-      const dedupeKey = computeReportLogicalSignature({
-        report,
-        pageConfig,
-        reportStatus: reportStatus || 'Approved',
-        isDuplicateCopy,
-        kind: 'docx',
-      });
-      const { bytes, filename } = await generateWordReportDocx({
+      const res = await autoArchiveReportAndBillWordOnPrint({
         report,
         settings,
         testMasters,
@@ -316,26 +336,27 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
         pathologistName,
         pathologistDegree,
       });
-      const arc = await saveDocumentLazilyToArchive({
-        settings,
-        dateStr: patient.reportDate || patient.sampleCollectionDate,
-        filename,
-        bytes,
-        kind: 'report-docx',
-        allowBrowserDownloadFallback: true,
-        dedupeKey,
-        silentAutoSave: true,
-      });
-      if (arc.ok) {
-        setDeliveryToast(
-          arc.skippedDuplicate
-            ? isMr
-              ? `ℹ️ "${filename}" आधीच सेव्ह केलेले आहे (डुप्लिकेट कॉपी टाळली).`
-              : `ℹ️ "${filename}" is already saved (duplicate skipped).`
-            : isMr
-            ? `✅ Word फाईल शांतपणे ऑटो-सेव्ह झाली: ${filename}`
-            : `✅ Word report auto-saved silently: ${filename}`
-        );
+      if (res.reportSaved || res.billSaved) {
+        const bothAlready =
+          (!res.reportSaved || res.reportSkippedDuplicate) &&
+          (!res.billSaved || res.billSkippedDuplicate);
+        if (bothAlready) {
+          showMiniWordAutoSaveToast(
+            isMr ? 'ℹ️ Word फाईल आधीच ऑटो-सेव्ह आहे' : 'ℹ️ Word file already auto-saved'
+          );
+        } else if (res.reportSaved && res.billSaved) {
+          showMiniWordAutoSaveToast(
+            isMr ? '✅ रिपोर्ट व बिल Word मध्ये ऑटो-सेव्ह झाले' : '✅ Report & Bill auto-saved in Word'
+          );
+        } else if (res.reportSaved) {
+          showMiniWordAutoSaveToast(
+            isMr ? '✅ रिपोर्ट Word मध्ये ऑटो-सेव्ह झाला' : '✅ Report auto-saved in Word'
+          );
+        } else {
+          showMiniWordAutoSaveToast(
+            isMr ? '✅ बिल Word मध्ये ऑटो-सेव्ह झाले' : '✅ Bill auto-saved in Word'
+          );
+        }
       }
     } catch (err) {
       console.warn('Auto-save Word on report print skipped:', err);
@@ -1058,6 +1079,12 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
             </button>
           </div>
         </div>
+
+        {miniWordToast && (
+          <div className="no-print fixed bottom-5 right-5 z-[120] pointer-events-none bg-slate-950/95 text-emerald-300 border border-emerald-500/60 px-3.5 py-2 rounded-lg shadow-xl text-xs font-bold">
+            {miniWordToast}
+          </div>
+        )}
 
         {(deliveryToast || waShareLink || showPrintResetBat) && (
           <div className="bg-[#DCFCE7] border border-emerald-400 text-[#166534] px-4 py-2.5 rounded-xl text-sm font-bold flex flex-wrap items-center justify-between gap-2">
@@ -2257,15 +2284,21 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
 
               {/* 4-Column Results Table + Inline Per-Row ↑ / ↓ Page Shift Buttons */}
               {(() => {
-                const wName = pageConfig.testNameColWidthPct || 42;
-                const wRes = pageConfig.resultColWidthPct || 16;
-                const wUnit = pageConfig.unitColWidthPct || 15;
-                const wRange = pageConfig.rangeColWidthPct || 27;
+                const rawName = pageConfig.testNameColWidthPct || 27;
+                const rawRes = pageConfig.resultColWidthPct || 29;
+                const rawUnit = pageConfig.unitColWidthPct || 11;
+                const rawRange = pageConfig.rangeColWidthPct || 33;
+                const isLegacyCramped =
+                  rawName === 42 && rawRes === 16 && rawUnit === 15 && rawRange === 27;
+                const wName = isLegacyCramped ? 27 : rawName;
+                const wRes = isLegacyCramped ? 29 : rawRes;
+                const wUnit = isLegacyCramped ? 11 : rawUnit;
+                const wRange = isLegacyCramped ? 33 : rawRange;
                 const wSum = Math.max(1, wName + wRes + wUnit + wRange);
                 const pctName = Math.round((wName / wSum) * 100);
                 const pctRes = Math.round((wRes / wSum) * 100);
                 const pctUnit = Math.round((wUnit / wSum) * 100);
-                const pctRange = Math.max(12, 100 - pctName - pctRes - pctUnit);
+                const pctRange = Math.max(20, 100 - pctName - pctRes - pctUnit);
 
                 return (
                   <div className="mb-3">
@@ -2392,44 +2425,71 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                                         )}
                                       </td>
 
-                                      <td
-                                        className={`${
-                                          page.isTightened ? 'py-[1px]' : 'py-0.5'
-                                        } px-1 align-top text-left ${
-                                          isAbnormal ? 'font-black text-black' : 'font-normal text-[#111827]'
-                                        }`}
-                                        style={
-                                          isAbnormal
-                                            ? { fontWeight: 900, color: '#000000' }
-                                            : { fontWeight: 400, color: '#111827' }
-                                        }
-                                      >
-                                        <span className="whitespace-pre-wrap break-words">
-                                          {test.result
-                                            ? formatResultMatchingRange(test.result, displayRange)
-                                            : '-'}
-                                        </span>
-                                        {flagSymbol && (
-                                          <span
-                                            className="ml-1.5 font-medium"
-                                            style={{ fontWeight: 500, color: '#64748B', fontSize: '0.86em' }}
-                                          >
-                                            {flagSymbol}
-                                          </span>
-                                        )}
-                                      </td>
+                                      {(() => {
+                                        const formattedRes = test.result
+                                          ? formatResultMatchingRange(test.result, displayRange)
+                                          : '-';
+                                        const hasUnit = Boolean(test.unit && test.unit.trim() && test.unit.trim() !== '-');
+                                        const isQualitativeNoUnit =
+                                          !hasUnit &&
+                                          (isNaN(Number(String(formattedRes).replace(/,/g, '').trim())) ||
+                                            String(formattedRes).length > 12);
+                                        const hasManualNewline = String(formattedRes).includes('\n');
+                                        const shouldStaySingleLine =
+                                          !hasManualNewline &&
+                                          String(formattedRes).trim().length <= (isQualitativeNoUnit ? 42 : 28) &&
+                                          pageConfig.pageSize !== 'A5';
 
-                                      <td
-                                        className={`${
-                                          page.isTightened ? 'py-[1px]' : 'py-0.5'
-                                        } px-1 align-top font-normal text-[#111827] break-words`}
-                                      >
-                                        {test.unit && test.unit !== '-'
-                                          ? test.unit
-                                          : test.testId.startsWith('cbc-pbs')
-                                          ? ''
-                                          : '-'}
-                                      </td>
+                                        return (
+                                          <>
+                                            <td
+                                              colSpan={isQualitativeNoUnit ? 2 : 1}
+                                              className={`${
+                                                page.isTightened ? 'py-[1px]' : 'py-0.5'
+                                              } px-1 align-top text-left ${
+                                                isAbnormal ? 'font-black text-black' : 'font-normal text-[#111827]'
+                                              }`}
+                                              style={
+                                                isAbnormal
+                                                  ? { fontWeight: 900, color: '#000000' }
+                                                  : { fontWeight: 400, color: '#111827' }
+                                              }
+                                            >
+                                              <span
+                                                className={
+                                                  shouldStaySingleLine
+                                                    ? 'whitespace-nowrap'
+                                                    : 'whitespace-pre-wrap break-words'
+                                                }
+                                              >
+                                                {formattedRes}
+                                              </span>
+                                              {flagSymbol && (
+                                                <span
+                                                  className="ml-1.5 font-medium whitespace-nowrap"
+                                                  style={{ fontWeight: 500, color: '#64748B', fontSize: '0.86em' }}
+                                                >
+                                                  {flagSymbol}
+                                                </span>
+                                              )}
+                                            </td>
+
+                                            {!isQualitativeNoUnit && (
+                                              <td
+                                                className={`${
+                                                  page.isTightened ? 'py-[1px]' : 'py-0.5'
+                                                } px-1 align-top font-normal text-[#111827] break-words`}
+                                              >
+                                                {hasUnit
+                                                  ? test.unit
+                                                  : test.testId.startsWith('cbc-pbs')
+                                                  ? ''
+                                                  : '-'}
+                                              </td>
+                                            )}
+                                          </>
+                                        );
+                                      })()}
 
                                       <td
                                         className={`${
@@ -2437,7 +2497,17 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                                         } px-1 align-top font-normal text-black break-words`}
                                       >
                                         <div className="flex items-start justify-between gap-1">
-                                          <span className="flex-1 min-w-0 break-words">
+                                          <span
+                                            className={`flex-1 min-w-0 ${
+                                              !(test.normalRangeBlank || master?.normalRangeBlank) &&
+                                              displayRange &&
+                                              !displayRange.includes('\n') &&
+                                              displayRange.trim().length <= 30 &&
+                                              pageConfig.pageSize !== 'A5'
+                                                ? 'whitespace-nowrap'
+                                                : 'whitespace-pre-wrap break-words'
+                                            }`}
+                                          >
                                             {test.normalRangeBlank || master?.normalRangeBlank
                                               ? ''
                                               : displayRange || '-'}

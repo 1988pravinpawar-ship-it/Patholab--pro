@@ -5,7 +5,7 @@ import {
   PrintPageSettings,
   TestParameter,
 } from '../types/pathology';
-import { ARCHIVE_WRITE_LOG_KEY, BASE_STORAGE_KEYS, IDB_NAME, IDB_STORE, resolveTenantStorageKey } from './storageKeys';
+import { ARCHIVE_WRITE_LOG_KEY, BASE_STORAGE_KEYS, IDB_STORE, openShadowDb, resolveTenantStorageKey } from './storageKeys';
 import {
   getStoredBillPageSettings,
   getStoredPrintPageSettings,
@@ -14,8 +14,6 @@ import {
   syncInvoiceFromReport,
 } from './storage';
 import { paginateReportResults } from './reportPagination';
-import { generateInvoicePdf, generateVectorPdfReport, mergePdfDocuments } from './pdfReportGenerator';
-import { generateWordBillDocx, generateWordReportDocx } from './wordReportGenerator';
 import { getBillShortTestName } from './testDisplay';
 import { computeBillLogicalSignature, computeReportLogicalSignature } from './documentFilename';
 
@@ -181,28 +179,13 @@ function appendArchiveWriteLog(entry: ArchiveWriteLogEntry): void {
 
 async function storeBrowserDirHandle(handle: unknown): Promise<void> {
   try {
-    if (typeof indexedDB === 'undefined') return;
-    const req = indexedDB.open(IDB_NAME, 1);
+    const db = await openShadowDb();
+    if (!db) return;
     await new Promise<void>((resolve) => {
-      req.onupgradeneeded = () => {
-        if (!req.result.objectStoreNames.contains(IDB_STORE)) {
-          req.result.createObjectStore(IDB_STORE);
-        }
-      };
-      req.onsuccess = () => {
-        const db = req.result;
-        const tx = db.transaction(IDB_STORE, 'readwrite');
-        tx.objectStore(IDB_STORE).put(handle, ARCHIVE_DIR_HANDLE_IDB_KEY);
-        tx.oncomplete = () => {
-          db.close();
-          resolve();
-        };
-        tx.onerror = () => {
-          db.close();
-          resolve();
-        };
-      };
-      req.onerror = () => resolve();
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      tx.objectStore(IDB_STORE).put(handle, ARCHIVE_DIR_HANDLE_IDB_KEY);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
     });
   } catch {
     // ignore
@@ -211,29 +194,13 @@ async function storeBrowserDirHandle(handle: unknown): Promise<void> {
 
 export async function getStoredBrowserDirHandle(): Promise<any | null> {
   try {
-    if (typeof indexedDB === 'undefined') return null;
-    const req = indexedDB.open(IDB_NAME, 1);
+    const db = await openShadowDb();
+    if (!db) return null;
     return await new Promise<any | null>((resolve) => {
-      req.onupgradeneeded = () => {
-        if (!req.result.objectStoreNames.contains(IDB_STORE)) {
-          req.result.createObjectStore(IDB_STORE);
-        }
-      };
-      req.onsuccess = () => {
-        const db = req.result;
-        const tx = db.transaction(IDB_STORE, 'readonly');
-        const getReq = tx.objectStore(IDB_STORE).get(ARCHIVE_DIR_HANDLE_IDB_KEY);
-        getReq.onsuccess = () => {
-          const val = getReq.result || null;
-          db.close();
-          resolve(val);
-        };
-        getReq.onerror = () => {
-          db.close();
-          resolve(null);
-        };
-      };
-      req.onerror = () => resolve(null);
+      const tx = db.transaction(IDB_STORE, 'readonly');
+      const getReq = tx.objectStore(IDB_STORE).get(ARCHIVE_DIR_HANDLE_IDB_KEY);
+      getReq.onsuccess = () => resolve(getReq.result || null);
+      getReq.onerror = () => resolve(null);
     });
   } catch {
     return null;
@@ -570,12 +537,27 @@ export async function autoArchivePatientDocuments(params: {
     allowBrowserPdfDownload: allowBrowserPdfDownloadOverride,
   } = params;
   const pilot = settings.v4PilotConfig;
+  const pilotActive = pilot ? pilot.experimentalModeEnabled !== false : true;
+  const effectiveFormat = pilot?.autoSaveFormat || 'both';
   const pdfDailyEnabled = settings.autoPdfBackupDaily !== false;
-  const allowWord = Boolean(pilot?.experimentalModeEnabled && pilot?.autoSaveWordReport && (pilot.autoSaveFormat === 'docx' || pilot.autoSaveFormat === 'both'));
-  const allowPdf = Boolean(
-    pdfDailyEnabled || (pilot?.experimentalModeEnabled && pilot?.autoSavePdfReport && (pilot.autoSaveFormat === 'pdf' || pilot.autoSaveFormat === 'both'))
+  const allowWord = Boolean(
+    pilotActive &&
+      (pilot?.autoSaveWordReport !== false) &&
+      (effectiveFormat === 'docx' || effectiveFormat === 'both')
   );
-  const allowBill = Boolean(pilot?.experimentalModeEnabled && pilot?.autoSaveBillDocument);
+  const allowPdf = Boolean(
+    pdfDailyEnabled ||
+      (pilotActive &&
+        (pilot?.autoSavePdfReport !== false) &&
+        (effectiveFormat === 'pdf' || effectiveFormat === 'both'))
+  );
+  const allowBill = Boolean(pilotActive && pilot?.autoSaveBillDocument !== false);
+  const allowBrowserDocxDownload = Boolean(
+    allowBrowserPdfDownloadOverride === true ||
+      (allowBrowserPdfDownloadOverride === undefined &&
+        (forceDownload || pilot?.autoSaveWordReport !== false) &&
+        (pilot?.autoDownloadPdfToPc ?? true))
+  );
   const allowBrowserPdfDownload = Boolean(
     allowBrowserPdfDownloadOverride === true ||
       (allowBrowserPdfDownloadOverride === undefined &&
@@ -625,6 +607,7 @@ export async function autoArchivePatientDocuments(params: {
 
     if (allowWord) {
       try {
+        const { generateWordReportDocx } = await import('./wordReportGenerator');
         const docxOut = await generateWordReportDocx({
           report,
           settings,
@@ -646,6 +629,8 @@ export async function autoArchivePatientDocuments(params: {
           filename: docxOut.filename,
           bytes: docxOut.bytes,
           kind: 'report-docx',
+          allowBrowserDownloadFallback: allowBrowserDocxDownload,
+          forceBrowserDownload: false,
           dedupeKey: computeReportLogicalSignature({
             report,
             pageConfig,
@@ -666,6 +651,7 @@ export async function autoArchivePatientDocuments(params: {
 
     if (allowPdf) {
       try {
+        const { generateVectorPdfReport } = await import('./pdfReportGenerator');
         const pdfOut = await generateVectorPdfReport({
           report,
           settings,
@@ -714,7 +700,8 @@ export async function autoArchivePatientDocuments(params: {
       const inv = invoice || syncInvoiceFromReport(report);
       const billPageSetup = getStoredBillPageSettings();
       const { billRows, amountInWords } = buildReportBillRows(report, inv);
-      if (pilot?.autoSaveFormat === 'docx' || pilot?.autoSaveFormat === 'both') {
+      if (effectiveFormat === 'docx' || effectiveFormat === 'both') {
+        const { generateWordBillDocx } = await import('./wordReportGenerator');
         const billDocx = await generateWordBillDocx({
           report,
           invoice: inv,
@@ -730,6 +717,8 @@ export async function autoArchivePatientDocuments(params: {
           filename: billDocx.filename,
           bytes: billDocx.bytes,
           kind: 'bill-docx',
+          allowBrowserDownloadFallback: allowBrowserDocxDownload,
+          forceBrowserDownload: false,
           dedupeKey: computeBillLogicalSignature({
             invoice: inv,
             rows: billRows,
@@ -744,6 +733,7 @@ export async function autoArchivePatientDocuments(params: {
         }
       }
       if (allowPdf || pilot?.autoSaveFormat === 'pdf' || pilot?.autoSaveFormat === 'both') {
+        const { generateInvoicePdf } = await import('./pdfReportGenerator');
         const billPdf = await generateInvoicePdf({
           report,
           invoice: inv,
@@ -781,6 +771,147 @@ export async function autoArchivePatientDocuments(params: {
   }
 
   return { savedCount, pdfSavedCount, modes };
+}
+
+/**
+ * Silent post-print Word auto-saver: saves BOTH Report (.docx) and Bill (.docx) cleanly in Word.
+ */
+export async function autoArchiveReportAndBillWordOnPrint(params: {
+  report: PatientLabReport;
+  settings: LabSettings;
+  testMasters: TestParameter[];
+  pages: ReturnType<typeof paginateReportResults>;
+  pageConfig: PrintPageSettings;
+  reportStatus: PatientLabReport['reportStatus'];
+  isDuplicateCopy: boolean;
+  storedSignatories: ReturnType<typeof getStoredSignatories>;
+  selectedSignatoryIds: string[];
+  leaveBlankSignature: boolean;
+  technicianName: string;
+  pathologistName: string;
+  pathologistDegree: string;
+}): Promise<{
+  reportSaved: boolean;
+  reportSkippedDuplicate: boolean;
+  billSaved: boolean;
+  billSkippedDuplicate: boolean;
+  reportFilename?: string;
+  billFilename?: string;
+}> {
+  const {
+    report,
+    settings,
+    testMasters,
+    pages,
+    pageConfig,
+    reportStatus,
+    isDuplicateCopy,
+    storedSignatories,
+    selectedSignatoryIds,
+    leaveBlankSignature,
+    technicianName,
+    pathologistName,
+    pathologistDegree,
+  } = params;
+
+  const dateStr = report.patient?.reportDate || report.patient?.sampleCollectionDate || new Date().toISOString().slice(0, 10);
+  const { generateWordReportDocx, generateWordBillDocx } = await import('./wordReportGenerator');
+
+  let reportSaved = false;
+  let reportSkippedDuplicate = false;
+  let billSaved = false;
+  let billSkippedDuplicate = false;
+  let reportFilename: string | undefined;
+  let billFilename: string | undefined;
+
+  try {
+    const dedupeKey = computeReportLogicalSignature({
+      report,
+      pageConfig,
+      reportStatus: reportStatus || 'Approved',
+      isDuplicateCopy,
+      kind: 'docx',
+    });
+    const out = await generateWordReportDocx({
+      report,
+      settings,
+      testMasters,
+      pages,
+      pageConfig,
+      reportStatus: reportStatus || 'Approved',
+      isDuplicateCopy,
+      storedSignatories,
+      selectedSignatoryIds,
+      leaveBlankSignature,
+      technicianName,
+      pathologistName,
+      pathologistDegree,
+    });
+    reportFilename = out.filename;
+    const arc = await saveDocumentLazilyToArchive({
+      settings,
+      dateStr,
+      filename: out.filename,
+      bytes: out.bytes,
+      kind: 'report-docx',
+      allowBrowserDownloadFallback: true,
+      dedupeKey,
+      silentAutoSave: true,
+    });
+    if (arc.ok) {
+      reportSaved = true;
+      reportSkippedDuplicate = Boolean(arc.skippedDuplicate);
+    }
+  } catch (err) {
+    console.warn('Post-print Word report auto-save skipped:', err);
+  }
+
+  try {
+    const inv = syncInvoiceFromReport(report);
+    const billPageSetup = getStoredBillPageSettings();
+    const { billRows, amountInWords } = buildReportBillRows(report, inv);
+    const dedupeKey = computeBillLogicalSignature({
+      invoice: inv,
+      rows: billRows,
+      kind: 'docx',
+      paperSize: billPageSetup.format,
+    });
+    const billOut = await generateWordBillDocx({
+      report,
+      invoice: inv,
+      settings,
+      billRows,
+      amountInWords,
+      pageConfig,
+      billPageSetup,
+    });
+    billFilename = billOut.filename;
+    const arc = await saveDocumentLazilyToArchive({
+      settings,
+      dateStr: inv.billDate || dateStr,
+      filename: billOut.filename,
+      bytes: billOut.bytes,
+      kind: 'bill-docx',
+      allowBrowserDownloadFallback: true,
+      dedupeKey,
+      silentAutoSave: true,
+    });
+    if (arc.ok) {
+      billSaved = true;
+      billSkippedDuplicate = Boolean(arc.skippedDuplicate);
+    }
+  } catch (err) {
+    console.warn('Post-print Word bill auto-save skipped:', err);
+  }
+
+  return {
+    reportSaved,
+    reportSkippedDuplicate,
+    billSaved,
+    billSkippedDuplicate,
+    reportFilename,
+    billFilename,
+  };
 }
 
 /**
@@ -877,6 +1008,7 @@ export async function executeDailyPdfBackup(params: {
   const pdfChunks: Uint8Array[] = [];
   let singleFilename = `PathoLab_Daily_Reports_${dateStr}.pdf`;
 
+  const { generateVectorPdfReport, mergePdfDocuments } = await import('./pdfReportGenerator');
   for (const rep of eligibleReports) {
     const activeResults = (rep.results || []).filter(
       (r) => r.printIncluded !== false && r.result && r.result.trim() !== '' && r.result.trim() !== '-'

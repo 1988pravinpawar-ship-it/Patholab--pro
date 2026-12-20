@@ -216,7 +216,7 @@ export const InlineRefRangeEditor: React.FC<InlineRefRangeEditorProps> = ({
         type="button"
         tabIndex={-1}
         onClick={() => (isOpen ? setIsOpen(false) : openEditor())}
-        className={`pl-compact-input w-full max-w-[144px] min-h-[28px] px-1.5 py-0.5 rounded text-left text-xs font-semibold flex items-center justify-between gap-1 border transition cursor-pointer ${
+        className={`pl-compact-input w-full min-w-[195px] min-h-[30px] px-2 py-1 rounded text-left text-xs font-semibold flex items-center justify-between gap-1.5 border transition cursor-pointer ${
           isOpen
             ? 'bg-[#FFFBEB] border-[#D97706] ring-2 ring-[#D97706]/40 text-[#17324D]'
             : 'bg-transparent border-transparent hover:bg-white hover:border-[#CBD5E1] text-[#263746]'
@@ -227,7 +227,7 @@ export const InlineRefRangeEditor: React.FC<InlineRefRangeEditorProps> = ({
             : 'Click to edit Male / Female / Child / General reference ranges'
         }
       >
-        <span className={`truncate ${!displayValue && isBlank ? 'text-slate-400 italic font-normal' : ''}`}>
+        <span className={`whitespace-normal break-words leading-snug ${!displayValue && isBlank ? 'text-slate-400 italic font-normal' : ''}`}>
           {displayValue ? displayValue : isBlank ? (isMr ? '(रिकामी)' : '(blank)') : isMr ? 'रेंज सेट करा' : 'Set range'}
         </span>
         <ChevronDown

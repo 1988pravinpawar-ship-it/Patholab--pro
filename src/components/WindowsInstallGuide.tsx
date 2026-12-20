@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { triggerSafeDownload, DownloadExpectedKind } from '../utils/downloadHelper';
 import { exportFullBackup } from '../utils/storage';
+import { APP_VERSION } from '../utils/appVersion';
 
 interface WindowsInstallGuideProps {
   language: 'mr' | 'en';
@@ -170,7 +171,7 @@ export const WindowsInstallGuide: React.FC<WindowsInstallGuideProps> = ({
                     {isMr ? '१-क्लिक पूर्ण सेटअप (सर्वात सोपे व खात्रीशीर)' : '1-Click Complete Setup (Recommended)'}
                   </span>
                   <span className="px-2 py-0.5 rounded-full bg-emerald-700 text-white text-[10px] font-bold">
-                    v4.1 • WIN 7–11
+                    v{APP_VERSION} • WIN 7–11
                   </span>
                 </div>
 

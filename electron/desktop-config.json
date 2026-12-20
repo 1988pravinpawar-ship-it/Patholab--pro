@@ -1,7 +1,7 @@
 {
   "onlineApiBase": "https://ais-pre-m4kvrp52clvqga3xdtqvma-751381105889.asia-east1.run.app",
   "autoCheckUpdates": true,
-  "githubRepo": "",
-  "githubUpdateFeedUrl": "",
+  "githubRepo": "1988pravinpawar-ship-it/Patholab--pro",
+  "githubUpdateFeedUrl": "https://github.com/1988pravinpawar-ship-it/Patholab--pro/releases/latest/download/",
   "preferFixedLoopbackPort": 45821
 }

@@ -143,10 +143,10 @@ export async function generateWordReportDocx(
   const trackingTwips = Math.round(Number(pageConfig.letterSpacingPx || 0) * 20);
   const patientAgeYears = parsePatientAgeYears(patient.age, patient.ageUnit);
   const useShort = settings.useShortTestNames !== false;
-  const wNameRaw = pageConfig.testNameColWidthPct || 42;
-  const wResRaw = pageConfig.resultColWidthPct || 16;
-  const wUnitRaw = pageConfig.unitColWidthPct || 15;
-  const wRangeRaw = pageConfig.rangeColWidthPct || 27;
+  const wNameRaw = pageConfig.testNameColWidthPct || 27;
+  const wResRaw = pageConfig.resultColWidthPct || 29;
+  const wUnitRaw = pageConfig.unitColWidthPct || 11;
+  const wRangeRaw = pageConfig.rangeColWidthPct || 33;
   const wSum = Math.max(1, wNameRaw + wResRaw + wUnitRaw + wRangeRaw);
   const pctName = Math.round((wNameRaw / wSum) * 100);
   const pctRes = Math.round((wResRaw / wSum) * 100);

@@ -8,9 +8,9 @@ import {
   Plus,
   Columns2,
   Minus,
-  RotateCcw,
   Sparkles,
 } from 'lucide-react';
+import { APP_VERSION } from '../utils/appVersion';
 import {
   ScreenScalePct,
   ScreenWidthPreset,
@@ -63,7 +63,8 @@ export const MultiScreenTabs: React.FC<MultiScreenTabsProps> = ({
   language,
 }) => {
   const isMr = language === 'mr';
-  const isProPilot = experienceMode === 'pro-pilot';
+  void experienceMode;
+  void onToggleExperienceMode;
 
   return (
     <div className="no-print bg-[#102438] border-b border-[#2B4C6F] px-2.5 py-1 flex flex-wrap items-center justify-between gap-1.5 select-none">
@@ -126,7 +127,7 @@ export const MultiScreenTabs: React.FC<MultiScreenTabsProps> = ({
         </button>
       </div>
 
-      {/* Compact Self-Service Workspace Sizing, Scale & Pro v4.1 / Classic v4.0 Switch */}
+      {/* Compact Self-Service Workspace Sizing, Scale & v4.1.7 Badge */}
       <div className="flex items-center flex-wrap gap-1 shrink-0">
         {/* Per-Screen Width Selector */}
         {!isSplitView && (
@@ -194,39 +195,13 @@ export const MultiScreenTabs: React.FC<MultiScreenTabsProps> = ({
           </div>
         )}
 
-        {/* 1-Click Pilot <-> Classic v4.0 Switch */}
+        {/* Single Active Version Badge (v4.1.7 Only) */}
         <div
-          className="flex items-center bg-[#17324D] border border-[#2B4C6F] rounded-lg p-0.5 gap-0.5"
-          title={
-            isMr
-              ? 'प्रायोगिक Pro v4.1 व मूळ Classic v4.0 मध्ये कधीही स्विच करा (डेटा सुरक्षित)'
-              : 'Switch anytime between Pro v4.1 Pilot and Classic v4.0 (Zero data loss)'
-          }
+          className="min-h-[26px] flex items-center gap-1 px-2 py-0.5 rounded-lg bg-[#0F766E] border border-teal-300 text-white text-[11px] font-extrabold font-mono whitespace-nowrap shrink-0"
+          title={isMr ? `PathoLab Pro v${APP_VERSION}` : `PathoLab Pro v${APP_VERSION}`}
         >
-          <button
-            type="button"
-            onClick={() => onToggleExperienceMode('pro-pilot')}
-            className={`min-h-[24px] flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-extrabold transition cursor-pointer whitespace-nowrap shrink-0 ${
-              isProPilot
-                ? 'bg-[#0F766E] text-white'
-                : 'text-slate-300 hover:text-white hover:bg-[#1E3F60]'
-            }`}
-          >
-            <Sparkles className="w-3 h-3 text-teal-200 shrink-0" />
-            <span>Pro v4.1</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => onToggleExperienceMode('classic')}
-            className={`min-h-[24px] flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-bold transition cursor-pointer whitespace-nowrap shrink-0 ${
-              !isProPilot
-                ? 'bg-amber-500 text-[#102438]'
-                : 'text-slate-300 hover:text-white hover:bg-[#1E3F60]'
-            }`}
-          >
-            <RotateCcw className="w-3 h-3 shrink-0" />
-            <span>Classic v4.0</span>
-          </button>
+          <Sparkles className="w-3 h-3 text-teal-200 shrink-0" />
+          <span>v{APP_VERSION}</span>
         </div>
 
         {/* Split View Toggle */}

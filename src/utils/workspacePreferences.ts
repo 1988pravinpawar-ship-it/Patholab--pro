@@ -58,8 +58,7 @@ export function loadWorkspacePreferences(): WorkspacePreferencesState {
     const raw = localStorage.getItem(WORKSPACE_PREFS_KEY);
     if (!raw) return DEFAULT_WORKSPACE_PREFS;
     const parsed = JSON.parse(raw) as Partial<WorkspacePreferencesState>;
-    const experienceMode: WorkspaceExperienceMode =
-      parsed.experienceMode === 'classic' ? 'classic' : 'pro-pilot';
+    const experienceMode: WorkspaceExperienceMode = 'pro-pilot';
     const screens: Partial<Record<WorkspaceScreenKey, ScreenSizePreference>> = {
       ...DEFAULT_SCREEN_PREFS,
     };
@@ -90,7 +89,7 @@ export function loadWorkspacePreferences(): WorkspacePreferencesState {
 
 export function saveWorkspacePreferences(prefs: WorkspacePreferencesState): WorkspacePreferencesState {
   const normalized: WorkspacePreferencesState = {
-    experienceMode: prefs.experienceMode === 'classic' ? 'classic' : 'pro-pilot',
+    experienceMode: 'pro-pilot',
     screens: { ...DEFAULT_SCREEN_PREFS, ...prefs.screens },
     updatedAt: new Date().toISOString(),
   };
