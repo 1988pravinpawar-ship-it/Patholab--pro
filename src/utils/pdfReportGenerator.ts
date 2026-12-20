@@ -235,19 +235,23 @@ export function getPrintFlagSymbol(
         : parseFloat(String(resultItem.result || '').replace(/,/g, ''));
     const master = testMasters.find((m) => m.id === resultItem.testId);
     if (!isNaN(num)) {
-      if (master?.criticalLow !== undefined && num <= master.criticalLow) return 'L';
-      if (master?.criticalHigh !== undefined && num >= master.criticalHigh) return 'H';
-      if (master?.minNormal !== undefined && num < master.minNormal) return 'L';
-      if (master?.maxNormal !== undefined && num > master.maxNormal) return 'H';
-      const rangeMatch = String(resultItem.normalRange || '').match(
+      const rangeMatch = String(resultItem.normalRange || '').replace(/,/g, '').match(
         /(\d+(?:\.\d+)?)\s*[-–to]+\s*(\d+(?:\.\d+)?)/i
       );
       if (rangeMatch) {
         const low = parseFloat(rangeMatch[1]);
         const high = parseFloat(rangeMatch[2]);
+        if (!isNaN(low) && !isNaN(high) && num >= low && num <= high) return null;
         if (!isNaN(low) && num < low) return 'L';
         if (!isNaN(high) && num > high) return 'H';
       }
+      if (master?.minNormal !== undefined && master?.maxNormal !== undefined && num >= master.minNormal && num <= master.maxNormal) {
+        return null;
+      }
+      if (master?.criticalLow !== undefined && num <= master.criticalLow) return 'L';
+      if (master?.criticalHigh !== undefined && num >= master.criticalHigh) return 'H';
+      if (master?.minNormal !== undefined && num < master.minNormal) return 'L';
+      if (master?.maxNormal !== undefined && num > master.maxNormal) return 'H';
     }
     return 'H';
   }

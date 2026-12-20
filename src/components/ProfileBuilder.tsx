@@ -1,5 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { ProfilePackage, TestParameter } from '../types/pathology';
+import { distributePackageAmount } from '../utils/calculator';
 import {
   Plus,
   Search,
@@ -91,7 +92,10 @@ export const ProfileBuilder: React.FC<ProfileBuilderProps> = ({
       department: 'General',
       testIds: [],
       packageRate: 0,
+      packageCost: 0,
       individualRate: 0,
+      testPriceOverrides: {},
+      testCostOverrides: {},
       discount: 0,
       sampleType: 'Whole Blood (EDTA)',
       description: '',
@@ -106,9 +110,13 @@ export const ProfileBuilder: React.FC<ProfileBuilderProps> = ({
   const handleStartEdit = (prof: ProfilePackage) => {
     const cleanIds = getValidTestIds(prof.testIds);
     const cleanSum = calculateIndividualSum(cleanIds);
+    const defaultCostSum = cleanIds.reduce((sum, tid) => sum + (testMap.get(tid)?.defaultCost || 0), 0);
     setEditingProfile({
       ...prof,
       testIds: cleanIds,
+      packageCost: prof.packageCost ?? defaultCostSum,
+      testPriceOverrides: { ...(prof.testPriceOverrides || {}) },
+      testCostOverrides: { ...(prof.testCostOverrides || {}) },
       individualRate: cleanSum,
       discount: Math.max(0, cleanSum - prof.packageRate),
     });
@@ -184,9 +192,23 @@ export const ProfileBuilder: React.FC<ProfileBuilderProps> = ({
           ].slice(0, 20)
         : prevProf?.versionHistory || [];
 
+    const cleanPriceOverrides: Record<string, number> = {};
+    const cleanCostOverrides: Record<string, number> = {};
+    cleanTestIds.forEach((tid) => {
+      if (editingProfile.testPriceOverrides && editingProfile.testPriceOverrides[tid] !== undefined) {
+        cleanPriceOverrides[tid] = Math.max(0, Number(editingProfile.testPriceOverrides[tid]) || 0);
+      }
+      if (editingProfile.testCostOverrides && editingProfile.testCostOverrides[tid] !== undefined) {
+        cleanCostOverrides[tid] = Math.max(0, Number(editingProfile.testCostOverrides[tid]) || 0);
+      }
+    });
+
     const updatedProf: ProfilePackage = {
       ...editingProfile,
       testIds: cleanTestIds,
+      packageCost: editingProfile.packageCost !== undefined ? Math.max(0, Number(editingProfile.packageCost) || 0) : undefined,
+      testPriceOverrides: Object.keys(cleanPriceOverrides).length > 0 ? cleanPriceOverrides : undefined,
+      testCostOverrides: Object.keys(cleanCostOverrides).length > 0 ? cleanCostOverrides : undefined,
       individualRate: calculatedSum,
       discount: Math.max(0, calculatedSum - editingProfile.packageRate),
       version: nextVersion,
@@ -665,57 +687,80 @@ export const ProfileBuilder: React.FC<ProfileBuilderProps> = ({
                 </div>
               </div>
 
-              {/* Pricing Summary */}
-              <div className="p-3.5 bg-[#F3F6F8] rounded-xl border border-[#D4DEE6] flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
-                <div className="flex items-center gap-5">
-                  <div>
-                    <span className="text-sm text-[#4B5563] font-bold block">
-                      {isMr ? 'चाचण्यांची मूळ एकूण फी:' : 'Individual Tests Sum:'}
-                    </span>
-                    <span className="font-mono font-bold text-[#263746] text-base">
-                      ₹{calculateIndividualSum(editingProfile.testIds)}
-                    </span>
-                  </div>
-
-                  <div className="border-l border-[#CBD5E1] pl-5">
-                    <span className="text-sm text-[#4B5563] font-bold block">
-                      {isMr ? 'निवडलेल्या चाचण्या:' : 'Selected Tests:'}
-                    </span>
-                    <span className="font-mono font-black text-[#1D4ED8] text-base">
-                      {editingProfile.testIds.length} {isMr ? 'चाचण्या' : 'tests'}
-                    </span>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-4">
-                  <div>
-                    <label className="text-sm font-bold text-[#263746] block mb-1">
-                      {isMr ? 'पॅकेज दर (Package Price ₹):' : 'Package Rate (₹):'} *
-                    </label>
-                    <div className="relative">
-                      <span className="absolute left-3 top-1/2 -translate-y-1/2 text-base font-bold text-[#4B5563]">₹</span>
-                      <input
-                        type="number"
-                        min="0"
-                        required
-                        value={editingProfile.packageRate}
-                        onChange={(e) => setEditingProfile({ ...editingProfile, packageRate: Number(e.target.value) })}
-                        className="min-h-[44px] pl-7 pr-3 py-1.5 bg-white border border-[#CBD5E1] rounded-xl font-mono font-black text-base w-32 text-[#166534]"
-                      />
-                    </div>
-                  </div>
-
-                  {calculateIndividualSum(editingProfile.testIds) > editingProfile.packageRate && (
-                    <div className="text-right">
-                      <span className="text-sm text-[#166534] font-bold block">
-                        {isMr ? 'सूट / बचत:' : 'Discount:'}
+              {/* Pricing Summary (Completely isolated from standalone test prices) */}
+              <div className="p-3.5 bg-[#F3F6F8] rounded-xl border border-[#D4DEE6] space-y-2.5">
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
+                  <div className="flex items-center gap-4 flex-wrap">
+                    <div>
+                      <span className="text-xs text-[#4B5563] font-bold block">
+                        {isMr ? 'सिंगल टेस्ट एकूण दर:' : 'Standalone Sum:'}
                       </span>
-                      <span className="font-mono font-bold text-[#166534] text-base">
-                        ₹{calculateIndividualSum(editingProfile.testIds) - editingProfile.packageRate}
+                      <span className="font-mono font-bold text-[#263746] text-base">
+                        ₹{calculateIndividualSum(editingProfile.testIds)}
                       </span>
                     </div>
-                  )}
+
+                    <div className="border-l border-[#CBD5E1] pl-4">
+                      <span className="text-xs text-[#4B5563] font-bold block">
+                        {isMr ? 'निवडलेल्या चाचण्या:' : 'Selected Tests:'}
+                      </span>
+                      <span className="font-mono font-black text-[#1D4ED8] text-base">
+                        {editingProfile.testIds.length} {isMr ? 'चाचण्या' : 'tests'}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="flex items-end gap-3 flex-wrap">
+                    <div>
+                      <label className="text-xs font-bold text-[#263746] block mb-1">
+                        {isMr ? 'पॅकेज दर (Rate ₹):' : 'Package Rate (₹):'} *
+                      </label>
+                      <div className="relative">
+                        <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-sm font-bold text-[#4B5563]">₹</span>
+                        <input
+                          type="number"
+                          min="0"
+                          required
+                          value={editingProfile.packageRate}
+                          onChange={(e) => setEditingProfile({ ...editingProfile, packageRate: Number(e.target.value) })}
+                          className="min-h-[40px] pl-6 pr-2.5 py-1 bg-white border border-[#CBD5E1] rounded-xl font-mono font-black text-base w-28 text-[#166534]"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="text-xs font-bold text-[#263746] block mb-1">
+                        {isMr ? 'पॅकेज खर्च (Cost ₹):' : 'Package Cost (₹):'}
+                      </label>
+                      <div className="relative">
+                        <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-sm font-bold text-[#4B5563]">₹</span>
+                        <input
+                          type="number"
+                          min="0"
+                          value={editingProfile.packageCost ?? 0}
+                          onChange={(e) => setEditingProfile({ ...editingProfile, packageCost: Math.max(0, Number(e.target.value) || 0) })}
+                          className="min-h-[40px] pl-6 pr-2.5 py-1 bg-white border border-[#CBD5E1] rounded-xl font-mono font-bold text-base w-28 text-[#92400E]"
+                        />
+                      </div>
+                    </div>
+
+                    {calculateIndividualSum(editingProfile.testIds) > editingProfile.packageRate && (
+                      <div className="text-right pb-1">
+                        <span className="text-xs text-[#166534] font-bold block">
+                          {isMr ? 'सूट / बचत:' : 'Savings:'}
+                        </span>
+                        <span className="font-mono font-bold text-[#166534] text-sm">
+                          ₹{calculateIndividualSum(editingProfile.testIds) - editingProfile.packageRate}
+                        </span>
+                      </div>
+                    )}
+                  </div>
                 </div>
+                <p className="text-[11px] font-semibold text-[#0F766E] bg-[#F0FDFA] border border-[#99F6E4] rounded-lg px-2.5 py-1">
+                  {isMr
+                    ? 'स्वतंत्र पॅकेज दर: येथे बदल केलेली पॅकेजची किंवा टेस्टची किंमत सिंगल टेस्टच्या मूळ दरावर कोणताही परिणाम करणार नाही.'
+                    : 'Independent pricing: package rate, cost, and per-test split apply ONLY inside this package and never change standalone test fees.'}
+                </p>
               </div>
 
               {/* Dual-Column Selector */}
@@ -775,75 +820,199 @@ export const ProfileBuilder: React.FC<ProfileBuilderProps> = ({
                 </div>
 
                 <div className="border border-[#BFDBFE] bg-[#EFF6FF]/40 rounded-xl p-3 flex flex-col h-80">
-                  <div className="flex items-center justify-between pb-2 border-b border-[#BFDBFE]">
-                    <span className="font-bold text-[#17324D] text-[15px]">
-                      {isMr ? '२. समाविष्ट चाचण्या (क्रमवारी बदला):' : '2. Included Tests (Reorder):'}
-                    </span>
-                    <span className="px-2.5 py-0.5 rounded-lg bg-[#17324D] text-white font-mono font-bold text-sm">
-                      {editingProfile.testIds.length}
-                    </span>
-                  </div>
+                  {(() => {
+                    const priceWeights: Record<string, number> = {};
+                    const costWeights: Record<string, number> = {};
+                    editingProfile.testIds.forEach((tid) => {
+                      const t = testMap.get(tid);
+                      priceWeights[tid] = t?.defaultFee || 0;
+                      costWeights[tid] = t?.defaultCost || 0;
+                    });
+                    const distributedFeeSum = editingProfile.testIds.reduce((sum, tid) => {
+                      const ov = editingProfile.testPriceOverrides?.[tid];
+                      return sum + (ov !== undefined ? Number(ov) : priceWeights[tid] || 0);
+                    }, 0);
+                    const distributedCostSum = editingProfile.testIds.reduce((sum, tid) => {
+                      const ov = editingProfile.testCostOverrides?.[tid];
+                      return sum + (ov !== undefined ? Number(ov) : costWeights[tid] || 0);
+                    }, 0);
+                    const hasOverrides = Object.keys(editingProfile.testPriceOverrides || {}).length > 0;
+                    const mismatch = hasOverrides && Math.round(distributedFeeSum) !== Math.round(editingProfile.packageRate);
 
-                  {editingProfile.testIds.length === 0 ? (
-                    <div className="flex-1 flex flex-col items-center justify-center text-[#4B5563] text-center p-4">
-                      <AlertCircle className="w-7 h-7 text-[#4B5563] mb-1.5" />
-                      <p className="text-base font-medium">
-                        {isMr ? 'डाव्या बाजूने चाचण्या निवडा.' : 'Select tests from the left column.'}
-                      </p>
-                    </div>
-                  ) : (
-                    <div className="flex-1 overflow-y-auto divide-y divide-[#BFDBFE] pr-1 mt-1.5">
-                      {editingProfile.testIds.map((tid, idx) => {
-                        const test = testMap.get(tid);
-                        const testName = test ? (isMr && test.marathiName) || test.name : tid;
-                        const testFee = test ? test.defaultFee : 0;
-
-                        return (
-                          <div
-                            key={tid}
-                            className="flex items-center justify-between py-2 px-2 hover:bg-white rounded-lg transition text-[15px]"
-                          >
-                            <div className="flex items-center gap-2 truncate pr-2">
-                              <span className="w-6 text-center font-mono text-sm text-[#4B5563] font-bold shrink-0">
-                                {idx + 1}.
-                              </span>
-                              <span className="truncate font-semibold text-[#263746]">{testName}</span>
-                            </div>
-
-                            <div className="flex items-center gap-1 shrink-0">
-                              <span className="font-mono text-sm text-[#4B5563] mr-1">₹{testFee}</span>
+                    return (
+                      <>
+                        <div className="flex flex-wrap items-center justify-between gap-1.5 pb-2 border-b border-[#BFDBFE]">
+                          <span className="font-bold text-[#17324D] text-[14px]">
+                            {isMr ? '२. समाविष्ट चाचण्या (स्वतंत्र दर वाटप):' : '2. Included Tests (Package Split):'}
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            {editingProfile.testIds.length > 0 && (
                               <button
                                 type="button"
-                                onClick={() => handleReorderTestInProfile(tid, 'up')}
-                                disabled={idx === 0}
-                                className="min-h-[36px] px-1.5 text-[#4B5563] hover:text-[#263746] disabled:opacity-25 cursor-pointer"
-                                title="Move up"
+                                onClick={() => {
+                                  const feeMap = distributePackageAmount(
+                                    editingProfile.testIds,
+                                    editingProfile.packageRate,
+                                    priceWeights
+                                  );
+                                  const costMap = distributePackageAmount(
+                                    editingProfile.testIds,
+                                    editingProfile.packageCost ?? 0,
+                                    costWeights
+                                  );
+                                  setEditingProfile({
+                                    ...editingProfile,
+                                    testPriceOverrides: feeMap,
+                                    testCostOverrides: costMap,
+                                  });
+                                }}
+                                className="px-2 py-0.5 rounded-lg bg-[#0F766E] hover:bg-[#115E59] text-white text-[11px] font-bold cursor-pointer"
+                                title={isMr ? 'पॅकेज दर व खर्च सर्व चाचण्यांमध्ये प्रमाणात वाटा' : 'Proportionally distribute package rate & cost across tests'}
                               >
-                                <ArrowUp className="w-4 h-4" />
+                                {isMr ? 'ऑटो वाटप' : 'Auto Split'}
                               </button>
-                              <button
-                                type="button"
-                                onClick={() => handleReorderTestInProfile(tid, 'down')}
-                                disabled={idx === editingProfile.testIds.length - 1}
-                                className="min-h-[36px] px-1.5 text-[#4B5563] hover:text-[#263746] disabled:opacity-25 cursor-pointer"
-                                title="Move down"
-                              >
-                                <ArrowDown className="w-4 h-4" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleRemoveTestFromProfile(tid)}
-                                className="min-h-[36px] px-1.5 text-[#B91C1C] hover:bg-[#FEE2E2] rounded-lg ml-1 cursor-pointer"
-                                title="Remove test"
-                              >
-                                <X className="w-4 h-4" />
-                              </button>
-                            </div>
+                            )}
+                            <span className="px-2 py-0.5 rounded-lg bg-[#17324D] text-white font-mono font-bold text-xs">
+                              {editingProfile.testIds.length}
+                            </span>
                           </div>
-                        );
-                      })}
-                    </div>
-                  )}
+                        </div>
+
+                        {editingProfile.testIds.length > 0 && (
+                          <div className={`mt-1.5 px-2 py-1 rounded-lg text-[11px] font-bold flex flex-wrap items-center justify-between gap-1 ${
+                            mismatch ? 'bg-[#FEF3C7] text-[#92400E] border border-[#FCD34D]' : 'bg-white text-[#334155] border border-[#CBD5E1]'
+                          }`}>
+                            <span>
+                              {isMr
+                                ? `वाटप एकूण: ₹${Math.round(distributedFeeSum)} | खर्च: ₹${Math.round(distributedCostSum)}`
+                                : `Split Sum: ₹${Math.round(distributedFeeSum)} | Cost: ₹${Math.round(distributedCostSum)}`}
+                            </span>
+                            {mismatch && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setEditingProfile({
+                                    ...editingProfile,
+                                    packageRate: Math.round(distributedFeeSum),
+                                  })
+                                }
+                                className="px-1.5 py-0.5 rounded bg-[#17324D] text-white text-[10px] font-bold cursor-pointer"
+                              >
+                                {isMr ? 'दर जुळवा' : 'Sync Rate'}
+                              </button>
+                            )}
+                          </div>
+                        )}
+
+                        {editingProfile.testIds.length === 0 ? (
+                          <div className="flex-1 flex flex-col items-center justify-center text-[#4B5563] text-center p-4">
+                            <AlertCircle className="w-7 h-7 text-[#4B5563] mb-1.5" />
+                            <p className="text-base font-medium">
+                              {isMr ? 'डाव्या बाजूने चाचण्या निवडा.' : 'Select tests from the left column.'}
+                            </p>
+                          </div>
+                        ) : (
+                          <div className="flex-1 overflow-y-auto divide-y divide-[#BFDBFE] pr-1 mt-1.5">
+                            {editingProfile.testIds.map((tid, idx) => {
+                              const test = testMap.get(tid);
+                              const testName = test ? (isMr && test.marathiName) || test.name : tid;
+                              const pkgTestFee =
+                                editingProfile.testPriceOverrides?.[tid] !== undefined
+                                  ? editingProfile.testPriceOverrides[tid]
+                                  : test?.defaultFee ?? 0;
+                              const pkgTestCost =
+                                editingProfile.testCostOverrides?.[tid] !== undefined
+                                  ? editingProfile.testCostOverrides[tid]
+                                  : test?.defaultCost ?? 0;
+
+                              return (
+                                <div
+                                  key={tid}
+                                  className="flex items-center justify-between gap-1.5 py-1.5 px-1.5 hover:bg-white rounded-lg transition text-sm"
+                                >
+                                  <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                                    <span className="w-5 text-center font-mono text-xs text-[#4B5563] font-bold shrink-0">
+                                      {idx + 1}.
+                                    </span>
+                                    <span className="truncate font-semibold text-[#263746] text-xs sm:text-sm" title={testName}>
+                                      {testName}
+                                    </span>
+                                  </div>
+
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    <label className="inline-flex items-center gap-0.5 text-[10px] font-bold text-[#166534]" title={isMr ? 'या पॅकेजमधील दर (₹)' : 'Package price for this test (₹)'}>
+                                      <span>₹</span>
+                                      <input
+                                        type="number"
+                                        min="0"
+                                        value={pkgTestFee}
+                                        onChange={(e) => {
+                                          const v = Math.max(0, Number(e.target.value) || 0);
+                                          setEditingProfile({
+                                            ...editingProfile,
+                                            testPriceOverrides: {
+                                              ...(editingProfile.testPriceOverrides || {}),
+                                              [tid]: v,
+                                            },
+                                          });
+                                        }}
+                                        className="w-14 h-7 px-1 text-right font-mono font-bold text-xs bg-white border border-[#94A3B8] rounded text-[#166534]"
+                                      />
+                                    </label>
+                                    <label className="inline-flex items-center gap-0.5 text-[10px] font-bold text-[#92400E]" title={isMr ? 'या पॅकेजमधील खर्च (₹)' : 'Package cost for this test (₹)'}>
+                                      <span>C</span>
+                                      <input
+                                        type="number"
+                                        min="0"
+                                        value={pkgTestCost}
+                                        onChange={(e) => {
+                                          const v = Math.max(0, Number(e.target.value) || 0);
+                                          setEditingProfile({
+                                            ...editingProfile,
+                                            testCostOverrides: {
+                                              ...(editingProfile.testCostOverrides || {}),
+                                              [tid]: v,
+                                            },
+                                          });
+                                        }}
+                                        className="w-12 h-7 px-1 text-right font-mono font-bold text-xs bg-white border border-[#CBD5E1] rounded text-[#92400E]"
+                                      />
+                                    </label>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleReorderTestInProfile(tid, 'up')}
+                                      disabled={idx === 0}
+                                      className="min-h-[28px] px-0.5 text-[#4B5563] hover:text-[#263746] disabled:opacity-25 cursor-pointer"
+                                      title="Move up"
+                                    >
+                                      <ArrowUp className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleReorderTestInProfile(tid, 'down')}
+                                      disabled={idx === editingProfile.testIds.length - 1}
+                                      className="min-h-[28px] px-0.5 text-[#4B5563] hover:text-[#263746] disabled:opacity-25 cursor-pointer"
+                                      title="Move down"
+                                    >
+                                      <ArrowDown className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleRemoveTestFromProfile(tid)}
+                                      className="min-h-[28px] px-1 text-[#B91C1C] hover:bg-[#FEE2E2] rounded cursor-pointer"
+                                      title="Remove test"
+                                    >
+                                      <X className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </>
+                    );
+                  })()}
                 </div>
               </div>
 

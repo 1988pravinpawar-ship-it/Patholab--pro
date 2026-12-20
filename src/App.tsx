@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   PatientInfo,
   TestResultValue,
@@ -75,6 +75,7 @@ import { autoArchivePatientDocuments, checkAndRunDailyAutoPdfSave } from './util
 import {
   computeBilling,
   calculateReportTotals,
+  distributePackageAmount,
   autoComputeMedicalRatios,
   parsePatientAgeYears,
   evaluateResultStatus,
@@ -1265,6 +1266,136 @@ export default function App() {
     });
   };
 
+  /**
+   * Adds or removes a Profile/Package while keeping its pricing & cost 100% ISOLATED
+   * from standalone individual test fees/costs (TestParameter.defaultFee/defaultCost).
+   */
+  const handleApplyProfile = (profile: ProfilePackage, mode: 'add' | 'remove') => {
+    const validIds = profile.testIds.filter((id) => testMasters.some((m) => m.id === id));
+    if (validIds.length === 0) return;
+
+    if (mode === 'remove') {
+      const next = results.filter((r) => !validIds.includes(r.testId));
+      setResults(next);
+      setBilling((prevBilling) => {
+        const totals = calculateReportTotals(next, prevBilling.cbcPackageFee, prevBilling.groupCbcInBilling);
+        return computeBilling(prevBilling, totals.gross, totals.totalCost, totals.outsourceCost);
+      });
+      return;
+    }
+
+    const priceWeights: Record<string, number> = {};
+    const costWeights: Record<string, number> = {};
+    validIds.forEach((id) => {
+      const m = testMasters.find((t) => t.id === id);
+      priceWeights[id] = m?.defaultFee ?? 0;
+      costWeights[id] = m?.defaultCost ?? 0;
+    });
+
+    const hasExplicitPriceOverrides =
+      profile.testPriceOverrides && Object.keys(profile.testPriceOverrides).length > 0;
+    const allocatedFees = distributePackageAmount(validIds, profile.packageRate, priceWeights);
+    const feeMap: Record<string, number> = {};
+    validIds.forEach((id) => {
+      feeMap[id] =
+        hasExplicitPriceOverrides && profile.testPriceOverrides?.[id] !== undefined
+          ? Math.max(0, Number(profile.testPriceOverrides[id]) || 0)
+          : allocatedFees[id] ?? 0;
+    });
+
+    const hasExplicitCostOverrides =
+      profile.testCostOverrides && Object.keys(profile.testCostOverrides).length > 0;
+    const defaultCostSum = validIds.reduce((sum, id) => sum + (costWeights[id] || 0), 0);
+    const targetPkgCost = profile.packageCost !== undefined ? profile.packageCost : defaultCostSum;
+    const allocatedCosts = distributePackageAmount(validIds, targetPkgCost, costWeights);
+    const costMap: Record<string, number> = {};
+    validIds.forEach((id) => {
+      costMap[id] =
+        hasExplicitCostOverrides && profile.testCostOverrides?.[id] !== undefined
+          ? Math.max(0, Number(profile.testCostOverrides[id]) || 0)
+          : allocatedCosts[id] ?? 0;
+    });
+
+    const isCbcId = (id: string) => {
+      if (id === 'cbc-esr') return false;
+      const m = testMasters.find((t) => t.id === id);
+      return id.startsWith('cbc-') || (m ? m.category === 'Complete Blood Count (CBC)' : false);
+    };
+
+    const existingMap = new Map(results.map((r) => [r.testId, r]));
+    const updatedResults: TestResultValue[] = [...results];
+
+    validIds.forEach((id) => {
+      const master = testMasters.find((m) => m.id === id);
+      if (!master) return;
+      const pkgFee = feeMap[id] ?? 0;
+      const pkgCost = costMap[id] ?? 0;
+      const existing = existingMap.get(id);
+      if (existing) {
+        const idx = updatedResults.findIndex((r) => r.testId === id);
+        if (idx >= 0) {
+          updatedResults[idx] = {
+            ...updatedResults[idx],
+            fee: pkgFee,
+            cost: pkgCost,
+            sourcePackageId: profile.id,
+            sourcePackageName: profile.name,
+          };
+        }
+      } else {
+        const fType = master.fieldType || getParameterFieldType(master, master.name, master.category);
+        const dropOpts = master.dropdownOptionsCustomized
+          ? Array.isArray(master.dropdownOptions)
+            ? master.dropdownOptions
+            : []
+          : master.dropdownOptions || getParameterDropdownOptions(master, master.name);
+        updatedResults.push({
+          testId: master.id,
+          testName: master.name,
+          marathiName: master.marathiName,
+          category: master.category,
+          result: '',
+          numericResult: null,
+          unit: master.unit,
+          normalRange: master.normalRangeBlank ? '' : master.normalRange,
+          normalRangeBlank: master.normalRangeBlank,
+          status: 'pending',
+          fee: pkgFee,
+          cost: pkgCost,
+          sourcePackageId: profile.id,
+          sourcePackageName: profile.name,
+          indicationsNotes: isMr ? master.indicationsHighMarathi : master.indicationsHigh,
+          fieldType: fType,
+          dropdownOptions: dropOpts,
+          decimalPlaces: master.decimalPlaces,
+          formula: master.formula,
+          isCalculated: fType === 'Calculated',
+        });
+      }
+    });
+
+    const cbcIndices: number[] = [];
+    const cbcItems: TestResultValue[] = [];
+    updatedResults.forEach((item, idx) => {
+      if (isCbcId(item.testId)) {
+        cbcIndices.push(idx);
+        cbcItems.push(item);
+      }
+    });
+    if (cbcItems.length > 1) {
+      cbcItems.sort((a, b) => getCbcCanonicalRank(a.testId) - getCbcCanonicalRank(b.testId));
+      cbcIndices.forEach((slotIdx, i) => {
+        updatedResults[slotIdx] = cbcItems[i];
+      });
+    }
+
+    setResults(updatedResults);
+    setBilling((prevBilling) => {
+      const totals = calculateReportTotals(updatedResults, prevBilling.cbcPackageFee, prevBilling.groupCbcInBilling);
+      return computeBilling(prevBilling, totals.gross, totals.totalCost, totals.outsourceCost);
+    });
+  };
+
   const handleSaveCustomProfile = (name: string, testIds: string[]) => {
     const trimmed = name.trim();
     if (!trimmed || testIds.length === 0) return;
@@ -1993,7 +2124,8 @@ export default function App() {
     }
     handleSaveReport(true);
     setReportToPrint(currentReportObject);
-    setAutoPrintPending(true);
+    // Always open Print Preview FIRST so operator can verify report & page numbers before printing
+    setAutoPrintPending(false);
     setPrintView('report');
   };
 
@@ -2004,7 +2136,8 @@ export default function App() {
     }
     handleSaveReport(true);
     setReportToPrint(currentReportObject);
-    setAutoPrintPending(true);
+    // Always open Bill Preview FIRST before triggering OS print dialog
+    setAutoPrintPending(false);
     setPrintView('invoice');
   };
 
@@ -2202,24 +2335,70 @@ export default function App() {
     );
   };
 
+  const globalShortcutHandlersRef = useRef({
+    save: () => handleSaveReport(),
+    printReport: () => handleOpenPrintReport(),
+    printInvoice: () => handleOpenPrintInvoice(),
+    newPatient: () => handleStartNewPatientScreen(),
+    toggleSplit: () => setIsSplitView((prev) => !prev),
+    toggleBillSearch: () => setShowGlobalBillSearch((prev) => !prev),
+    closeTopOverlay: () => {
+      if (showGlobalBillSearch) setShowGlobalBillSearch(false);
+      else if (printView) setPrintView(null);
+      else if (activeSubWindow) setActiveSubWindow(null);
+      else if (showDoctorStatementModal) setShowDoctorStatementModal(false);
+      else if (showAiAssistantModal) setShowAiAssistantModal(false);
+      else if (showGovernanceModal) setShowGovernanceModal(false);
+    },
+    inPrintView: Boolean(printView),
+  });
+  globalShortcutHandlersRef.current = {
+    save: () => handleSaveReport(),
+    printReport: () => handleOpenPrintReport(),
+    printInvoice: () => handleOpenPrintInvoice(),
+    newPatient: () => handleStartNewPatientScreen(),
+    toggleSplit: () => setIsSplitView((prev) => !prev),
+    toggleBillSearch: () => setShowGlobalBillSearch((prev) => !prev),
+    closeTopOverlay: () => {
+      if (showGlobalBillSearch) setShowGlobalBillSearch(false);
+      else if (printView) setPrintView(null);
+      else if (activeSubWindow) setActiveSubWindow(null);
+      else if (showDoctorStatementModal) setShowDoctorStatementModal(false);
+      else if (showAiAssistantModal) setShowAiAssistantModal(false);
+      else if (showGovernanceModal) setShowGovernanceModal(false);
+    },
+    inPrintView: Boolean(printView),
+  };
+
   useEffect(() => {
     const handleGlobalKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'F2' || (e.ctrlKey && (e.key === 's' || e.key === 'S'))) {
+      const h = globalShortcutHandlersRef.current;
+      const key = (e.key || '').toLowerCase();
+      const hasCtrlOrMeta = e.ctrlKey || e.metaKey;
+
+      if (e.key === 'F2' || (hasCtrlOrMeta && key === 's')) {
         e.preventDefault();
-        handleSaveReport();
-      } else if (e.key === 'F9' || (e.ctrlKey && (e.key === 'p' || e.key === 'P'))) {
+        e.stopPropagation();
+        h.save();
+      } else if (e.key === 'F9' || (hasCtrlOrMeta && key === 'p')) {
+        // When already inside PrintableReport preview, let the preview's own print shortcut run cleanly
+        if (h.inPrintView) return;
         e.preventDefault();
-        handleOpenPrintReport();
+        e.stopPropagation();
+        h.printReport();
       } else if (e.key === 'F10') {
         e.preventDefault();
-        handleOpenPrintInvoice();
-      } else if (e.key === 'F3' || (e.ctrlKey && (e.key === 'n' || e.key === 'N'))) {
+        e.stopPropagation();
+        h.printInvoice();
+      } else if (e.key === 'F3' || (hasCtrlOrMeta && key === 'n')) {
         e.preventDefault();
-        handleStartNewPatientScreen();
+        e.stopPropagation();
+        h.newPatient();
       } else if (e.key === 'F4') {
         e.preventDefault();
-        setIsSplitView((prev) => !prev);
-      } else if (e.key === 'F6' || (e.ctrlKey && (e.key === 'f' || e.key === 'F'))) {
+        e.stopPropagation();
+        h.toggleSplit();
+      } else if (e.key === 'F6' || (hasCtrlOrMeta && key === 'f')) {
         e.preventDefault();
         const searchInput =
           document.getElementById('quick-test-search-input') || document.getElementById('patient-name-input');
@@ -2230,22 +2409,18 @@ export default function App() {
         setActiveTab('new-report');
         setWorkflowStage(stg);
         setCurrentStep(stg === 1 ? 1 : stg === 2 ? 3 : 5);
-      } else if (e.altKey && (e.key === 'b' || e.key === 'B')) {
+      } else if (e.altKey && key === 'b') {
         e.preventDefault();
-        setShowGlobalBillSearch((prev) => !prev);
+        h.toggleBillSearch();
       } else if (e.key === 'Escape') {
-        if (showGlobalBillSearch) setShowGlobalBillSearch(false);
-        else if (printView) setPrintView(null);
-        else if (activeSubWindow) setActiveSubWindow(null);
-        else if (showDoctorStatementModal) setShowDoctorStatementModal(false);
-        else if (showAiAssistantModal) setShowAiAssistantModal(false);
-        else if (showGovernanceModal) setShowGovernanceModal(false);
+        h.closeTopOverlay();
       }
     };
 
-    window.addEventListener('keydown', handleGlobalKeyDown);
-    return () => window.removeEventListener('keydown', handleGlobalKeyDown);
-  }, [currentReportObject, printView, activeSubWindow, showDoctorStatementModal, showAiAssistantModal, showGovernanceModal, showGlobalBillSearch]);
+    // Capture phase guarantees shortcuts work reliably even when inner inputs/dropdowns/modals stop bubbling
+    window.addEventListener('keydown', handleGlobalKeyDown, { capture: true });
+    return () => window.removeEventListener('keydown', handleGlobalKeyDown, { capture: true });
+  }, []);
 
   const handleAdvanceStage = () => {
     if (workflowStage === 1) {
@@ -2466,6 +2641,7 @@ export default function App() {
                   availableTests={testMasters}
                   selectedTestIds={results.map((r) => r.testId)}
                   onAddTests={handleAddTests}
+                  onApplyProfile={handleApplyProfile}
                   onSaveCustomProfile={handleSaveCustomProfile}
                   onDeleteProfile={handleDeleteProfile}
                   onDeleteTest={handleDeleteTest}
@@ -2542,6 +2718,7 @@ export default function App() {
                   availableTests={testMasters}
                   selectedTestIds={results.map((r) => r.testId)}
                   onAddTests={handleAddTests}
+                  onApplyProfile={handleApplyProfile}
                   onSaveCustomProfile={handleSaveCustomProfile}
                   onDeleteProfile={handleDeleteProfile}
                   onDeleteTest={handleDeleteTest}
@@ -2982,6 +3159,7 @@ export default function App() {
               availableTests={testMasters}
               selectedTestIds={results.map((r) => r.testId)}
               onAddTests={handleAddTests}
+              onApplyProfile={handleApplyProfile}
               onSaveCustomProfile={handleSaveCustomProfile}
               onDeleteProfile={handleDeleteProfile}
               onDeleteTest={handleDeleteTest}
@@ -3012,6 +3190,7 @@ export default function App() {
               availableTests={testMasters}
               selectedTestIds={results.map((r) => r.testId)}
               onAddTests={handleAddTests}
+              onApplyProfile={handleApplyProfile}
               onSaveCustomProfile={handleSaveCustomProfile}
               onDeleteProfile={handleDeleteProfile}
               onDeleteTest={handleDeleteTest}

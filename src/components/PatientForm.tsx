@@ -48,6 +48,7 @@ interface PatientFormProps {
   availableTests: TestParameter[];
   selectedTestIds: string[];
   onAddTests: (testIds: string[]) => void;
+  onApplyProfile?: (profile: ProfilePackage, mode: 'add' | 'remove') => void;
   onSaveCustomProfile?: (name: string, testIds: string[]) => void;
   onDeleteProfile?: (profileId: string) => void;
   onDeleteTest?: (testId: string) => void;
@@ -71,6 +72,7 @@ export const PatientForm: React.FC<PatientFormProps> = ({
   availableTests,
   selectedTestIds,
   onAddTests,
+  onApplyProfile,
   onSaveCustomProfile,
   onDeleteProfile,
   onDeleteTest,
@@ -1552,8 +1554,8 @@ export const PatientForm: React.FC<PatientFormProps> = ({
 
       {/* Section 2 & 3: Test Selection (Compact / Dual / Guided) */}
       {showTestsSection && (
-        <div className={isTestDual ? `grid grid-cols-1 lg:grid-cols-12 ${compactProMode ? 'gap-2' : 'gap-4'} items-start` : 'space-y-4'}>
-          <div className={`${isTestDual ? `lg:col-span-7 ${compactProMode ? 'space-y-1.5' : 'max-h-[520px] overflow-y-auto pr-1 space-y-3.5'}` : 'space-y-3.5'}`}>
+        <div className={isTestDual ? `grid grid-cols-1 lg:grid-cols-12 ${compactProMode ? 'gap-2.5' : 'gap-4'} items-start` : 'space-y-4'}>
+          <div className={`${isTestDual ? `lg:col-span-8 ${compactProMode ? 'space-y-2' : 'space-y-3.5'}` : 'space-y-3.5'}`}>
             {isTestGuided && (
               <div className="flex flex-wrap items-center justify-between gap-2 bg-[#F8FAFC] p-2.5 rounded-xl border border-[#CBD5E1]">
                 <div className="flex flex-wrap items-center gap-2 text-sm sm:text-base font-bold">
@@ -1622,7 +1624,7 @@ export const PatientForm: React.FC<PatientFormProps> = ({
                   </button>
                 </div>
 
-                <div className={`flex flex-wrap items-center ${compactProMode ? 'gap-1 max-h-[82px] overflow-y-auto' : 'gap-1.5'}`}>
+                <div className={`flex flex-wrap items-center ${compactProMode ? 'gap-1.5 max-h-[144px] overflow-y-auto pr-0.5' : 'gap-2'}`}>
                   {filteredProfiles.map((prof) => {
                     const isFullySelected = prof.testIds.length > 0 && prof.testIds.every((id) => selectedTestIds.includes(id));
                     const isPartiallySelected = !isFullySelected && prof.testIds.some((id) => selectedTestIds.includes(id));
@@ -1643,29 +1645,31 @@ export const PatientForm: React.FC<PatientFormProps> = ({
                           type="button"
                           tabIndex={-1}
                           onClick={() => {
-                            if (isFullySelected) {
+                            if (onApplyProfile) {
+                              onApplyProfile(prof, isFullySelected ? 'remove' : 'add');
+                            } else if (isFullySelected) {
                               onAddTests(selectedTestIds.filter((id) => !prof.testIds.includes(id)));
                             } else {
                               onAddTests(Array.from(new Set([...selectedTestIds, ...prof.testIds])));
                             }
                           }}
-                          className={`${compactProMode ? 'min-h-[26px] py-0.5 pl-1.5 pr-1 text-xs gap-1' : 'min-h-[40px] py-1.5 pl-2.5 pr-1.5 text-sm gap-1.5'} cursor-pointer text-left flex items-center whitespace-nowrap ${
+                          className={`${compactProMode ? 'min-h-[34px] py-1 pl-2 pr-1.5 text-xs gap-1.5' : 'min-h-[42px] py-1.5 pl-3 pr-2 text-sm gap-2'} cursor-pointer text-left flex items-center whitespace-nowrap ${
                             isFullySelected || isPartiallySelected ? 'font-bold' : 'font-semibold'
                           }`}
                           title={isMr ? `#${prof.displayNumber} ${prof.description || ''} (दर: ₹${prof.packageRate})` : `#${prof.displayNumber} ${prof.description || ''} (Rate: ₹${prof.packageRate})`}
                         >
                           <span
-                            className={`text-[10px] font-mono font-black px-1 rounded ${
+                            className={`text-[10px] font-mono font-black px-1.5 py-0.5 rounded ${
                               isFullySelected ? 'bg-white/20 text-white' : 'bg-[#17324D] text-white'
                             }`}
                           >
                             {prof.displayNumber}
                           </span>
-                          <span className={compactProMode ? 'truncate max-w-[130px]' : ''}>
+                          <span className={compactProMode ? 'truncate max-w-[180px]' : ''}>
                             {profLabel}
                           </span>
                           <span
-                            className={`text-[11px] font-mono px-1 rounded font-bold tabular-nums ${
+                            className={`text-[11px] font-mono px-1.5 py-0.5 rounded font-bold tabular-nums ${
                               isFullySelected ? 'bg-[#17324D] text-white' : 'bg-[#F1F5F9] text-[#17324D]'
                             }`}
                           >
@@ -1772,7 +1776,12 @@ export const PatientForm: React.FC<PatientFormProps> = ({
                             const hit = quickSearchMatches[activeTestMatchIdx] || quickSearchMatches[0];
                             if (hit) {
                               const already = hit.testIds.every((id) => selectedTestIds.includes(id));
-                              if (already) {
+                              if (hit.kind === 'profile' && onApplyProfile) {
+                                const profObj = profiles.find((p) => p.id === hit.id);
+                                if (profObj) {
+                                  onApplyProfile(profObj, already ? 'remove' : 'add');
+                                }
+                              } else if (already) {
                                 onAddTests(selectedTestIds.filter((id) => !hit.testIds.includes(id)));
                               } else {
                                 onAddTests(Array.from(new Set([...selectedTestIds, ...hit.testIds])));
@@ -1834,7 +1843,12 @@ export const PatientForm: React.FC<PatientFormProps> = ({
                               type="button"
                               onMouseDown={(e) => {
                                 e.preventDefault();
-                                if (allAdded) {
+                                if (m.kind === 'profile' && onApplyProfile) {
+                                  const profObj = profiles.find((p) => p.id === m.id);
+                                  if (profObj) {
+                                    onApplyProfile(profObj, allAdded ? 'remove' : 'add');
+                                  }
+                                } else if (allAdded) {
                                   onAddTests(selectedTestIds.filter((id) => !m.testIds.includes(id)));
                                 } else {
                                   onAddTests(Array.from(new Set([...selectedTestIds, ...m.testIds])));
@@ -1911,8 +1925,8 @@ export const PatientForm: React.FC<PatientFormProps> = ({
                 {selectionCatalogFilter !== 'packages' && categoryFilter !== 'profiles' && (
                   <div
                     className={`grid grid-cols-1 sm:grid-cols-2 ${
-                      compactProMode && isTestDual ? 'lg:grid-cols-2' : 'lg:grid-cols-3'
-                    } ${compactProMode ? 'gap-1 p-1.5 max-h-[124px]' : 'gap-1.5 p-2 max-h-60'} overflow-y-auto bg-[#F8FAFC] rounded-xl border border-[#CBD5E1]`}
+                      compactProMode && isTestDual ? 'lg:grid-cols-3' : 'lg:grid-cols-3'
+                    } ${compactProMode ? 'gap-1.5 p-2 max-h-[260px]' : 'gap-2 p-2.5 max-h-[380px]'} overflow-y-auto bg-[#F8FAFC] rounded-xl border border-[#CBD5E1]`}
                   >
                     {filteredTests.map((test) => {
                       const isSelected = selectedTestIds.includes(test.id);
@@ -1924,7 +1938,7 @@ export const PatientForm: React.FC<PatientFormProps> = ({
                       return (
                         <div
                           key={test.id}
-                          className={`${compactProMode ? 'min-h-[28px] text-xs rounded-lg' : 'min-h-[42px] text-sm rounded-xl'} border flex items-center justify-between gap-1 overflow-hidden transition ${
+                          className={`${compactProMode ? 'min-h-[36px] text-xs rounded-lg' : 'min-h-[46px] text-sm rounded-xl'} border flex items-center justify-between gap-1 overflow-hidden transition ${
                             isSelected
                               ? 'bg-[#0F766E] text-white border-[#0F766E] shadow-2xs font-bold'
                               : 'bg-white text-[#263746] border-[#CBD5E1] hover:border-[#1D4ED8] hover:bg-[#EFF6FF]/50 font-semibold'
@@ -1940,7 +1954,7 @@ export const PatientForm: React.FC<PatientFormProps> = ({
                                 onAddTests([...selectedTestIds, test.id]);
                               }
                             }}
-                            className={`flex-1 min-w-0 flex items-center justify-between gap-1.5 cursor-pointer ${compactProMode ? 'px-2 py-1' : 'px-2.5 py-2'}`}
+                            className={`flex-1 min-w-0 flex items-center justify-between gap-1.5 cursor-pointer ${compactProMode ? 'px-2.5 py-1.5' : 'px-3 py-2'}`}
                           >
                             <div className="flex items-center gap-1 min-w-0">
                               {isSelected ? (
@@ -1992,14 +2006,14 @@ export const PatientForm: React.FC<PatientFormProps> = ({
                 )}
 
                 {selectionCatalogFilter !== 'packages' && categoryFilter === 'profiles' && (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 p-2 max-h-56 overflow-y-auto bg-[#F8FAFC] rounded-xl border border-[#CBD5E1]">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 p-2.5 max-h-72 overflow-y-auto bg-[#F8FAFC] rounded-xl border border-[#CBD5E1]">
                     {filteredProfiles.map((prof) => {
                       const isFull = prof.testIds.length > 0 && prof.testIds.every((id) => selectedTestIds.includes(id));
                       const profLabel = isMr ? prof.marathiName || prof.name : prof.name;
                       return (
                         <div
                           key={`grid-${prof.id}`}
-                          className={`flex items-center justify-between gap-1 rounded-lg border overflow-hidden text-xs ${
+                          className={`flex items-center justify-between gap-1 rounded-lg border overflow-hidden text-xs sm:text-sm min-h-[40px] ${
                             isFull
                               ? 'bg-[#0F766E] text-white border-[#0F766E] font-bold'
                               : 'bg-white text-[#263746] border-[#CBD5E1] hover:border-[#1D4ED8] font-semibold'
@@ -2009,13 +2023,15 @@ export const PatientForm: React.FC<PatientFormProps> = ({
                             type="button"
                             tabIndex={-1}
                             onClick={() => {
-                              if (isFull) {
+                              if (onApplyProfile) {
+                                onApplyProfile(prof, isFull ? 'remove' : 'add');
+                              } else if (isFull) {
                                 onAddTests(selectedTestIds.filter((id) => !prof.testIds.includes(id)));
                               } else {
                                 onAddTests(Array.from(new Set([...selectedTestIds, ...prof.testIds])));
                               }
                             }}
-                            className="flex-1 min-w-0 px-2 py-1.5 flex items-center justify-between gap-1 cursor-pointer"
+                            className="flex-1 min-w-0 px-2.5 py-2 flex items-center justify-between gap-1.5 cursor-pointer"
                           >
                             <span className="truncate">
                               <strong className="font-mono mr-1">{prof.displayNumber}.</strong>
@@ -2053,8 +2069,8 @@ export const PatientForm: React.FC<PatientFormProps> = ({
           {(isTestDual || (isTestGuided && testGuidedStep === 3)) && (
             <div
               className={`${
-                isTestDual ? `lg:col-span-5 ${compactProMode ? 'max-h-[238px]' : 'max-h-[520px]'} overflow-y-auto` : ''
-              } ${compactProMode ? 'p-2 space-y-1.5' : 'p-3.5 space-y-2'} bg-[#F8FAFC] rounded-xl border border-[#CBD5E1]`}
+                isTestDual ? `lg:col-span-4 ${compactProMode ? 'max-h-[420px]' : 'max-h-[560px]'} overflow-y-auto` : ''
+              } ${compactProMode ? 'p-2.5 space-y-2' : 'p-3.5 space-y-2'} bg-[#F8FAFC] rounded-xl border border-[#CBD5E1]`}
             >
               <div className="flex items-center justify-between border-b border-[#D4DEE6] pb-1">
                 <div className="flex items-center gap-1.5">

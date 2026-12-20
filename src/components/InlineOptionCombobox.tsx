@@ -43,7 +43,7 @@ export const InlineOptionCombobox: React.FC<InlineOptionComboboxProps> = ({
   rightAdornment,
   allowTextEdit = true,
 }) => {
-  const inputRef = useRef<HTMLInputElement>(null);
+  const inputRef = useRef<HTMLInputElement | HTMLTextAreaElement>(null);
   const popupRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const [isOpen, setIsOpen] = useState(false);
@@ -66,6 +66,16 @@ export const InlineOptionCombobox: React.FC<InlineOptionComboboxProps> = ({
   } | null>(null);
 
   const isInteractingInsideRef = useRef(false);
+  const isMultiline = !isNumeric;
+
+  // Auto-grow textarea height whenever text changes so morphology/long findings are always 100% visible
+  useLayoutEffect(() => {
+    if (!isMultiline) return;
+    const el = inputRef.current as HTMLTextAreaElement | null;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.max(30, Math.min(200, el.scrollHeight + 2))}px`;
+  }, [value, isMultiline]);
 
   const computePosition = () => {
     const el = inputRef.current;
@@ -73,15 +83,23 @@ export const InlineOptionCombobox: React.FC<InlineOptionComboboxProps> = ({
     const rect = el.getBoundingClientRect();
     const spaceBelow = window.innerHeight - rect.bottom - 12;
     const spaceAbove = rect.top - 12;
-    const desiredHeight = 250;
+    const desiredHeight = 290;
     const openUp = spaceBelow < 185 && spaceAbove > spaceBelow;
-    const maxHeight = Math.max(120, Math.min(desiredHeight, openUp ? spaceAbove : spaceBelow));
-    const width = Math.max(rect.width, 240);
-    const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
+    const maxHeight = Math.max(140, Math.min(desiredHeight, openUp ? spaceAbove : spaceBelow));
+    const longestTextLen = Math.max(
+      String(value || '').length,
+      ...options.map((o) => String(o || '').length),
+      26
+    );
+    const adaptiveWidth = Math.min(
+      Math.max(rect.width, 280, Math.min(460, longestTextLen * 7.2 + 76)),
+      window.innerWidth - 16
+    );
+    const left = Math.max(8, Math.min(rect.left, window.innerWidth - adaptiveWidth - 8));
     setCoords({
       top: openUp ? Math.max(8, rect.top - maxHeight - 4) : rect.bottom + 4,
       left,
-      width,
+      width: adaptiveWidth,
       maxHeight,
       openUp,
     });
@@ -137,7 +155,7 @@ export const InlineOptionCombobox: React.FC<InlineOptionComboboxProps> = ({
     setTimeout(() => computePosition(), 0);
   };
 
-  const handleFocus = (e: React.FocusEvent<HTMLInputElement>) => {
+  const handleFocus = (e: React.FocusEvent<HTMLInputElement | HTMLTextAreaElement>) => {
     onFocusScroll?.(e.currentTarget);
     if (isNumeric) {
       e.target.select();
@@ -162,13 +180,18 @@ export const InlineOptionCombobox: React.FC<InlineOptionComboboxProps> = ({
     }, 120);
   };
 
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
     if (e.key === 'Escape') {
       if (isOpen) {
         e.preventDefault();
         setIsOpen(false);
         setEditingIdx(null);
       }
+      return;
+    }
+
+    // Shift+Enter or Alt+Enter inside qualitative/morphology textarea inserts a newline (preserved verbatim on print!)
+    if (isMultiline && (e.key === 'Enter' || e.code === 'NumpadEnter') && (e.shiftKey || e.altKey)) {
       return;
     }
 
@@ -278,33 +301,65 @@ export const InlineOptionCombobox: React.FC<InlineOptionComboboxProps> = ({
   };
 
   return (
-    <div className="relative inline-flex items-center">
-      <div className="relative inline-flex items-center">
-        <input
-          ref={inputRef}
-          id={id}
-          type="text"
-          autoComplete="off"
-          inputMode={inputMode}
-          value={value}
-          readOnly={!allowTextEdit}
-          placeholder={placeholder}
-          title={title}
-          onChange={(e) => {
-            if (allowTextEdit) {
-              onChange(e.target.value);
+    <div className="relative inline-flex items-start w-full max-w-full">
+      <div className="relative inline-flex items-start w-full max-w-full">
+        {isMultiline ? (
+          <textarea
+            ref={inputRef as React.RefObject<HTMLTextAreaElement>}
+            id={id}
+            rows={Math.max(1, String(value || '').split('\n').length)}
+            autoComplete="off"
+            value={value}
+            readOnly={!allowTextEdit}
+            placeholder={placeholder}
+            title={
+              title ||
+              (isMr
+                ? 'एकाखाली एक लिहिण्यासाठी Shift+Enter दाबा (प्रिंटमध्ये तसेच दिसेल)'
+                : 'Press Shift+Enter for a new line (preserved verbatim when printing)')
             }
-          }}
-          onFocus={handleFocus}
-          onBlur={handleBlur}
-          onKeyDown={handleKeyDown}
-          onClick={() => {
-            if (options.length > 0 && !isOpen) {
-              handleOpen();
-            }
-          }}
-          className={`${inputClassName} ${rightAdornment ? 'pr-11' : 'pr-6'}`}
-        />
+            onChange={(e) => {
+              if (allowTextEdit) {
+                onChange(e.target.value);
+              }
+            }}
+            onFocus={handleFocus}
+            onBlur={handleBlur}
+            onKeyDown={handleKeyDown}
+            onClick={() => {
+              if (options.length > 0 && !isOpen) {
+                handleOpen();
+              }
+            }}
+            className={`${inputClassName} ${rightAdornment ? 'pr-11' : 'pr-6'} resize-y leading-snug py-1 whitespace-pre-wrap break-words min-h-[30px] overflow-hidden`}
+          />
+        ) : (
+          <input
+            ref={inputRef as React.RefObject<HTMLInputElement>}
+            id={id}
+            type="text"
+            autoComplete="off"
+            inputMode={inputMode}
+            value={value}
+            readOnly={!allowTextEdit}
+            placeholder={placeholder}
+            title={title}
+            onChange={(e) => {
+              if (allowTextEdit) {
+                onChange(e.target.value);
+              }
+            }}
+            onFocus={handleFocus}
+            onBlur={handleBlur}
+            onKeyDown={handleKeyDown}
+            onClick={() => {
+              if (options.length > 0 && !isOpen) {
+                handleOpen();
+              }
+            }}
+            className={`${inputClassName} ${rightAdornment ? 'pr-11' : 'pr-6'}`}
+          />
+        )}
         {rightAdornment && (
           <span className="absolute right-6 top-1/2 -translate-y-1/2 pointer-events-none flex items-center">
             {rightAdornment}
@@ -444,18 +499,18 @@ export const InlineOptionCombobox: React.FC<InlineOptionComboboxProps> = ({
                           setEditingIdx(null);
                           onSelectOption(opt);
                         }}
-                        className="flex-1 text-left truncate font-semibold cursor-pointer py-0.5 flex items-center gap-1.5"
+                        className="flex-1 text-left font-semibold cursor-pointer py-1 flex items-start gap-1.5 min-w-0"
                       >
                         {isSelected ? (
                           <Check
-                            className={`w-3 h-3 shrink-0 ${
+                            className={`w-3 h-3 shrink-0 mt-0.5 ${
                               isHighlighted ? 'text-emerald-200' : 'text-[#166534]'
                             }`}
                           />
                         ) : (
                           <span className="w-3 shrink-0" aria-hidden="true" />
                         )}
-                        <span className="truncate">{opt}</span>
+                        <span className="whitespace-pre-wrap break-words leading-snug">{opt}</span>
                       </button>
                       <span className="inline-flex items-center gap-0.5 shrink-0">
                         <button

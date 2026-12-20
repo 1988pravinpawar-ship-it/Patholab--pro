@@ -102,7 +102,8 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
   const [showSettingsDrawer, setShowSettingsDrawer] = useState(false);
   const [showPageShiftDrawer, setShowPageShiftDrawer] = useState(false);
   const [activePreviewPage, setActivePreviewPage] = useState<number>(1);
-  const [printTarget, setPrintTarget] = useState<'all' | 'current'>('all');
+  const [printTarget, setPrintTarget] = useState<'all' | 'current' | 'custom'>('all');
+  const [pageNumbersInput, setPageNumbersInput] = useState<string>('1');
 
   const storedSignatories = useMemo(() => getStoredSignatories().filter((s) => s.active), [report.id, settings]);
   const [selectedSignatoryIds, setSelectedSignatoryIds] = useState<string[]>(() => {
@@ -131,7 +132,7 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
     PatientLabReport['unpaidReleaseOverride'] | undefined
   >(report.unpaidReleaseOverride);
   const [showUnpaidGateModal, setShowUnpaidGateModal] = useState(false);
-  const [pendingPrintMode, setPendingPrintMode] = useState<'all' | 'current'>('all');
+  const [pendingPrintMode, setPendingPrintMode] = useState<'all' | 'current' | 'custom'>('all');
   const [releaseAuthBy, setReleaseAuthBy] = useState(settings.currentUser || 'Pravin Pawar (Owner)');
   const [releaseReason, setReleaseReason] = useState('');
 
@@ -225,6 +226,36 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
   const hasPageShifts = Object.keys(pageShifts).length > 0;
 
   useEffect(() => {
+    if (totalPages > 0) {
+      setPageNumbersInput(Array.from({ length: totalPages }, (_, i) => i + 1).join(', '));
+    } else {
+      setPageNumbersInput('1');
+    }
+  }, [totalPages, report.id]);
+
+  const selectedPrintPages = useMemo(() => {
+    const raw = String(pageNumbersInput || '').trim();
+    if (!raw) return Array.from({ length: totalPages }, (_, i) => i + 1);
+    const out = new Set<number>();
+    raw.split(/[,\s;]+/).forEach((tok) => {
+      const clean = tok.trim();
+      if (!clean) return;
+      const rangeMatch = clean.match(/^(\d+)\s*[-–]\s*(\d+)$/);
+      if (rangeMatch) {
+        const a = Math.max(1, Number(rangeMatch[1]));
+        const b = Math.min(totalPages, Number(rangeMatch[2]));
+        if (a <= b) {
+          for (let n = a; n <= b; n++) out.add(n);
+        }
+      } else if (/^\d+$/.test(clean)) {
+        const n = Number(clean);
+        if (n >= 1 && n <= totalPages) out.add(n);
+      }
+    });
+    return Array.from(out).sort((a, b) => a - b);
+  }, [pageNumbersInput, totalPages]);
+
+  useEffect(() => {
     if (activePreviewPage > totalPages) {
       setActivePreviewPage(Math.max(1, totalPages));
     }
@@ -311,7 +342,7 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
     }
   };
 
-  const invokeBrowserPrintWithPostSave = (target: 'all' | 'current') => {
+  const invokeBrowserPrintWithPostSave = (target: 'all' | 'current' | 'custom') => {
     const needsTargetSwitch = target !== printTarget;
     setPrintTarget(target);
 
@@ -345,7 +376,15 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
     }
   };
 
-  const triggerPrintWithGate = (target: 'all' | 'current') => {
+  const triggerPrintWithGate = (target: 'all' | 'current' | 'custom') => {
+    if (target === 'custom' && selectedPrintPages.length === 0) {
+      setDeliveryToast(
+        isMr
+          ? '⚠️ कृपया किमान एक वैध पेज नंबर टाका (उदा. 1, 2).'
+          : '⚠️ Please enter at least one valid page number (e.g. 1, 2).'
+      );
+      return;
+    }
     if (isPrintBlockedByDue) {
       setPendingPrintMode(target);
       setShowUnpaidGateModal(true);
@@ -353,6 +392,20 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
     }
     invokeBrowserPrintWithPostSave(target);
   };
+
+  useEffect(() => {
+    if (isCompactSplitPreview) return;
+    const onPreviewKeyDown = (e: KeyboardEvent) => {
+      const k = (e.key || '').toLowerCase();
+      if (e.key === 'F9' || ((e.ctrlKey || e.metaKey) && k === 'p')) {
+        e.preventDefault();
+        e.stopPropagation();
+        triggerPrintWithGate(selectedPrintPages.length < totalPages ? 'custom' : 'all');
+      }
+    };
+    window.addEventListener('keydown', onPreviewKeyDown, { capture: true });
+    return () => window.removeEventListener('keydown', onPreviewKeyDown, { capture: true });
+  }, [isCompactSplitPreview, selectedPrintPages, totalPages, isPrintBlockedByDue]);
 
   const didAutoPrintRef = useRef(false);
   useEffect(() => {
@@ -758,6 +811,26 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
               margin: 0 auto !important;
             }
           `
+              : printTarget === 'custom' && selectedPrintPages.length > 0
+              ? `
+            .report-page-sheet {
+              display: none !important;
+            }
+            ${selectedPrintPages
+              .map((pg, idx) => {
+                const isLastSel = idx === selectedPrintPages.length - 1;
+                return `#report-page-${pg} {
+                  display: flex !important;
+                  flex-direction: column !important;
+                  page-break-after: ${isLastSel ? 'auto' : 'always'} !important;
+                  break-after: ${isLastSel ? 'auto' : 'page'} !important;
+                  box-shadow: none !important;
+                  border: none !important;
+                  margin: 0 auto !important;
+                }`;
+              })
+              .join('\n')}
+          `
               : `
             .report-page-sheet {
               display: flex !important;
@@ -947,16 +1020,32 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
               <span>{isMr ? 'प्रिंट रिसेट' : 'Reset Print'}</span>
             </button>
 
-            {totalPages > 1 && (
-              <button
-                type="button"
-                onClick={() => triggerPrintWithGate('current')}
-                className="min-h-[40px] flex items-center gap-1.5 px-3 py-1.5 bg-[#FEF3C7] hover:bg-amber-200 text-[#92400E] text-sm font-bold rounded-xl border border-amber-400 transition cursor-pointer"
-                title={isMr ? `फक्त Page ${activePreviewPage} प्रिंट करा` : `Print only Page ${activePreviewPage}`}
-              >
-                <Printer className="w-4 h-4" />
-                <span>{isMr ? `फक्त Page ${activePreviewPage}` : `Print Page ${activePreviewPage}`}</span>
-              </button>
+            {totalPages >= 1 && (
+              <div className="flex items-center gap-1.5 bg-[#102438] px-2.5 py-1 rounded-xl border border-amber-400/50">
+                <label className="text-xs font-bold text-amber-200 whitespace-nowrap" htmlFor="report-page-numbers-input">
+                  {isMr ? 'पेजेस:' : 'Pages:'}
+                </label>
+                <input
+                  id="report-page-numbers-input"
+                  type="text"
+                  value={pageNumbersInput}
+                  onChange={(e) => setPageNumbersInput(e.target.value)}
+                  placeholder="1, 2"
+                  title={isMr ? 'जे पेज नंबर काढाल ते प्रिंट होणार नाहीत (उदा. 1, 3 किंवा 1-2)' : 'Remove any page number to skip printing it (e.g. 1, 3 or 1-2)'}
+                  className="w-24 min-h-[30px] px-2 py-0.5 rounded-lg bg-white text-[#17324D] font-mono font-bold text-xs border border-amber-300 focus:outline-none focus:ring-2 focus:ring-amber-400"
+                />
+                {totalPages > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => triggerPrintWithGate('custom')}
+                    className="min-h-[30px] flex items-center gap-1 px-2.5 py-1 bg-[#FEF3C7] hover:bg-amber-200 text-[#92400E] text-xs font-bold rounded-lg border border-amber-400 transition cursor-pointer whitespace-nowrap"
+                    title={isMr ? 'फक्त वरील निवडलेले पेजेस प्रिंट करा' : 'Print only the entered page numbers'}
+                  >
+                    <Printer className="w-3.5 h-3.5" />
+                    <span>{isMr ? `प्रिंट (${selectedPrintPages.length}/${totalPages})` : `Print (${selectedPrintPages.length}/${totalPages})`}</span>
+                  </button>
+                )}
+              </div>
             )}
 
             <button
@@ -2315,15 +2404,15 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                                             : { fontWeight: 400, color: '#111827' }
                                         }
                                       >
-                                        <span>
+                                        <span className="whitespace-pre-wrap break-words">
                                           {test.result
                                             ? formatResultMatchingRange(test.result, displayRange)
                                             : '-'}
                                         </span>
                                         {flagSymbol && (
                                           <span
-                                            className="ml-1.5 font-black text-black"
-                                            style={{ fontWeight: 900, color: '#000000' }}
+                                            className="ml-1.5 font-medium"
+                                            style={{ fontWeight: 500, color: '#64748B', fontSize: '0.86em' }}
                                           >
                                             {flagSymbol}
                                           </span>
@@ -2425,12 +2514,12 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                   </div>
                 )}
 
-              {/* Footer & Signatories */}
+              {/* Footer & Signatories — positioned right below the last test instead of pushed far down */}
               <div
-                className={`mt-auto pt-2 ${
+                className={`mt-5 pt-2 ${
                   pageConfig.showFooterDivider === false ? '' : 'border-t-2 border-black'
-                } text-[10pt] text-black break-inside-avoid flex flex-col justify-end`}
-                style={{ minHeight: `${Math.max(8, pageConfig.footerHeightMm ?? 16)}mm` }}
+                } text-[10pt] text-black break-inside-avoid flex flex-col justify-start`}
+                style={{ minHeight: `${Math.max(8, pageConfig.footerHeightMm ?? 14)}mm` }}
               >
                 <div className="flex items-end justify-between gap-4 mb-2">
                   {storedSignatories.length > 0 ? (
@@ -2570,15 +2659,34 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
           <span>{isMr ? '← मुख्य फॉर्मकडे परत जा' : '← Back to Editor'}</span>
         </button>
 
-        {totalPages > 1 && (
-          <button
-            type="button"
-            onClick={() => triggerPrintWithGate('current')}
-            className="min-h-[46px] flex items-center gap-2 px-5 py-2.5 bg-[#17324D] hover:bg-[#102438] text-white font-bold text-base rounded-xl shadow-sm transition cursor-pointer"
-          >
-            <Printer className="w-5 h-5 text-amber-300" />
-            <span>{isMr ? `फक्त Page ${activePreviewPage} प्रिंट करा` : `Print Page ${activePreviewPage}`}</span>
-          </button>
+        {totalPages >= 1 && (
+          <div className="flex items-center gap-2 bg-[#17324D] px-3.5 py-2 rounded-xl border border-[#35618C] shadow-sm">
+            <label className="text-sm font-bold text-amber-200 whitespace-nowrap" htmlFor="bottom-page-numbers-input">
+              {isMr ? 'पेज नंबर:' : 'Page No:'}
+            </label>
+            <input
+              id="bottom-page-numbers-input"
+              type="text"
+              value={pageNumbersInput}
+              onChange={(e) => setPageNumbersInput(e.target.value)}
+              placeholder="1, 2"
+              className="w-28 min-h-[34px] px-2.5 py-1 rounded-lg bg-white text-[#17324D] font-mono font-bold text-sm border border-amber-300 focus:outline-none focus:ring-2 focus:ring-amber-400"
+            />
+            {totalPages > 1 && (
+              <button
+                type="button"
+                onClick={() => triggerPrintWithGate('custom')}
+                className="min-h-[36px] flex items-center gap-1.5 px-3.5 py-1.5 bg-[#FEF3C7] hover:bg-amber-200 text-[#92400E] font-bold text-sm rounded-lg transition cursor-pointer whitespace-nowrap"
+              >
+                <Printer className="w-4 h-4" />
+                <span>
+                  {isMr
+                    ? `निवडलेले प्रिंट (${selectedPrintPages.length}/${totalPages})`
+                    : `Print Selected (${selectedPrintPages.length}/${totalPages})`}
+                </span>
+              </button>
+            )}
+          </div>
         )}
 
         <button

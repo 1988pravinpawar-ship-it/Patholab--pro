@@ -89,7 +89,10 @@ export interface ProfilePackage {
   department?: string;
   testIds: string[];
   packageRate: number;
+  packageCost?: number; // Independent total package cost (isolated from standalone test costs)
   individualRate?: number;
+  testPriceOverrides?: Record<string, number>; // Per-test price distribution inside this package ONLY
+  testCostOverrides?: Record<string, number>; // Per-test cost distribution inside this package ONLY
   sampleType?: string;
   description?: string;
   discount?: number;
@@ -255,6 +258,8 @@ export interface TestResultValue {
   previousValue?: string;
   previousDate?: string;
   addedInsideProfile?: boolean;
+  sourcePackageId?: string; // Set when added from a package (keeps pricing isolated from standalone test fee)
+  sourcePackageName?: string;
   printIncluded?: boolean; // Optional print/PDF inclusion toggle (default true for filled values; unchecked rows omitted)
 }
 

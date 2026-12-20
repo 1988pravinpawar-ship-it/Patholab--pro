@@ -183,10 +183,21 @@ export function evaluateResultStatus(
     return 'normal';
   }
 
-  if (testParam.criticalLow !== undefined && numeric <= testParam.criticalLow) {
+  if (min !== undefined && max !== undefined && numeric >= min && numeric <= max) {
+    return 'normal';
+  }
+  if (min !== undefined && max === undefined && numeric >= min) {
+    return 'normal';
+  }
+  if (min === undefined && max !== undefined && numeric <= max) {
+    return 'normal';
+  }
+
+  // Only fire critical alerts when value is outside the configured normal range (or when no normal bound covers that side)
+  if (testParam.criticalLow !== undefined && (min === undefined || testParam.criticalLow < min) && numeric <= testParam.criticalLow) {
     return 'critical';
   }
-  if (testParam.criticalHigh !== undefined && numeric >= testParam.criticalHigh) {
+  if (testParam.criticalHigh !== undefined && (max === undefined || testParam.criticalHigh > max) && numeric >= testParam.criticalHigh) {
     return 'critical';
   }
 
@@ -887,7 +898,9 @@ export function calculateReportTotals(
   let totalCost = 0;
   let cbcCost = 0;
 
-  if (hasCbcPanel && groupCbc) {
+  const cbcHasExplicitPackagePricing = cbcTests.some((r) => Boolean(r.sourcePackageId));
+
+  if (hasCbcPanel && groupCbc && !cbcHasExplicitPackagePricing) {
     gross = cbcFee + nonCbcGross;
     const rawCbcCost = cbcTests.reduce((acc, r) => acc + (r.isOutsourced ? 0 : (r.cost || 0)), 0);
     cbcCost = rawCbcCost > 0 ? rawCbcCost : 50;
@@ -917,6 +930,56 @@ export function calculateReportTotals(
     filledTestsCount,
     totalTestsCount: results.length,
   };
+}
+
+/**
+ * Proportionally distributes a package total (price or cost) across its member tests
+ * while keeping the exact rounded sum equal to targetTotal.
+ * Completely isolated from standalone TestParameter.defaultFee / defaultCost.
+ */
+export function distributePackageAmount(
+  testIds: string[],
+  targetTotal: number,
+  weightsById: Record<string, number>
+): Record<string, number> {
+  const result: Record<string, number> = {};
+  if (testIds.length === 0) return result;
+  const cleanTarget = Math.max(0, Math.round(Number(targetTotal || 0)));
+  if (cleanTarget === 0) {
+    testIds.forEach((id) => {
+      result[id] = 0;
+    });
+    return result;
+  }
+
+  const rawWeights = testIds.map((id) => Math.max(0, Number(weightsById[id] || 0)));
+  const totalWeight = rawWeights.reduce((a, b) => a + b, 0);
+
+  let allocated = 0;
+  testIds.forEach((id, idx) => {
+    const share =
+      totalWeight > 0
+        ? Math.floor((cleanTarget * rawWeights[idx]) / totalWeight)
+        : Math.floor(cleanTarget / testIds.length);
+    result[id] = share;
+    allocated += share;
+  });
+
+  // Assign rounding remainder cleanly to the first highest-weighted test
+  const remainder = cleanTarget - allocated;
+  if (remainder !== 0) {
+    let targetIdx = 0;
+    let bestWeight = -1;
+    rawWeights.forEach((w, idx) => {
+      if (w > bestWeight) {
+        bestWeight = w;
+        targetIdx = idx;
+      }
+    });
+    result[testIds[targetIdx]] = Math.max(0, (result[testIds[targetIdx]] || 0) + remainder);
+  }
+
+  return result;
 }
 
 export function formatINR(amount: number): string {
