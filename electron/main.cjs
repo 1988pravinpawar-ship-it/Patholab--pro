@@ -483,6 +483,15 @@ function summarizeUpdaterError(err) {
     return 'GitHub Release (latest.yml) not found (404). Make sure the repository is Public and the latest release is published.';
   }
   if (
+    lower.includes('err_cert_authority_invalid') ||
+    lower.includes('err_cert_date_invalid') ||
+    lower.includes('cert_has_expired') ||
+    lower.includes('unable to verify') ||
+    lower.includes('certificate')
+  ) {
+    return 'Windows 7 SSL certificate or PC Date/Time blocked HTTPS auto-update. Check PC Date/Time or download the latest Windows Setup ZIP manually from GitHub Releases.';
+  }
+  if (
     lower.includes('enotfound') ||
     lower.includes('err_internet_disconnected') ||
     lower.includes('econnrefused') ||

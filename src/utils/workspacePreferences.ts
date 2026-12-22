@@ -142,12 +142,12 @@ export function getScreenWidthContainerClass(
     return 'max-w-none px-2 sm:px-3';
   }
   if (widthPreset === 'compact') {
-    if (screenKey === 'entry-billing') return 'max-w-[780px] px-2';
-    if (screenKey === 'settings' || screenKey === 'stage-1') return 'max-w-[700px] px-2.5';
-    return 'max-w-[780px] px-2.5';
+    if (screenKey === 'entry-billing') return 'max-w-[1220px] px-2 sm:px-3';
+    if (screenKey === 'settings') return 'max-w-[980px] px-2.5 sm:px-3';
+    return 'max-w-[1140px] px-2.5 sm:px-3';
   }
   // medium
-  if (screenKey === 'entry-billing') return 'max-w-[960px] px-2.5';
-  if (screenKey === 'settings') return 'max-w-[880px] px-3';
-  return 'max-w-[980px] px-3';
+  if (screenKey === 'entry-billing') return 'max-w-[1440px] px-2 sm:px-3';
+  if (screenKey === 'settings') return 'max-w-[1180px] px-2.5 sm:px-3';
+  return 'max-w-[1380px] px-2.5 sm:px-3';
 }

@@ -99,6 +99,7 @@ export const Header: React.FC<HeaderProps> = ({
   const [desktopUpdateState, setDesktopUpdateState] = useState<DesktopUpdatePayload | null>(null);
   const [showDesktopUpdateModal, setShowDesktopUpdateModal] = useState(false);
   const [isInstallingDesktopUpdate, setIsInstallingDesktopUpdate] = useState(false);
+  const [dismissedUpdateVersion, setDismissedUpdateVersion] = useState<string | null>(null);
 
   const isMr = language === 'mr';
   const zoomPct = Math.min(135, Math.max(65, Number(settings.uiZoomPct ?? 100)));
@@ -134,6 +135,17 @@ export const Header: React.FC<HeaderProps> = ({
         return isMr
           ? 'इंटरनेट किंवा GitHub सर्व्हरशी संपर्क होऊ शकला नाही. इंटरनेट कनेक्शन तपासा.'
           : 'Could not reach GitHub update server. Please check your internet connection.';
+      }
+      if (
+        lower.includes('err_cert_authority_invalid') ||
+        lower.includes('err_cert_date_invalid') ||
+        lower.includes('cert_has_expired') ||
+        lower.includes('unable to verify') ||
+        lower.includes('certificate')
+      ) {
+        return isMr
+          ? 'Windows 7 चे जुने SSL प्रमाणपत्र किंवा संगणकाची चुकीची तारीख/वेळ यामुळे ऑटो-अपडेट अडले आहे. कृपया PC Date/Time तपासा किंवा नवीन Setup ZIP/Offline HTML मॅन्युअली डाउनलोड करा.'
+          : 'Windows 7 SSL certificate or wrong PC Date/Time blocked HTTPS auto-update. Check Date/Time or download the latest Setup ZIP/Offline HTML manually.';
       }
       if (lower.includes('403') || lower.includes('rate limit')) {
         return isMr
@@ -449,9 +461,35 @@ export const Header: React.FC<HeaderProps> = ({
         setDownloadBanner({
           ok: false,
           text: isMr
-            ? `⚠️ अपडेट डाउनलोड झाले नाही (${result.error || 'Server unreachable'}).`
-            : `⚠️ Could not download update (${result.error || 'Server unreachable'}).`,
+            ? `⚠️ थेट डाउनलोड झाले नाही (${result.error || 'Server unreachable'}). खालील GitHub Release लिंकवरून डाउनलोड करा.`
+            : `⚠️ Direct download failed (${result.error || 'Server unreachable'}). Use the GitHub Release link to download.`,
         });
+      }
+    } else if (availableUpdate?.offlineBundleUrl || availableUpdate?.releasePageUrl) {
+      // GitHub Release detected from web/mobile preview — don't endlessly reload the same preview version!
+      const targetUrl =
+        availableUpdate.offlineBundleUrl ||
+        availableUpdate.setupExeUrl ||
+        availableUpdate.releasePageUrl ||
+        '';
+      setDownloadBanner({
+        ok: true,
+        text: isMr
+          ? `✅ बॅकअप Snapshot सेव्ह झाला! वेब/मोबाईल प्रिव्ह्यू रीलोड केल्याने GitHub Release (${availableUpdate.version}) आपोआप बदलत नाही — कृपया खालील "Download v${availableUpdate.version}" बटणावरून नवीन फाईल डाउनलोड करा.`
+          : `✅ Safety snapshot saved! Reloading web preview cannot install GitHub Release (${availableUpdate.version}) directly — use the Download button to get the new file.`,
+      });
+      if (targetUrl) {
+        try {
+          const a = document.createElement('a');
+          a.href = targetUrl;
+          a.target = '_blank';
+          a.rel = 'noopener noreferrer';
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+        } catch {
+          // link is also shown in banner below
+        }
       }
     } else {
       try {
@@ -1005,8 +1043,8 @@ export const Header: React.FC<HeaderProps> = ({
         </div>
       )}
 
-      {availableUpdate && (
-        <div className="px-4 py-2 bg-amber-500 text-slate-950 text-xs font-extrabold flex flex-wrap items-center justify-center gap-3 border-t border-amber-600">
+      {availableUpdate && dismissedUpdateVersion !== availableUpdate.version && (
+        <div className="px-3 sm:px-4 py-2 bg-amber-500 text-slate-950 text-xs font-extrabold flex flex-wrap items-center justify-center gap-2 sm:gap-3 border-t border-amber-600">
           {desktopUpdateState?.status === 'downloading' ? (
             <span>
               {isMr
@@ -1015,7 +1053,7 @@ export const Header: React.FC<HeaderProps> = ({
             </span>
           ) : (
             <>
-              <span>
+              <span className="text-center">
                 {isMr
                   ? desktopUpdateState?.status === 'downloaded'
                     ? `✅ नवीन अपडेट (v${availableUpdate.version}) तयार आहे! सर्व डेटा सुरक्षित राहील.`
@@ -1024,23 +1062,43 @@ export const Header: React.FC<HeaderProps> = ({
                   ? `✅ Update v${availableUpdate.version} is ready to install! All lab data stays safe.`
                   : `New Software Update (${availableUpdate.version}) available! Update safely with auto Pre-Update Snapshot:`}
               </span>
-              <button
-                type="button"
-                disabled={isInstallingDesktopUpdate}
-                onClick={handleApplyUpdate}
-                className="px-3 py-1 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-[11px] font-bold cursor-pointer flex items-center gap-1 disabled:opacity-60"
-              >
-                <RefreshCw className={`w-3 h-3 ${isInstallingDesktopUpdate ? 'animate-spin' : ''}`} />
-                <span>
-                  {desktopUpdateState?.status === 'downloaded'
-                    ? isMr
-                      ? 'आता अपडेट व रीस्टार्ट करा'
-                      : 'Update & Restart Now'
-                    : isMr
-                    ? 'Snapshot जतन करून अपडेट करा'
-                    : 'Save Snapshot & Update Now'}
-                </span>
-              </button>
+              <div className="flex flex-wrap items-center justify-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={isInstallingDesktopUpdate}
+                  onClick={handleApplyUpdate}
+                  className="px-3 py-1 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-[11px] font-bold cursor-pointer flex items-center gap-1 disabled:opacity-60"
+                >
+                  <RefreshCw className={`w-3 h-3 ${isInstallingDesktopUpdate ? 'animate-spin' : ''}`} />
+                  <span>
+                    {desktopUpdateState?.status === 'downloaded'
+                      ? isMr
+                        ? 'आता अपडेट व रीस्टार्ट करा'
+                        : 'Update & Restart Now'
+                      : isMr
+                      ? 'Snapshot जतन करून अपडेट करा'
+                      : 'Save Snapshot & Update Now'}
+                  </span>
+                </button>
+                {(availableUpdate.releasePageUrl || availableUpdate.offlineBundleUrl) && (
+                  <a
+                    href={availableUpdate.releasePageUrl || availableUpdate.offlineBundleUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-2.5 py-1 bg-white/90 hover:bg-white text-slate-900 rounded-lg text-[11px] font-bold border border-slate-900/20"
+                  >
+                    {isMr ? `GitHub वर v${availableUpdate.version}` : `Open v${availableUpdate.version}`}
+                  </a>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setDismissedUpdateVersion(availableUpdate.version)}
+                  className="px-2 py-1 rounded-lg bg-slate-900/15 hover:bg-slate-900/25 text-slate-950 text-[11px] font-bold cursor-pointer"
+                  title={isMr ? 'सध्या बंद करा' : 'Dismiss'}
+                >
+                  ✕
+                </button>
+              </div>
             </>
           )}
         </div>

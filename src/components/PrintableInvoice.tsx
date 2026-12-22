@@ -3488,12 +3488,15 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
                               {settings.enableGst ? 'TAX BILL / RECEIPT' : 'BILL / RECEIPT'}
                             </div>
                             <div
-                              className="font-black font-mono text-black leading-tight break-all"
-                              style={{ fontSize: '0.74em' }}
+                              className="font-black font-mono text-black leading-tight break-words"
+                              style={{ fontSize: '0.68em', overflowWrap: 'anywhere' }}
                             >
                               Bill No: #{effBillNumber}
                             </div>
-                            <div className="text-[#111827] font-mono leading-tight whitespace-nowrap" style={{ fontSize: '0.74em' }}>
+                            <div
+                              className="text-[#111827] font-mono leading-tight break-words"
+                              style={{ fontSize: '0.68em' }}
+                            >
                               Date: {effBillDate}
                             </div>
                           </div>
@@ -3905,13 +3908,13 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
                       style={{ gap: `${Math.max(4, Math.round(8 * m.scale))}px` }}
                     >
                       <div className="min-w-0 flex-1 text-left">
-                        {sigPos === 'left' ? signatureBlock : thankYouBlock}
+                        {sigPos === 'left' ? signatureBlock : null}
                       </div>
                       <div className="min-w-0 shrink-0 text-center">
                         {sigPos === 'center' ? signatureBlock : null}
                       </div>
-                      <div className="min-w-0 shrink-0 text-right">
-                        {sigPos === 'right' ? signatureBlock : sigPos === 'left' ? thankYouBlock : null}
+                      <div className="min-w-0 flex-1 text-right">
+                        {sigPos === 'right' ? signatureBlock : null}
                       </div>
                     </div>
                   </div>
@@ -3921,26 +3924,29 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
                     style={{ gap: `${Math.max(4, Math.round(8 * m.scale))}px` }}
                   >
                     {/* Left Slot */}
-                    <div className="flex flex-col items-start gap-1 min-w-0 shrink-0 max-w-[44%]">
+                    <div className="flex flex-col items-start gap-1 min-w-0 max-w-[48%]">
                       {(showPaymentQr || showQrStatusBox) && qrPos === 'bottom-left' && paymentQrCard}
                       {sigPos === 'left' && signatureBlock}
-                      {sigPos !== 'left' && qrPos !== 'bottom-left' && thankYouBlock}
                     </div>
 
                     {/* Center Slot */}
                     <div className="flex-1 flex flex-col items-center justify-end gap-1 min-w-0 px-1 text-center overflow-hidden">
                       {sigPos === 'center' && signatureBlock}
-                      {(((showPaymentQr || showQrStatusBox) && qrPos === 'bottom-left' && sigPos !== 'left') ||
-                        ((showPaymentQr || showQrStatusBox) && qrPos === 'bottom-right' && sigPos !== 'right')) &&
-                        thankYouBlock}
                     </div>
 
                     {/* Right Slot */}
-                    <div className="flex flex-col items-end gap-1 min-w-0 shrink-0 max-w-[44%]">
+                    <div className="flex flex-col items-end gap-1 min-w-0 max-w-[48%]">
                       {(showPaymentQr || showQrStatusBox) && qrPos === 'bottom-right' && paymentQrCard}
                       {sigPos === 'right' && signatureBlock}
-                      {sigPos === 'left' && !(showPaymentQr || showQrStatusBox) && thankYouBlock}
                     </div>
+                  </div>
+                )}
+                {thankYouBlock && (
+                  <div
+                    className="w-full text-center"
+                    style={{ marginTop: `${Math.max(3, Math.round(5 * m.scale))}px` }}
+                  >
+                    {thankYouBlock}
                   </div>
                 )}
               </div>

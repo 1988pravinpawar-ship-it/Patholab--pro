@@ -1,5 +1,5 @@
 import React, { useState, useMemo } from 'react';
-import { PatientInfo, TestParameter, PatientLabReport, ProfilePackage, ScreenLayoutMode } from '../types/pathology';
+import { PatientInfo, TestParameter, TestResultValue, PatientLabReport, ProfilePackage, ScreenLayoutMode } from '../types/pathology';
 import {
   User,
   Phone,
@@ -47,6 +47,7 @@ interface PatientFormProps {
   setPatient: React.Dispatch<React.SetStateAction<PatientInfo>>;
   availableTests: TestParameter[];
   selectedTestIds: string[];
+  selectedResults?: TestResultValue[];
   onAddTests: (testIds: string[]) => void;
   onApplyProfile?: (profile: ProfilePackage, mode: 'add' | 'remove') => void;
   onSaveCustomProfile?: (name: string, testIds: string[]) => void;
@@ -71,6 +72,7 @@ export const PatientForm: React.FC<PatientFormProps> = ({
   setPatient,
   availableTests,
   selectedTestIds,
+  selectedResults,
   onAddTests,
   onApplyProfile,
   onSaveCustomProfile,
@@ -1554,8 +1556,8 @@ export const PatientForm: React.FC<PatientFormProps> = ({
 
       {/* Section 2 & 3: Test Selection (Compact / Dual / Guided) */}
       {showTestsSection && (
-        <div className={isTestDual ? `grid grid-cols-1 lg:grid-cols-12 ${compactProMode ? 'gap-2.5' : 'gap-4'} items-start` : 'space-y-4'}>
-          <div className={`${isTestDual ? `lg:col-span-8 ${compactProMode ? 'space-y-2' : 'space-y-3.5'}` : 'space-y-3.5'}`}>
+        <div className={isTestDual ? `grid grid-cols-1 2xl:grid-cols-12 ${compactProMode ? 'gap-2.5' : 'gap-4'} items-start` : 'space-y-4'}>
+          <div className={`${isTestDual ? `2xl:col-span-8 min-w-0 ${compactProMode ? 'space-y-2' : 'space-y-3.5'}` : 'space-y-3.5 min-w-0'}`}>
             {isTestGuided && (
               <div className="flex flex-wrap items-center justify-between gap-2 bg-[#F8FAFC] p-2.5 rounded-xl border border-[#CBD5E1]">
                 <div className="flex flex-wrap items-center gap-2 text-sm sm:text-base font-bold">
@@ -1665,7 +1667,7 @@ export const PatientForm: React.FC<PatientFormProps> = ({
                           >
                             {prof.displayNumber}
                           </span>
-                          <span className={compactProMode ? 'truncate max-w-[180px]' : ''}>
+                          <span className={compactProMode ? 'truncate max-w-[260px]' : ''}>
                             {profLabel}
                           </span>
                           <span
@@ -1924,9 +1926,9 @@ export const PatientForm: React.FC<PatientFormProps> = ({
                 {/* Test Grid / Buttons (or Profiles list when Profiles shortcut selected) */}
                 {selectionCatalogFilter !== 'packages' && categoryFilter !== 'profiles' && (
                   <div
-                    className={`grid grid-cols-1 sm:grid-cols-2 ${
-                      compactProMode && isTestDual ? 'lg:grid-cols-3' : 'lg:grid-cols-3'
-                    } ${compactProMode ? 'gap-1.5 p-2 max-h-[260px]' : 'gap-2 p-2.5 max-h-[380px]'} overflow-y-auto bg-[#F8FAFC] rounded-xl border border-[#CBD5E1]`}
+                    className={`grid grid-cols-[repeat(auto-fill,minmax(152px,1fr))] sm:grid-cols-[repeat(auto-fill,minmax(170px,1fr))] ${
+                      compactProMode ? 'gap-1.5 p-2 max-h-[280px]' : 'gap-2 p-2.5 max-h-[380px]'
+                    } overflow-y-auto bg-[#F8FAFC] rounded-xl border border-[#CBD5E1]`}
                   >
                     {filteredTests.map((test) => {
                       const isSelected = selectedTestIds.includes(test.id);
@@ -2069,7 +2071,7 @@ export const PatientForm: React.FC<PatientFormProps> = ({
           {(isTestDual || (isTestGuided && testGuidedStep === 3)) && (
             <div
               className={`${
-                isTestDual ? `lg:col-span-4 ${compactProMode ? 'max-h-[420px]' : 'max-h-[560px]'} overflow-y-auto` : ''
+                isTestDual ? `2xl:col-span-4 min-w-0 ${compactProMode ? 'max-h-[260px] 2xl:max-h-[460px]' : 'max-h-[560px]'} overflow-y-auto` : 'min-w-0'
               } ${compactProMode ? 'p-2.5 space-y-2' : 'p-3.5 space-y-2'} bg-[#F8FAFC] rounded-xl border border-[#CBD5E1]`}
             >
               <div className="flex items-center justify-between border-b border-[#D4DEE6] pb-1">
@@ -2090,28 +2092,48 @@ export const PatientForm: React.FC<PatientFormProps> = ({
                 </div>
               ) : (
                 <div className="divide-y divide-[#E9EEF2] bg-white rounded-lg border border-[#CBD5E1] overflow-hidden">
-                  {selectedTestObjects.map((t, idx) => (
-                    <div key={t.id} className={`${compactProMode ? 'px-2 py-1 text-xs' : 'px-3.5 py-2.5 text-base'} flex items-center justify-between gap-1.5 hover:bg-[#F8FAFC]`}>
-                      <div className="min-w-0">
-                        <div className="font-bold text-[#263746] truncate">
-                          {idx + 1}. {useShortTestNames ? getDisplayTestName(t.id, t.name, true) : isMr ? t.marathiName : t.name}
+                  {selectedTestObjects.map((t, idx) => {
+                    const matchedRes = selectedResults?.find((r) => r.testId === t.id);
+                    const billedFee = matchedRes !== undefined ? Number(matchedRes.fee) || 0 : t.defaultFee;
+                    const isPkgAllocated = Boolean(matchedRes?.sourcePackageId);
+                    return (
+                      <div key={t.id} className={`${compactProMode ? 'px-2 py-1 text-xs' : 'px-3.5 py-2.5 text-base'} flex items-center justify-between gap-1.5 hover:bg-[#F8FAFC]`}>
+                        <div className="min-w-0">
+                          <div className="font-bold text-[#263746] truncate">
+                            {idx + 1}. {useShortTestNames ? getDisplayTestName(t.id, t.name, true) : isMr ? t.marathiName : t.name}
+                          </div>
+                          {!compactProMode && (
+                            <div className="text-xs text-[#4B5563] font-medium truncate">
+                              {isPkgAllocated && matchedRes?.sourcePackageName
+                                ? `${t.category} • ${matchedRes.sourcePackageName}`
+                                : t.category}
+                            </div>
+                          )}
                         </div>
-                        {!compactProMode && <div className="text-xs text-[#4B5563] font-medium">{t.category}</div>}
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <span
+                            className="font-mono font-extrabold text-[#17324D] tabular-nums"
+                            title={
+                              isPkgAllocated
+                                ? `Package fee share (Standard rate: ₹${t.defaultFee})`
+                                : undefined
+                            }
+                          >
+                            ₹{billedFee}
+                          </span>
+                          <button
+                            type="button"
+                            tabIndex={-1}
+                            onClick={() => onAddTests(selectedTestIds.filter((id) => id !== t.id))}
+                            className={`${compactProMode ? 'min-h-[24px] min-w-[24px]' : 'min-h-[30px] min-w-[30px]'} flex items-center justify-center text-[#B91C1C] bg-[#FEE2E2]/50 hover:bg-[#FEE2E2] rounded transition cursor-pointer`}
+                            title={isMr ? 'काढा (-)' : 'Remove (-)'}
+                          >
+                            <Minus className="w-3 h-3" />
+                          </button>
+                        </div>
                       </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <span className="font-mono font-extrabold text-[#17324D] tabular-nums">₹{t.defaultFee}</span>
-                        <button
-                          type="button"
-                          tabIndex={-1}
-                          onClick={() => onAddTests(selectedTestIds.filter((id) => id !== t.id))}
-                          className={`${compactProMode ? 'min-h-[24px] min-w-[24px]' : 'min-h-[30px] min-w-[30px]'} flex items-center justify-center text-[#B91C1C] bg-[#FEE2E2]/50 hover:bg-[#FEE2E2] rounded transition cursor-pointer`}
-                          title={isMr ? 'काढा (-)' : 'Remove (-)'}
-                        >
-                          <Minus className="w-3 h-3" />
-                        </button>
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>

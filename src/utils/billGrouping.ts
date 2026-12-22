@@ -197,7 +197,9 @@ export function buildGroupedBillRows(params: {
 
     const rawMemberSum =
       Math.round(bucket.tests.reduce((s, t) => s + (Number(t.fee) || 0), 0) * 100) / 100;
-    const isCbcPackagePriced = bucket.isCbc && groupCbcInBilling && bucket.tests.length > 1;
+    const hasPackageOwnedMember = bucket.tests.some((t) => Boolean(t.sourcePackageId));
+    const isCbcPackagePriced =
+      bucket.isCbc && !hasPackageOwnedMember && groupCbcInBilling && bucket.tests.length > 1;
     const combinedAmount = isCbcPackagePriced ? cbcPackageFee : rawMemberSum;
 
     const override = groupOverrides[token.key];

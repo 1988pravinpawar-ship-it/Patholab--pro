@@ -390,7 +390,7 @@ export function computeBillAutoScale(
     sectionGapPx,
     boxPadPx,
     borderPx,
-    billBoxWidthPct: dims.contentWidthMm < 72 ? 43 : 40,
+    billBoxWidthPct: dims.contentWidthMm < 72 ? 46 : 44,
     totalsBoxWidthPct: dims.contentWidthMm < 72 ? 47 : 42,
     srColWidthPct: 10,
     amtColWidthPct: dims.contentWidthMm < 72 ? 26 : 22,

@@ -2735,8 +2735,8 @@ export default function App() {
       return (
         <div className="pl-pro-dense space-y-2">
           {/* Single Slim Unified Pro Action & 2-Step Stage Bar */}
-          <div className="no-print bg-white rounded-xl border border-[#CBD5E1] px-2 py-1.5 flex flex-wrap items-center justify-between gap-1.5 shadow-2xs">
-            <div className="flex items-center gap-1.5 flex-1 min-w-[260px]">
+          <div className="no-print bg-white rounded-xl border border-[#CBD5E1] p-1.5 sm:px-2 sm:py-1.5 flex flex-col md:flex-row md:items-center justify-between gap-1.5 shadow-2xs">
+            <div className="grid grid-cols-2 md:flex md:items-center gap-1.5 w-full md:w-auto md:flex-1 min-w-0">
               <button
                 type="button"
                 id="pro-stage-entry-billing"
@@ -2744,7 +2744,7 @@ export default function App() {
                   setWorkflowStage(1);
                   setCurrentStep(1);
                 }}
-                className={`min-h-[32px] flex-1 flex items-center justify-between gap-1.5 px-2.5 py-1 rounded-lg text-xs font-extrabold transition cursor-pointer ${
+                className={`min-h-[36px] md:min-h-[32px] md:flex-1 flex items-center justify-between gap-1 px-2 sm:px-2.5 py-1 rounded-lg text-[11px] sm:text-xs font-extrabold transition cursor-pointer min-w-0 ${
                   !isResultsView
                     ? 'bg-[#0F766E] text-white shadow-xs'
                     : isStage1Done && isStage2Done
@@ -2752,16 +2752,16 @@ export default function App() {
                       : 'bg-[#F3F6F8] text-[#263746] border border-[#CBD5E1] hover:bg-slate-200'
                 }`}
               >
-                <span className="flex items-center gap-1.5 truncate">
+                <span className="flex items-center gap-1 min-w-0 truncate">
                   <User className="w-3.5 h-3.5 shrink-0" />
                   <span className="truncate">
-                    {isMr ? '१. नोंदणी, चाचण्या व बिलिंग' : '1. Entry, Tests & Billing'}
+                    {isMr ? '१. नोंदणी व बिलिंग' : '1. Entry & Billing'}
                   </span>
                 </span>
-                <span className="text-[11px] font-mono tabular-nums shrink-0 opacity-90">
+                <span className="hidden sm:inline text-[11px] font-mono tabular-nums shrink-0 opacity-90">
                   {results.length > 0
-                    ? `${results.length} ${isMr ? 'टेस्ट' : 'tests'} · ₹${billing.netPatientPayable}`
-                    : `PID #${patient.patientId}`}
+                    ? `${results.length}t · ₹${billing.netPatientPayable}`
+                    : `#${patient.patientId}`}
                 </span>
               </button>
 
@@ -2772,7 +2772,7 @@ export default function App() {
                   setWorkflowStage(3);
                   setCurrentStep(5);
                 }}
-                className={`min-h-[32px] flex-1 flex items-center justify-between gap-1.5 px-2.5 py-1 rounded-lg text-xs font-extrabold transition cursor-pointer ${
+                className={`min-h-[36px] md:min-h-[32px] md:flex-1 flex items-center justify-between gap-1 px-2 sm:px-2.5 py-1 rounded-lg text-[11px] sm:text-xs font-extrabold transition cursor-pointer min-w-0 ${
                   isResultsView
                     ? 'bg-[#0F766E] text-white shadow-xs'
                     : isStage3Done
@@ -2780,52 +2780,56 @@ export default function App() {
                       : 'bg-[#F3F6F8] text-[#263746] border border-[#CBD5E1] hover:bg-slate-200'
                 }`}
               >
-                <span className="flex items-center gap-1.5 truncate">
+                <span className="flex items-center gap-1 min-w-0 truncate">
                   <ClipboardCheck className="w-3.5 h-3.5 shrink-0" />
-                  <span className="truncate">{isMr ? '२. निकाल नोंदणी व अंतिम रिपोर्ट' : '2. Results & Final Report'}</span>
+                  <span className="truncate">{isMr ? '२. निकाल व रिपोर्ट' : '2. Results & Report'}</span>
                 </span>
-                <span className="text-[11px] font-mono tabular-nums shrink-0 opacity-90">
+                <span className="hidden sm:inline text-[11px] font-mono tabular-nums shrink-0 opacity-90">
                   {results.length > 0 ? `${filledResultsCount}/${results.length}` : 'Alt+3'}
                 </span>
               </button>
             </div>
 
-            <div className="flex items-center gap-1 shrink-0">
+            <div className="grid grid-cols-4 md:flex md:items-center gap-1 w-full md:w-auto shrink-0">
               <button
                 type="button"
                 onClick={handleStartNewPatientScreen}
-                className="min-h-[32px] flex items-center gap-1 px-2.5 py-1 bg-[#F1F5F9] hover:bg-slate-200 text-[#17324D] border border-[#CBD5E1] rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap"
+                className="min-h-[34px] md:min-h-[32px] flex items-center justify-center gap-1 px-1.5 sm:px-2.5 py-1 bg-[#F1F5F9] hover:bg-slate-200 text-[#17324D] border border-[#CBD5E1] rounded-lg text-[11px] sm:text-xs font-bold transition cursor-pointer whitespace-nowrap"
                 title="F3"
               >
-                <UserPlus className="w-3.5 h-3.5 text-[#0F766E]" />
-                <span>{isMr ? 'नवीन F3' : 'New F3'}</span>
+                <UserPlus className="w-3.5 h-3.5 text-[#0F766E] shrink-0" />
+                <span className="truncate">{isMr ? 'नवीन' : 'New'}</span>
+                <span className="hidden lg:inline opacity-75">F3</span>
               </button>
               <button
                 type="button"
                 onClick={() => handleSaveReport()}
-                className="min-h-[32px] flex items-center gap-1 px-2.5 py-1 bg-[#0F766E] hover:bg-[#115E59] text-white rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap"
+                className="min-h-[34px] md:min-h-[32px] flex items-center justify-center gap-1 px-1.5 sm:px-2.5 py-1 bg-[#0F766E] hover:bg-[#115E59] text-white rounded-lg text-[11px] sm:text-xs font-bold transition cursor-pointer whitespace-nowrap"
                 title="F2"
               >
-                <Save className="w-3.5 h-3.5" />
-                <span>{isMr ? 'सेव्ह F2' : 'Save F2'}</span>
+                <Save className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">{isMr ? 'सेव्ह' : 'Save'}</span>
+                <span className="hidden lg:inline opacity-80">F2</span>
               </button>
               <button
                 type="button"
                 onClick={handleOpenPrintInvoice}
-                className="min-h-[32px] flex items-center gap-1 px-2.5 py-1 bg-[#1D4ED8] hover:bg-blue-800 text-white rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap"
+                className="min-h-[34px] md:min-h-[32px] flex items-center justify-center gap-1 px-1.5 sm:px-2.5 py-1 bg-[#1D4ED8] hover:bg-blue-800 text-white rounded-lg text-[11px] sm:text-xs font-bold transition cursor-pointer whitespace-nowrap"
                 title="F10"
               >
-                <Receipt className="w-3.5 h-3.5" />
-                <span>{isMr ? 'पावती F10' : 'Receipt F10'}</span>
+                <Receipt className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">{isMr ? 'पावती' : 'Bill'}</span>
+                <span className="hidden lg:inline opacity-80">F10</span>
               </button>
               <button
                 type="button"
                 onClick={handleOpenPrintReport}
-                className="min-h-[32px] flex items-center gap-1 px-2.5 py-1 bg-[#17324D] hover:bg-slate-800 text-white rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap"
+                className="min-h-[34px] md:min-h-[32px] flex items-center justify-center gap-1 px-1.5 sm:px-2.5 py-1 bg-[#17324D] hover:bg-slate-800 text-white rounded-lg text-[11px] sm:text-xs font-bold transition cursor-pointer whitespace-nowrap"
                 title="F9"
               >
-                <Printer className="w-3.5 h-3.5" />
-                <span>{isMr ? 'प्रिंट F9' : 'Print F9'}</span>
+                <Printer className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">{isMr ? 'प्रिंट' : 'Print'}</span>
+                <span className="hidden lg:inline opacity-80">F9</span>
               </button>
             </div>
           </div>
@@ -2833,7 +2837,7 @@ export default function App() {
           {!isResultsView ? (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-2.5 items-start animate-in fade-in">
               {/* Left Column: Patient Details + Today's Quick Recall */}
-              <div className="lg:col-span-5 space-y-2 min-w-0">
+              <div className="lg:col-span-4 space-y-2 min-w-0">
                 <PatientForm
                   patient={patient}
                   setPatient={setPatient}
@@ -2910,12 +2914,13 @@ export default function App() {
               </div>
 
               {/* Right Column: Top Easy Test & Package Selection + Bottom Billing & Payment */}
-              <div className="lg:col-span-7 space-y-2 min-w-0">
+              <div className="lg:col-span-8 space-y-2 min-w-0">
                 <PatientForm
                   patient={patient}
                   setPatient={setPatient}
                   availableTests={testMasters}
                   selectedTestIds={results.map((r) => r.testId)}
+                  selectedResults={results}
                   onAddTests={handleAddTests}
                   onApplyProfile={handleApplyProfile}
                   onSaveCustomProfile={handleSaveCustomProfile}
@@ -3391,6 +3396,7 @@ export default function App() {
               setPatient={setPatient}
               availableTests={testMasters}
               selectedTestIds={results.map((r) => r.testId)}
+              selectedResults={results}
               onAddTests={handleAddTests}
               onApplyProfile={handleApplyProfile}
               onSaveCustomProfile={handleSaveCustomProfile}
