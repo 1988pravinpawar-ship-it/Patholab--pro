@@ -1044,11 +1044,13 @@ export default function App() {
     return getStoredDoctors();
   }, [doctorProfiles]);
 
+  const activeGstRate = settings.enableGst && settings.gstRate ? settings.gstRate : 0;
+
   useEffect(() => {
     setBilling((prev) =>
-      computeBilling(prev, reportTotals.gross, reportTotals.totalCost, reportTotals.outsourceCost)
+      computeBilling(prev, reportTotals.gross, reportTotals.totalCost, reportTotals.outsourceCost, activeGstRate)
     );
-  }, [reportTotals.gross, reportTotals.totalCost, reportTotals.outsourceCost]);
+  }, [reportTotals.gross, reportTotals.totalCost, reportTotals.outsourceCost, activeGstRate]);
 
   const refreshAllAppStores = () => {
     const freshSettings = getStoredSettings();
@@ -1419,7 +1421,7 @@ export default function App() {
     const cbcIndices: number[] = [];
     const cbcItems: TestResultValue[] = [];
     updatedResults.forEach((item, idx) => {
-      if (isCbcId(item.testId)) {
+      if (!item.sourcePackageId && isCbcId(item.testId)) {
         cbcIndices.push(idx);
         cbcItems.push(item);
       }
@@ -1434,7 +1436,7 @@ export default function App() {
     setResults(updatedResults);
     setBilling((prevBilling) => {
       const totals = calculateReportTotals(updatedResults, prevBilling.cbcPackageFee, prevBilling.groupCbcInBilling);
-      return computeBilling(prevBilling, totals.gross, totals.totalCost, totals.outsourceCost);
+      return computeBilling(prevBilling, totals.gross, totals.totalCost, totals.outsourceCost, activeGstRate);
     });
   };
 
@@ -1451,7 +1453,7 @@ export default function App() {
       setResults(next);
       setBilling((prevBilling) => {
         const totals = calculateReportTotals(next, prevBilling.cbcPackageFee, prevBilling.groupCbcInBilling);
-        return computeBilling(prevBilling, totals.gross, totals.totalCost, totals.outsourceCost);
+        return computeBilling(prevBilling, totals.gross, totals.totalCost, totals.outsourceCost, activeGstRate);
       });
       return;
     }
@@ -1549,7 +1551,7 @@ export default function App() {
     const cbcIndices: number[] = [];
     const cbcItems: TestResultValue[] = [];
     updatedResults.forEach((item, idx) => {
-      if (isCbcId(item.testId)) {
+      if (!item.sourcePackageId && isCbcId(item.testId)) {
         cbcIndices.push(idx);
         cbcItems.push(item);
       }
@@ -1564,7 +1566,7 @@ export default function App() {
     setResults(updatedResults);
     setBilling((prevBilling) => {
       const totals = calculateReportTotals(updatedResults, prevBilling.cbcPackageFee, prevBilling.groupCbcInBilling);
-      return computeBilling(prevBilling, totals.gross, totals.totalCost, totals.outsourceCost);
+      return computeBilling(prevBilling, totals.gross, totals.totalCost, totals.outsourceCost, activeGstRate);
     });
   };
 
@@ -1678,7 +1680,7 @@ export default function App() {
       ) {
         setBilling((prevBilling) => {
           const totals = calculateReportTotals(next, prevBilling.cbcPackageFee, prevBilling.groupCbcInBilling);
-          return computeBilling(prevBilling, totals.gross, totals.totalCost, totals.outsourceCost);
+          return computeBilling(prevBilling, totals.gross, totals.totalCost, totals.outsourceCost, activeGstRate);
         });
       }
       return next;
@@ -1690,7 +1692,7 @@ export default function App() {
       const updated = prev.filter((_, i) => i !== index);
       setBilling((prevBilling) => {
         const totals = calculateReportTotals(updated, prevBilling.cbcPackageFee, prevBilling.groupCbcInBilling);
-        return computeBilling(prevBilling, totals.gross, totals.totalCost, totals.outsourceCost);
+        return computeBilling(prevBilling, totals.gross, totals.totalCost, totals.outsourceCost, activeGstRate);
       });
       return updated;
     });
@@ -1820,7 +1822,12 @@ export default function App() {
       },
     }));
 
-    const nextSeq = generateNewId();
+    const reservedIds = [
+      patient.patientId,
+      ...workspaceTabs.map((t) => t.patientId || ''),
+      ...Object.values(patientSessions).map((s) => s.patient?.patientId || ''),
+    ].filter(Boolean);
+    const nextSeq = getNextSequentialPatientId(getStoredReports(), reservedIds);
     const newSessionId = `session-${Date.now()}`;
     const newPatient: PatientInfo = {
       id: `pid-${Date.now()}`,
@@ -2250,8 +2257,27 @@ export default function App() {
       setReportStatus(overrideStatus);
     }
 
+    const freshTotals = calculateReportTotals(
+      results,
+      billing.cbcPackageFee,
+      billing.groupCbcInBilling ?? true
+    );
+    const freshBilling = computeBilling(
+      billing,
+      freshTotals.gross,
+      freshTotals.totalCost,
+      freshTotals.outsourceCost,
+      effectiveSettings.enableGst && effectiveSettings.gstRate ? effectiveSettings.gstRate : 0
+    );
+
+    const normalizedPatientOnSave: PatientInfo = {
+      ...currentReportObject.patient,
+      isSelfPatient: isDoctorNameSelf(currentReportObject.patient.referringDoctor),
+    };
     const reportToSave: PatientLabReport = {
       ...currentReportObject,
+      patient: normalizedPatientOnSave,
+      billing: freshBilling,
       status: effectiveStatus,
       resultEditHistory: nextEditHistory,
       createdAt: existing?.createdAt || currentReportObject.createdAt,
@@ -2499,7 +2525,7 @@ export default function App() {
       }
       setBilling((prevBilling) => {
         const totals = calculateReportTotals(next, prevBilling.cbcPackageFee, prevBilling.groupCbcInBilling);
-        return computeBilling(prevBilling, totals.gross, totals.totalCost, totals.outsourceCost);
+        return computeBilling(prevBilling, totals.gross, totals.totalCost, totals.outsourceCost, activeGstRate);
       });
       return next;
     });
@@ -2922,6 +2948,7 @@ export default function App() {
                   language={language}
                   useShortTestNames={settings.useShortTestNames !== false}
                   compactLayout={true}
+                  gstRate={activeGstRate}
                 />
               </div>
             </div>
@@ -3396,6 +3423,7 @@ export default function App() {
               doctorProfile={matchedDoctorProfile}
               language={language}
               useShortTestNames={settings.useShortTestNames !== false}
+              gstRate={activeGstRate}
             />
           </div>
         )}

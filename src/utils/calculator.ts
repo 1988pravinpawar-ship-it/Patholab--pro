@@ -799,13 +799,13 @@ export function computeBilling(
   }
   discountAmount = Math.max(0, Math.round(discountAmount * 100) / 100);
 
-  const concessionAmount = Math.max(0, Math.round((currentBilling.concessionAmount || 0) * 100) / 100);
-  const otherCharges = currentBilling.otherCharges || 0;
-  const taxableSub = Math.max(0, gross - discountAmount - concessionAmount + otherCharges);
+  const concessionAmount = Math.max(0, Math.round((Number(currentBilling.concessionAmount) || 0) * 100) / 100);
+  const otherCharges = Math.round((Number(currentBilling.otherCharges) || 0) * 100) / 100;
+  const taxableSub = Math.max(0, Math.round((gross - discountAmount - concessionAmount + otherCharges) * 100) / 100);
   const gstAmount = gstRate > 0 ? Math.round(((taxableSub * gstRate) / 100) * 100) / 100 : 0;
   const netPatientPayable = Math.max(0, Math.round((taxableSub + gstAmount) * 100) / 100);
 
-  const paidAmount = Math.max(0, currentBilling.paidAmount || 0);
+  const paidAmount = Math.max(0, Math.round((Number(currentBilling.paidAmount) || 0) * 100) / 100);
   const balanceAmount = Math.max(0, Math.round((netPatientPayable - paidAmount) * 100) / 100);
   const overpaymentAmount = Math.max(0, Math.round((paidAmount - netPatientPayable) * 100) / 100);
   const retainedExtra =
@@ -836,6 +836,8 @@ export function computeBilling(
     expenseAmount,
     discountAmount,
     concessionAmount,
+    otherCharges,
+    paidAmount,
     overpaymentAmount,
     overpaymentAction: overpaymentAmount > 0 ? (currentBilling.overpaymentAction || 'Refund') : 'None',
     netPatientPayable,
@@ -866,16 +868,18 @@ export function calculateReportTotals(
   cbcPackageFeeOverride?: number,
   groupCbc: boolean = true
 ): ReportTotals {
-  const isCbc = (r: TestResultValue) =>
-    r.category === 'Complete Blood Count (CBC)' ||
-    r.testId.startsWith('cbc-') ||
-    r.testName.toLowerCase().includes('cbc');
+  const isStandaloneCbc = (r: TestResultValue) =>
+    !r.sourcePackageId &&
+    r.testId !== 'cbc-esr' &&
+    (r.category === 'Complete Blood Count (CBC)' ||
+      r.testId.startsWith('cbc-') ||
+      r.testName.toLowerCase().includes('cbc'));
 
   const cbcTests: TestResultValue[] = [];
   const nonCbcTests: TestResultValue[] = [];
 
   results.forEach((r) => {
-    if (isCbc(r)) {
+    if (isStandaloneCbc(r)) {
       cbcTests.push(r);
     } else {
       nonCbcTests.push(r);
@@ -898,9 +902,7 @@ export function calculateReportTotals(
   let totalCost = 0;
   let cbcCost = 0;
 
-  const cbcHasExplicitPackagePricing = cbcTests.some((r) => Boolean(r.sourcePackageId));
-
-  if (hasCbcPanel && groupCbc && !cbcHasExplicitPackagePricing) {
+  if (hasCbcPanel && groupCbc) {
     gross = cbcFee + nonCbcGross;
     const rawCbcCost = cbcTests.reduce((acc, r) => acc + (r.isOutsourced ? 0 : (r.cost || 0)), 0);
     cbcCost = rawCbcCost > 0 ? rawCbcCost : 50;
@@ -1019,10 +1021,9 @@ export function calculateDoctorCommissionBase(
   labReceivableBreakdown: string;
   isSelf: boolean;
 } {
-  const isSelf =
-    Boolean(report.patient.isSelfPatient) ||
-    (report.patient.referringDoctor || '').toLowerCase().includes('self') ||
-    (report.patient.referringDoctor || '').toLowerCase().includes('स्वतः');
+  const docClean = (report.patient.referringDoctor || '').toLowerCase().trim();
+  const hasRealDoctorName = Boolean(docClean) && !docClean.includes('self') && !docClean.includes('स्वतः');
+  const isSelf = hasRealDoctorName ? false : true;
 
   const gross = Math.max(0, report.billing.grossAmount || 0);
   const discount = Math.max(0, report.billing.discountAmount || 0);

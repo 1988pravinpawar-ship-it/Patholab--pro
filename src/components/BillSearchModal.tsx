@@ -81,8 +81,10 @@ export const BillSearchModal: React.FC<BillSearchModalProps> = ({
         const bal = inv ? inv.balanceAmount : rep.billing?.balanceAmount || 0;
         const st =
           inv?.status ||
-          rep.billing?.paymentStatus ||
-          (bal === 0 ? 'Paid' : paid > 0 ? 'Partial' : 'Unpaid');
+          (rep.reportStatus === 'Cancelled'
+            ? 'Cancelled'
+            : rep.billing?.paymentStatus ||
+              (bal === 0 ? 'Paid' : paid > 0 ? 'Partial' : 'Unpaid'));
         return {
           report: rep,
           invoice: inv,

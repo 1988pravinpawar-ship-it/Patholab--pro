@@ -41,6 +41,7 @@ interface BillingCalculatorProps {
   language: 'mr' | 'en';
   useShortTestNames?: boolean;
   compactLayout?: boolean;
+  gstRate?: number;
 }
 
 export const BillingCalculator: React.FC<BillingCalculatorProps> = ({
@@ -55,6 +56,7 @@ export const BillingCalculator: React.FC<BillingCalculatorProps> = ({
   language,
   useShortTestNames = true,
   compactLayout = false,
+  gstRate = 0,
 }) => {
   const isMr = language === 'mr';
   const [showAdvancedDrawer, setShowAdvancedDrawer] = useState(
@@ -76,9 +78,11 @@ export const BillingCalculator: React.FC<BillingCalculatorProps> = ({
 
   results.forEach((r, idx) => {
     const isCbc =
-      r.category === 'Complete Blood Count (CBC)' ||
-      r.testId.startsWith('cbc-') ||
-      r.testName.toLowerCase().includes('cbc');
+      !r.sourcePackageId &&
+      r.testId !== 'cbc-esr' &&
+      (r.category === 'Complete Blood Count (CBC)' ||
+        r.testId.startsWith('cbc-') ||
+        r.testName.toLowerCase().includes('cbc'));
     if (isCbc) {
       cbcIndices.push(idx);
     } else {
@@ -122,7 +126,8 @@ export const BillingCalculator: React.FC<BillingCalculatorProps> = ({
         merged,
         effectiveGross,
         totalTestCostCalculated,
-        effectiveOutsourceCost
+        effectiveOutsourceCost,
+        gstRate
       );
     });
   };
@@ -134,7 +139,8 @@ export const BillingCalculator: React.FC<BillingCalculatorProps> = ({
         prev,
         effectiveGross,
         totalTestCostCalculated,
-        effectiveOutsourceCost
+        effectiveOutsourceCost,
+        gstRate
       )
     );
   };

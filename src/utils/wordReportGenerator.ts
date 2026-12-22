@@ -4,6 +4,7 @@ import {
   Document,
   Footer,
   Header,
+  ImageRun,
   Packer,
   PageNumber,
   PageOrientation,
@@ -38,6 +39,12 @@ import {
 import { getBillShortTestName, getDisplayTestName } from './testDisplay';
 import { capitalizeProperly } from './textFormatting';
 import { buildPatientDocumentFilename } from './documentFilename';
+import {
+  computeBillAutoScale,
+  computeStrictBillQrPolicy,
+  dataUrlToUint8Array,
+  resolveBillPaymentQrDataUrl,
+} from './billQr';
 import { formatResultMatchingRange } from './numberFormat';
 
 function mapDocxFont(fontFamily?: PrintPageSettings['fontFamily']): string {
@@ -759,36 +766,22 @@ export async function generateWordBillDocx(params: {
   } = params;
   const { patient } = report;
 
-  const fmt = billPageSetup?.format || (pageConfig?.pageSize === 'A4' ? 'A4' : 'A5');
-  const pageWidthMm = Math.max(
-    50,
-    Math.min(
-      350,
-      billPageSetup?.widthMm ||
-        (fmt === '80mm' ? 80 : fmt === '58mm' ? 58 : fmt === 'A4' ? 210 : 148)
-    )
-  );
-  const isThermalNarrow = pageWidthMm < 115;
+  const autoScale = computeBillAutoScale(billPageSetup, billRows.length);
+  const pageWidthMm = autoScale.widthMm;
   const pageHeightMm = billPageSetup?.autoHeight
-    ? isThermalNarrow
-      ? Math.max(130, 115 + billRows.length * 8)
-      : Math.max(140, 130 + billRows.length * 9)
-    : Math.max(
-        80,
-        Math.min(
-          420,
-          billPageSetup?.heightMm ||
-            (fmt === '80mm' || fmt === '58mm'
-              ? Math.max(130, 115 + billRows.length * 8)
-              : fmt === 'A4'
-              ? 297
-              : 210)
-        )
-      );
+    ? Math.max(80, Math.round(92 + billRows.length * 7 + (billPageSetup.showPaymentQr ? autoScale.qrSizeMm + 10 : 0)))
+    : autoScale.heightMm;
 
-  const fontName = mapDocxFont(pageConfig?.fontFamily);
-  const basePt = Number(billPageSetup?.fontSizePt || (isThermalNarrow ? 8.5 : 9.5));
-  const halfPt = Math.max(14, Math.round(basePt * 2));
+  const fontName = mapDocxFont(billPageSetup?.fontFamily || pageConfig?.fontFamily);
+  const basePt = Math.max(4.5, autoScale.effectiveFontPt);
+  const halfPt = Math.max(9, Math.round(basePt * 2));
+
+  const borderMode = billPageSetup?.borderStyle || 'solid';
+  const tableBorderColor = borderMode === 'minimal' ? '94A3B8' : '000000';
+  const activeBorders = () =>
+    borderMode === 'none'
+      ? noCellBorders
+      : makeDocxBorders(tableBorderColor);
 
   const normalizeBillItemName = (rawName: string): string => {
     const trimmed = String(rawName || '').trim();
@@ -800,13 +793,10 @@ export async function generateWordBillDocx(params: {
 
   const patientDisplayName = capitalizeProperly(invoice.patientName || patient.fullName || '-');
   const pidDisplay = invoice.patientId || patient.patientId || '1';
-  const refDoctorText = invoice.hideDoctorOnBill
-    ? '-'
-    : capitalizeProperly(
-        (invoice.doctorName || patient.referringDoctor || 'Self')
-          .replace('/ स्वतः', '')
-          .trim() || 'Self'
-      );
+  const showDoctor = billPageSetup?.showDoctorName !== false && !invoice.hideDoctorOnBill;
+  const refDoctorText = capitalizeProperly(
+    (invoice.doctorName || patient.referringDoctor || 'Self').replace('/ स्वतः', '').trim() || 'Self'
+  );
   const ageGenderText =
     ageSexOverride ||
     invoice.ageSexDisplay ||
@@ -815,22 +805,84 @@ export async function generateWordBillDocx(params: {
   const grossTotal = invoice.totalAmount ?? billRows.reduce((s, r) => s + r.amount, 0);
   const discountVal = invoice.discountAmount || 0;
   const gstVal = invoice.gstAmount || 0;
-  const netPayable = invoice.netPayable ?? Math.max(0, grossTotal - discountVal + gstVal);
   const concessionVal = invoice.concessionAmount || 0;
+  const otherChargesVal = report.billing?.otherCharges || 0;
+  const netPayable =
+    invoice.netPayable ??
+    Math.max(0, Math.round((grossTotal - discountVal - concessionVal + otherChargesVal + gstVal) * 100) / 100);
   const retainedVal = invoice.overpaymentRetained || 0;
-  const totalPaid = invoice.paidAmount || 0;
-  const balanceDue = invoice.balanceAmount ?? Math.max(0, netPayable - concessionVal - totalPaid);
+  const totalPaid = Math.round((Number(invoice.paidAmount) || 0) * 100) / 100;
+  const balanceDue =
+    invoice.balanceAmount ?? Math.max(0, Math.round((netPayable - totalPaid) * 100) / 100);
   const paymentMode =
     (invoice.paymentHistory && invoice.paymentHistory.length > 0
       ? invoice.paymentHistory[invoice.paymentHistory.length - 1].paymentMode
       : invoice.paymentMode || report.billing?.paymentMode) || 'Cash';
+  const rawGlobalSig = (billPageSetup?.globalSignatoryName || '').trim();
+  const hideGlobalSigName = billPageSetup?.showGlobalSignatoryName === false;
+  const hasInvSigProp = invoice.signatoryName !== undefined;
+  const rawInvSig = (invoice.signatoryName || '').trim();
   const signatoryDisplay =
     signatoryNameOverride !== undefined
-      ? signatoryNameOverride
-      : invoice.signatoryName !== undefined
-      ? invoice.signatoryName
-      : settings.technicianName || '';
-  const termsDisplay = termsText || invoice.termsText || 'Bring this bill / PID for report collection.';
+      ? signatoryNameOverride.trim()
+      : hasInvSigProp && rawInvSig === ''
+      ? ''
+      : rawInvSig && (!rawGlobalSig || rawInvSig !== (settings.technicianName || '').trim())
+      ? rawInvSig
+      : hideGlobalSigName
+      ? ''
+      : rawGlobalSig || settings.technicianName || '';
+  const termsDisplay =
+    termsText ||
+    invoice.termsText ||
+    billPageSetup?.globalTermsText ||
+    'Bring this bill / PID for report collection.';
+
+  const showHeader = billPageSetup?.showLabHeader !== false;
+  const showBillBox = billPageSetup?.showBillBox !== false;
+  const showPatientId = billPageSetup?.showPatientId !== false;
+  const showAgeSex = billPageSetup?.showAgeSex !== false;
+  const showWords = billPageSetup?.showAmountInWords !== false;
+  const showPayMode = billPageSetup?.showPaymentMode !== false;
+  const showPayStatus = Boolean(billPageSetup?.showPaymentStatusBadge);
+  const showTerms = billPageSetup?.showTerms !== false;
+  const showThankYou = billPageSetup?.showThankYou !== false;
+  const showSig = billPageSetup?.showSignature !== false;
+  const sigPos = billPageSetup?.signatoryPosition || 'right';
+  const sigLabel = billPageSetup?.signatoryLabel || 'Authorized Signatory';
+  const thankYouMsg = billPageSetup?.thankYouText || 'Thank you for visiting!';
+  const qrPos = billPageSetup?.paymentQrPosition || 'bottom-left';
+  const lineItemsSum =
+    Math.round(billRows.reduce((s, r) => s + (Number(r.amount) || 0), 0) * 100) / 100;
+  const strictQrPolicy = computeStrictBillQrPolicy({
+    isCancelled: invoice.status === 'Cancelled',
+    grossTotal,
+    lineItemsSum,
+    discountVal,
+    concessionVal,
+    otherCharges: report.billing?.otherCharges || 0,
+    gstVal,
+    netPayable,
+    paidAmount: totalPaid,
+    balanceDue,
+    amountBasis: billPageSetup?.paymentQrAmountBasis || 'net_payable',
+  });
+
+  const qrResolved =
+    billPageSetup?.showPaymentQr && strictQrPolicy.allowQr
+      ? await resolveBillPaymentQrDataUrl(billPageSetup, {
+          payeeName: billPageSetup?.paymentQrPayeeName || settings.labName,
+          amount: strictQrPolicy.amount,
+          note: `Bill ${invoice.billNumber || ''}`.trim(),
+        })
+      : { dataUrl: '', source: 'none' as const, upiUri: '' };
+  const qrBytes = qrResolved.dataUrl ? dataUrlToUint8Array(qrResolved.dataUrl) : null;
+  const qrImgType: 'png' | 'jpg' = qrResolved.dataUrl.includes('image/jpeg') ? 'jpg' : 'png';
+  const hasQr =
+    Boolean(billPageSetup?.showPaymentQr) &&
+    strictQrPolicy.allowQr &&
+    Boolean(qrBytes && qrBytes.length > 0);
+  const qrDocxPx = Math.max(46, Math.round(autoScale.qrSizeMm * 3.7795));
 
   const noCellBorders = {
     top: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
@@ -866,14 +918,14 @@ export async function generateWordBillDocx(params: {
               new TableCell({
                 width: { size: 58, type: WidthType.PERCENTAGE },
                 shading: tr.highlight ? { fill: 'F1F5F9', type: ShadingType.CLEAR, color: 'auto' } : undefined,
-                borders: makeDocxBorders('000000'),
+                borders: activeBorders(),
                 children: [
                   new Paragraph({
                     children: [
                       new TextRun({
                         text: tr.label,
                         bold: Boolean(tr.highlight || tr.strong),
-                        size: tr.highlight ? halfPt + 1 : halfPt - 1,
+                        size: tr.highlight ? halfPt + 1 : Math.max(8, halfPt - 1),
                         font: fontName,
                       }),
                     ],
@@ -883,7 +935,7 @@ export async function generateWordBillDocx(params: {
               new TableCell({
                 width: { size: 42, type: WidthType.PERCENTAGE },
                 shading: tr.highlight ? { fill: 'F1F5F9', type: ShadingType.CLEAR, color: 'auto' } : undefined,
-                borders: makeDocxBorders('000000'),
+                borders: activeBorders(),
                 children: [
                   new Paragraph({
                     alignment: AlignmentType.RIGHT,
@@ -891,7 +943,7 @@ export async function generateWordBillDocx(params: {
                       new TextRun({
                         text: tr.value,
                         bold: true,
-                        size: tr.highlight ? halfPt + 1 : halfPt - 1,
+                        size: tr.highlight ? halfPt + 1 : Math.max(8, halfPt - 1),
                         font: fontName,
                       }),
                     ],
@@ -911,9 +963,9 @@ export async function generateWordBillDocx(params: {
           tableHeader: true,
           children: [
             new TableCell({
-              width: { size: 12, type: WidthType.PERCENTAGE },
+              width: { size: 10, type: WidthType.PERCENTAGE },
               shading: { fill: 'F1F5F9', type: ShadingType.CLEAR, color: 'auto' },
-              borders: makeDocxBorders('000000'),
+              borders: activeBorders(),
               children: [
                 new Paragraph({
                   alignment: AlignmentType.CENTER,
@@ -922,9 +974,9 @@ export async function generateWordBillDocx(params: {
               ],
             }),
             new TableCell({
-              width: { size: 62, type: WidthType.PERCENTAGE },
+              width: { size: 66, type: WidthType.PERCENTAGE },
               shading: { fill: 'F1F5F9', type: ShadingType.CLEAR, color: 'auto' },
-              borders: makeDocxBorders('000000'),
+              borders: activeBorders(),
               children: [
                 new Paragraph({
                   children: [new TextRun({ text: 'Test Name', bold: true, size: halfPt, font: fontName })],
@@ -932,9 +984,9 @@ export async function generateWordBillDocx(params: {
               ],
             }),
             new TableCell({
-              width: { size: 26, type: WidthType.PERCENTAGE },
+              width: { size: 24, type: WidthType.PERCENTAGE },
               shading: { fill: 'F1F5F9', type: ShadingType.CLEAR, color: 'auto' },
-              borders: makeDocxBorders('000000'),
+              borders: activeBorders(),
               children: [
                 new Paragraph({
                   alignment: AlignmentType.RIGHT,
@@ -949,7 +1001,7 @@ export async function generateWordBillDocx(params: {
             new TableRow({
               children: [
                 new TableCell({
-                  borders: makeDocxBorders('000000'),
+                  borders: activeBorders(),
                   children: [
                     new Paragraph({
                       alignment: AlignmentType.CENTER,
@@ -958,7 +1010,7 @@ export async function generateWordBillDocx(params: {
                   ],
                 }),
                 new TableCell({
-                  borders: makeDocxBorders('000000'),
+                  borders: activeBorders(),
                   children: [
                     new Paragraph({
                       children: [new TextRun({ text: normalizeBillItemName(r.name), size: halfPt, font: fontName })],
@@ -966,7 +1018,7 @@ export async function generateWordBillDocx(params: {
                   ],
                 }),
                 new TableCell({
-                  borders: makeDocxBorders('000000'),
+                  borders: activeBorders(),
                   children: [
                     new Paragraph({
                       alignment: AlignmentType.RIGHT,
@@ -980,185 +1032,299 @@ export async function generateWordBillDocx(params: {
       ],
     });
 
-  const children: (Paragraph | Table)[] = isThermalNarrow
+  const makeQrParagraphs = (align: (typeof AlignmentType)[keyof typeof AlignmentType]): Paragraph[] => {
+    if (!hasQr || !qrBytes) return [];
+    const paras: Paragraph[] = [
+      new Paragraph({
+        alignment: align,
+        spacing: { after: 20 },
+        children: [
+          new TextRun({
+            text: (billPageSetup?.paymentQrTitle || 'Scan & Pay via UPI').toUpperCase(),
+            bold: true,
+            size: Math.max(8, halfPt - 3),
+            font: fontName,
+          }),
+        ],
+      }),
+      new Paragraph({
+        alignment: align,
+        spacing: { after: 16 },
+        children: [
+          new ImageRun({
+            type: qrImgType,
+            data: qrBytes,
+            transformation: {
+              width: qrDocxPx,
+              height: qrDocxPx,
+            },
+          }),
+        ],
+      }),
+    ];
+    if (strictQrPolicy.allowQr && billPageSetup?.paymentQrShowAmountText !== false) {
+      paras.push(
+        new Paragraph({
+          alignment: align,
+          children: [
+            new TextRun({
+              text: `Pay: Rs. ${strictQrPolicy.amount} (${strictQrPolicy.label})`,
+              bold: true,
+              size: Math.max(7.5, halfPt - 3.5),
+              font: fontName,
+            }),
+          ],
+        })
+      );
+    }
+    const qrPayeeDisplay = (billPageSetup?.paymentQrPayeeName || settings.labName || '').trim();
+    if (billPageSetup?.paymentQrShowPayeeName !== false && qrPayeeDisplay) {
+      paras.push(
+        new Paragraph({
+          alignment: align,
+          children: [
+            new TextRun({
+              text: qrPayeeDisplay,
+              bold: true,
+              size: Math.max(7.5, halfPt - 3.5),
+              font: fontName,
+            }),
+          ],
+        })
+      );
+    }
+    if (billPageSetup?.paymentQrShowUpiText !== false && billPageSetup?.paymentQrUpiId) {
+      paras.push(
+        new Paragraph({
+          alignment: align,
+          children: [
+            new TextRun({
+              text: billPageSetup.paymentQrUpiId,
+              bold: true,
+              size: Math.max(7, halfPt - 4),
+              font: fontName,
+            }),
+          ],
+        })
+      );
+    }
+    if (billPageSetup?.paymentQrSubtext) {
+      paras.push(
+        new Paragraph({
+          alignment: align,
+          children: [
+            new TextRun({
+              text: billPageSetup.paymentQrSubtext,
+              size: Math.max(7, halfPt - 4),
+              font: fontName,
+            }),
+          ],
+        })
+      );
+    }
+    return paras;
+  };
+
+  const contactLine = [
+    billPageSetup?.showLabAddress !== false ? settings.address || '' : '',
+    billPageSetup?.showLabContact !== false && settings.phone ? `Tel: ${settings.phone}` : '',
+    billPageSetup?.showLabEmail && settings.email ? settings.email : '',
+  ]
+    .filter(Boolean)
+    .join(' • ');
+
+  const statusText =
+    invoice.status === 'Cancelled'
+      ? 'CANCELLED'
+      : balanceDue === 0
+      ? 'PAID'
+      : totalPaid > 0
+      ? 'PARTIAL DUE'
+      : 'UNPAID';
+
+  const sigAlign =
+    sigPos === 'left'
+      ? AlignmentType.LEFT
+      : sigPos === 'center'
+      ? AlignmentType.CENTER
+      : AlignmentType.RIGHT;
+
+  const sigImgDataUrl =
+    billPageSetup?.showSignatureImage && billPageSetup?.signatureImageDataUrl
+      ? billPageSetup.signatureImageDataUrl
+      : '';
+  const sigImgBytes = sigImgDataUrl ? dataUrlToUint8Array(sigImgDataUrl) : null;
+  const sigImgType: 'png' | 'jpg' = sigImgDataUrl.includes('image/jpeg') ? 'jpg' : 'png';
+  const sigDocxH = Math.max(
+    20,
+    Math.round(
+      Math.max(6, Math.min(32, billPageSetup?.signatureImageHeightMm || 14)) *
+        3.7795 *
+        Math.max(0.55, autoScale.scale)
+    )
+  );
+  const sigDocxW = Math.round(sigDocxH * 2.4);
+
+  const sigParagraphs: Paragraph[] = showSig
     ? [
+        ...(sigImgBytes && sigImgBytes.length > 0
+          ? [
+              new Paragraph({
+                alignment: sigAlign,
+                spacing: { after: 20 },
+                children: [
+                  new ImageRun({
+                    type: sigImgType,
+                    data: sigImgBytes,
+                    transformation: { width: sigDocxW, height: sigDocxH },
+                  }),
+                ],
+              }),
+            ]
+          : autoScale.signatureSpaceMm > 0
+          ? [new Paragraph({ spacing: { before: Math.round(autoScale.signatureSpaceMm * 56.7) }, children: [] })]
+          : []),
         new Paragraph({
-          alignment: AlignmentType.CENTER,
-          spacing: { after: 20 },
-          children: [
-            new TextRun({
-              text: String(settings.labName || 'PATHOLOGY LABORATORY').toUpperCase(),
-              bold: true,
-              size: halfPt + 4,
-              font: fontName,
-            }),
-          ],
+          alignment: sigAlign,
+          spacing: { before: 80 },
+          children: [new TextRun({ text: sigLabel, bold: true, size: Math.max(8, halfPt - 1), font: fontName })],
         }),
-        new Paragraph({
-          alignment: AlignmentType.CENTER,
-          spacing: { after: 40 },
-          children: [
-            new TextRun({
-              text: `${settings.address || ''} • Tel: ${settings.phone || ''}`,
-              size: halfPt - 2,
-              font: fontName,
-            }),
-          ],
-        }),
-        new Paragraph({
-          alignment: AlignmentType.CENTER,
-          spacing: { after: 30 },
-          children: [
-            new TextRun({
-              text: `${settings.enableGst ? 'TAX BILL / RECEIPT' : 'BILL / RECEIPT'} — #${invoice.billNumber} (${
-                invoice.billDate || patient.reportDate || '-'
-              })`,
-              bold: true,
-              size: halfPt,
-              font: fontName,
-            }),
-          ],
-        }),
-        new Paragraph({
-          spacing: { after: 20 },
-          children: [
-            new TextRun({ text: 'Patient: ', size: halfPt, font: fontName }),
-            new TextRun({ text: patientDisplayName, bold: true, size: halfPt, font: fontName }),
-          ],
-        }),
-        new Paragraph({
-          spacing: { after: 20 },
-          children: [
-            new TextRun({ text: 'Ref. Doctor: ', size: halfPt, font: fontName }),
-            new TextRun({ text: refDoctorText, bold: true, size: halfPt, font: fontName }),
-          ],
-        }),
-        new Paragraph({
-          spacing: { after: 60 },
-          children: [
-            new TextRun({ text: `PID: #${pidDisplay}  |  Age/Sex: ${ageGenderText}`, size: halfPt - 1, font: fontName }),
-          ],
-        }),
-        makeItemsTable(),
-        new Paragraph({ spacing: { after: 60 }, children: [] }),
-        makeTotalsTable(),
-        new Paragraph({
-          spacing: { before: 60, after: 30 },
-          children: [
-            new TextRun({ text: 'AMOUNT IN WORDS: ', bold: true, size: halfPt - 2, font: fontName }),
-            new TextRun({ text: amountInWords, bold: true, size: halfPt - 1, font: fontName }),
-          ],
-        }),
-        new Paragraph({
-          spacing: { after: 20 },
-          children: [
-            new TextRun({ text: 'Payment Mode: ', bold: true, size: halfPt - 1, font: fontName }),
-            new TextRun({ text: paymentMode, size: halfPt - 1, font: fontName }),
-          ],
-        }),
-        new Paragraph({
-          spacing: { after: 60 },
-          children: [
-            new TextRun({ text: 'Terms: ', bold: true, size: halfPt - 2, font: fontName }),
-            new TextRun({ text: termsDisplay, size: halfPt - 2, font: fontName }),
-          ],
-        }),
-        new Paragraph({
-          alignment: AlignmentType.CENTER,
-          border: { top: { style: BorderStyle.SINGLE, size: 6, color: '000000' } },
-          spacing: { before: 60 },
-          children: [
-            new TextRun({
-              text: signatoryDisplay ? `Authorized Signatory: ${signatoryDisplay}` : 'Authorized Signatory',
-              bold: true,
-              size: halfPt - 1,
-              font: fontName,
-            }),
-          ],
-        }),
-        new Paragraph({
-          alignment: AlignmentType.CENTER,
-          children: [new TextRun({ text: 'Thank you for visiting!', size: halfPt - 1, font: fontName })],
-        }),
+        ...(signatoryDisplay
+          ? [
+              new Paragraph({
+                alignment: sigAlign,
+                children: [new TextRun({ text: signatoryDisplay, size: Math.max(7, halfPt - 3), font: fontName })],
+              }),
+            ]
+          : []),
       ]
-    : [
-        new Table({
-          width: { size: 100, type: WidthType.PERCENTAGE },
-          rows: [
-            new TableRow({
-              children: [
-                new TableCell({
-                  width: { size: 62, type: WidthType.PERCENTAGE },
-                  borders: {
-                    ...noCellBorders,
-                    bottom: { style: BorderStyle.SINGLE, size: 12, color: '000000' },
-                  },
-                  children: [
-                    new Paragraph({
-                      spacing: { after: 30 },
-                      children: [
-                        new TextRun({
-                          text: String(settings.labName || 'PATHOLOGY LABORATORY').toUpperCase(),
-                          bold: true,
-                          size: halfPt + 7,
-                          font: fontName,
-                        }),
-                      ],
-                    }),
-                    ...(settings.tagline
-                      ? [
-                          new Paragraph({
-                            spacing: { after: 20 },
-                            children: [new TextRun({ text: settings.tagline, bold: true, size: halfPt - 1, font: fontName })],
+    : [];
+
+  // Unified consistent bill layout across ALL page sizes
+  const children: (Paragraph | Table)[] = [
+    ...(showHeader
+      ? [
+          new Table({
+            width: { size: 100, type: WidthType.PERCENTAGE },
+            rows: [
+              new TableRow({
+                children: [
+                  new TableCell({
+                    width: { size: showBillBox ? 64 : 100, type: WidthType.PERCENTAGE },
+                    borders: {
+                      ...noCellBorders,
+                      bottom:
+                        borderMode === 'none'
+                          ? { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' }
+                          : { style: BorderStyle.SINGLE, size: 12, color: tableBorderColor },
+                    },
+                    children: [
+                      new Paragraph({
+                        spacing: { after: 20 },
+                        children: [
+                          new TextRun({
+                            text: String(settings.labName || 'PATHOLOGY LABORATORY').toUpperCase(),
+                            bold: true,
+                            size: Math.max(12, halfPt + 5),
+                            font: fontName,
                           }),
-                        ]
-                      : []),
-                    new Paragraph({
-                      spacing: { after: 20 },
-                      children: [
-                        new TextRun({
-                          text: `${settings.address || ''} • Tel: ${settings.phone || ''}`,
-                          size: halfPt - 2,
-                          font: fontName,
-                        }),
-                      ],
-                    }),
-                    new Paragraph({
-                      spacing: { after: 80 },
-                      children: [
-                        new TextRun({
-                          text: `Reg: ${settings.regNumber || '-'}${settings.enableGst && settings.gstin ? ` | GSTIN: ${settings.gstin}` : ''}`,
-                          size: halfPt - 3,
-                          font: fontName,
-                        }),
-                      ],
-                    }),
-                  ],
-                }),
-                new TableCell({
-                  width: { size: 38, type: WidthType.PERCENTAGE },
-                  borders: {
-                    ...noCellBorders,
-                    bottom: { style: BorderStyle.SINGLE, size: 12, color: '000000' },
-                  },
-                  children: [
-                    new Table({
-                      width: { size: 100, type: WidthType.PERCENTAGE },
-                      rows: [
-                        new TableRow({
-                          children: [
-                            new TableCell({
-                              shading: { fill: 'F1F5F9', type: ShadingType.CLEAR, color: 'auto' },
-                              borders: makeDocxBorders('000000'),
+                        ],
+                      }),
+                      ...(billPageSetup?.showLabTagline !== false && settings.tagline
+                        ? [
+                            new Paragraph({
+                              spacing: { after: 16 },
+                              children: [new TextRun({ text: settings.tagline, bold: true, size: Math.max(8, halfPt - 1), font: fontName })],
+                            }),
+                          ]
+                        : []),
+                      ...(contactLine
+                        ? [
+                            new Paragraph({
+                              spacing: { after: 16 },
+                              children: [new TextRun({ text: contactLine, size: Math.max(7, halfPt - 2), font: fontName })],
+                            }),
+                          ]
+                        : []),
+                      ...(billPageSetup?.showRegGstin !== false
+                        ? [
+                            new Paragraph({
+                              spacing: { after: 60 },
                               children: [
-                                new Paragraph({
-                                  alignment: AlignmentType.CENTER,
+                                new TextRun({
+                                  text: `Reg: ${settings.regNumber || '-'}${settings.enableGst && settings.gstin ? ` | GSTIN: ${settings.gstin}` : ''}`,
+                                  size: Math.max(7, halfPt - 3),
+                                  font: fontName,
+                                }),
+                              ],
+                            }),
+                          ]
+                        : []),
+                    ],
+                  }),
+                  ...(showBillBox
+                    ? [
+                        new TableCell({
+                          width: { size: 36, type: WidthType.PERCENTAGE },
+                          borders: {
+                            ...noCellBorders,
+                            bottom:
+                              borderMode === 'none'
+                                ? { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' }
+                                : { style: BorderStyle.SINGLE, size: 12, color: tableBorderColor },
+                          },
+                          children: [
+                            new Table({
+                              width: { size: 100, type: WidthType.PERCENTAGE },
+                              rows: [
+                                new TableRow({
                                   children: [
-                                    new TextRun({
-                                      text: settings.enableGst ? 'TAX BILL / RECEIPT' : 'BILL / RECEIPT',
-                                      bold: true,
-                                      size: halfPt - 2,
-                                      font: fontName,
+                                    new TableCell({
+                                      shading: { fill: 'F1F5F9', type: ShadingType.CLEAR, color: 'auto' },
+                                      borders: activeBorders(),
+                                      children: [
+                                        new Paragraph({
+                                          alignment: AlignmentType.CENTER,
+                                          children: [
+                                            new TextRun({
+                                              text: settings.enableGst ? 'TAX BILL / RECEIPT' : 'BILL / RECEIPT',
+                                              bold: true,
+                                              size: Math.max(7, halfPt - 2),
+                                              font: fontName,
+                                            }),
+                                          ],
+                                        }),
+                                      ],
+                                    }),
+                                  ],
+                                }),
+                                new TableRow({
+                                  children: [
+                                    new TableCell({
+                                      borders: activeBorders(),
+                                      children: [
+                                        new Paragraph({
+                                          alignment: AlignmentType.RIGHT,
+                                          children: [
+                                            new TextRun({
+                                              text: `Bill No: #${invoice.billNumber}`,
+                                              bold: true,
+                                              size: halfPt,
+                                              font: fontName,
+                                            }),
+                                          ],
+                                        }),
+                                        new Paragraph({
+                                          alignment: AlignmentType.RIGHT,
+                                          children: [
+                                            new TextRun({
+                                              text: `Date: ${invoice.billDate || patient.reportDate || '-'}`,
+                                              size: Math.max(7, halfPt - 2),
+                                              font: fontName,
+                                            }),
+                                          ],
+                                        }),
+                                      ],
                                     }),
                                   ],
                                 }),
@@ -1166,194 +1332,235 @@ export async function generateWordBillDocx(params: {
                             }),
                           ],
                         }),
-                        new TableRow({
-                          children: [
-                            new TableCell({
-                              borders: makeDocxBorders('000000'),
-                              children: [
-                                new Paragraph({
-                                  alignment: AlignmentType.RIGHT,
-                                  children: [
-                                    new TextRun({
-                                      text: `Bill No: #${invoice.billNumber}`,
-                                      bold: true,
-                                      size: halfPt,
-                                      font: fontName,
-                                    }),
-                                  ],
-                                }),
-                                new Paragraph({
-                                  alignment: AlignmentType.RIGHT,
-                                  children: [
-                                    new TextRun({
-                                      text: `Date: ${invoice.billDate || patient.reportDate || '-'}`,
-                                      size: halfPt - 2,
-                                      font: fontName,
-                                    }),
-                                  ],
-                                }),
-                              ],
-                            }),
-                          ],
-                        }),
-                      ],
-                    }),
-                    new Paragraph({ spacing: { after: 60 }, children: [] }),
+                      ]
+                    : []),
+                ],
+              }),
+            ],
+          }),
+        ]
+      : [
+          new Paragraph({
+            spacing: { before: Math.round(autoScale.headerReserveMm * 56.7), after: 40 },
+            children: showBillBox
+              ? [
+                  new TextRun({
+                    text: `${settings.enableGst ? 'TAX BILL / RECEIPT' : 'BILL / RECEIPT'} — #${invoice.billNumber} (${invoice.billDate || patient.reportDate || '-'})`,
+                    bold: true,
+                    size: halfPt,
+                    font: fontName,
+                  }),
+                ]
+              : [],
+          }),
+        ]),
+    new Paragraph({ spacing: { after: 60 }, children: [] }),
+    new Table({
+      width: { size: 100, type: WidthType.PERCENTAGE },
+      rows: [
+        new TableRow({
+          children: [
+            new TableCell({
+              width: { size: 54, type: WidthType.PERCENTAGE },
+              borders: activeBorders(),
+              children: [
+                new Paragraph({
+                  spacing: { after: 28 },
+                  children: [
+                    new TextRun({ text: 'Patient: ', size: halfPt, font: fontName }),
+                    new TextRun({ text: patientDisplayName, bold: true, size: halfPt, font: fontName }),
                   ],
                 }),
+                ...(showDoctor
+                  ? [
+                      new Paragraph({
+                        children: [
+                          new TextRun({ text: 'Ref. Doctor: ', size: halfPt, font: fontName }),
+                          new TextRun({ text: refDoctorText, bold: true, size: halfPt, font: fontName }),
+                        ],
+                      }),
+                    ]
+                  : []),
+              ],
+            }),
+            new TableCell({
+              width: { size: 46, type: WidthType.PERCENTAGE },
+              borders: activeBorders(),
+              children: [
+                ...(showPatientId
+                  ? [
+                      new Paragraph({
+                        spacing: { after: 28 },
+                        children: [
+                          new TextRun({ text: 'Patient ID: ', size: halfPt, font: fontName }),
+                          new TextRun({ text: `#${pidDisplay}`, bold: true, size: halfPt, font: fontName }),
+                        ],
+                      }),
+                    ]
+                  : []),
+                ...(showAgeSex
+                  ? [
+                      new Paragraph({
+                        children: [
+                          new TextRun({ text: 'Age / Sex: ', size: halfPt, font: fontName }),
+                          new TextRun({ text: ageGenderText, bold: true, size: halfPt, font: fontName }),
+                        ],
+                      }),
+                    ]
+                  : []),
               ],
             }),
           ],
         }),
-        new Paragraph({ spacing: { after: 80 }, children: [] }),
-        new Table({
-          width: { size: 100, type: WidthType.PERCENTAGE },
-          rows: [
-            new TableRow({
+      ],
+    }),
+    new Paragraph({ spacing: { after: 80 }, children: [] }),
+    makeItemsTable(),
+    new Paragraph({ spacing: { after: 80 }, children: [] }),
+    new Table({
+      width: { size: 100, type: WidthType.PERCENTAGE },
+      rows: [
+        new TableRow({
+          children: [
+            new TableCell({
+              width: { size: 54, type: WidthType.PERCENTAGE },
+              borders: noCellBorders,
               children: [
-                new TableCell({
-                  width: { size: 54, type: WidthType.PERCENTAGE },
-                  borders: makeDocxBorders('000000'),
-                  children: [
-                    new Paragraph({
-                      spacing: { after: 40 },
-                      children: [
-                        new TextRun({ text: 'Patient: ', size: halfPt, font: fontName }),
-                        new TextRun({ text: patientDisplayName, bold: true, size: halfPt, font: fontName }),
-                      ],
-                    }),
-                    new Paragraph({
-                      children: [
-                        new TextRun({ text: 'Ref. Doctor: ', size: halfPt, font: fontName }),
-                        new TextRun({ text: refDoctorText, bold: true, size: halfPt, font: fontName }),
-                      ],
-                    }),
-                  ],
-                }),
-                new TableCell({
-                  width: { size: 46, type: WidthType.PERCENTAGE },
-                  borders: makeDocxBorders('000000'),
-                  children: [
-                    new Paragraph({
-                      spacing: { after: 40 },
-                      children: [
-                        new TextRun({ text: 'Patient ID: ', size: halfPt, font: fontName }),
-                        new TextRun({ text: `#${pidDisplay}`, bold: true, size: halfPt, font: fontName }),
-                      ],
-                    }),
-                    new Paragraph({
-                      children: [
-                        new TextRun({ text: 'Age / Sex: ', size: halfPt, font: fontName }),
-                        new TextRun({ text: ageGenderText, bold: true, size: halfPt, font: fontName }),
-                      ],
-                    }),
-                  ],
-                }),
-              ],
-            }),
-          ],
-        }),
-        new Paragraph({ spacing: { after: 100 }, children: [] }),
-        makeItemsTable(),
-        new Paragraph({ spacing: { after: 100 }, children: [] }),
-        new Table({
-          width: { size: 100, type: WidthType.PERCENTAGE },
-          rows: [
-            new TableRow({
-              children: [
-                new TableCell({
-                  width: { size: 54, type: WidthType.PERCENTAGE },
-                  borders: noCellBorders,
-                  children: [
-                    new Table({
-                      width: { size: 96, type: WidthType.PERCENTAGE },
-                      rows: [
-                        new TableRow({
-                          children: [
-                            new TableCell({
-                              shading: { fill: 'F8FAFC', type: ShadingType.CLEAR, color: 'auto' },
-                              borders: makeDocxBorders('000000'),
-                              children: [
-                                new Paragraph({
-                                  children: [new TextRun({ text: 'AMOUNT IN WORDS:', bold: true, size: halfPt - 3, font: fontName })],
-                                }),
-                                new Paragraph({
-                                  children: [new TextRun({ text: amountInWords, bold: true, size: halfPt - 1, font: fontName })],
-                                }),
-                              ],
-                            }),
-                          ],
-                        }),
-                      ],
-                    }),
-                    new Paragraph({
-                      spacing: { before: 80, after: 30 },
-                      children: [
-                        new TextRun({ text: 'Payment Mode: ', bold: true, size: halfPt - 1, font: fontName }),
-                        new TextRun({ text: paymentMode, size: halfPt - 1, font: fontName }),
-                      ],
-                    }),
-                    new Paragraph({
-                      children: [
-                        new TextRun({ text: 'Terms: ', bold: true, size: halfPt - 2, font: fontName }),
-                        new TextRun({ text: termsDisplay, size: halfPt - 2, font: fontName }),
-                      ],
-                    }),
-                  ],
-                }),
-                new TableCell({
-                  width: { size: 46, type: WidthType.PERCENTAGE },
-                  borders: noCellBorders,
-                  children: [makeTotalsTable()],
-                }),
-              ],
-            }),
-          ],
-        }),
-        new Paragraph({
-          spacing: { before: 180 },
-          border: { top: { style: BorderStyle.SINGLE, size: 8, color: '000000' } },
-          children: [],
-        }),
-        new Table({
-          width: { size: 100, type: WidthType.PERCENTAGE },
-          rows: [
-            new TableRow({
-              children: [
-                new TableCell({
-                  width: { size: 55, type: WidthType.PERCENTAGE },
-                  borders: noCellBorders,
-                  children: [
-                    new Paragraph({
-                      spacing: { before: 100 },
-                      children: [new TextRun({ text: 'Thank you for visiting!', size: halfPt - 1, font: fontName })],
-                    }),
-                  ],
-                }),
-                new TableCell({
-                  width: { size: 45, type: WidthType.PERCENTAGE },
-                  borders: noCellBorders,
-                  children: [
-                    new Paragraph({
-                      alignment: AlignmentType.RIGHT,
-                      spacing: { before: 100 },
-                      children: [new TextRun({ text: 'Authorized Signatory', bold: true, size: halfPt - 1, font: fontName })],
-                    }),
-                    ...(signatoryDisplay
-                      ? [
-                          new Paragraph({
-                            alignment: AlignmentType.RIGHT,
-                            children: [new TextRun({ text: signatoryDisplay, size: halfPt - 3, font: fontName })],
+                ...(showWords
+                  ? [
+                      new Table({
+                        width: { size: 96, type: WidthType.PERCENTAGE },
+                        rows: [
+                          new TableRow({
+                            children: [
+                              new TableCell({
+                                shading: { fill: 'F8FAFC', type: ShadingType.CLEAR, color: 'auto' },
+                                borders: activeBorders(),
+                                children: [
+                                  new Paragraph({
+                                    children: [new TextRun({ text: 'AMOUNT IN WORDS:', bold: true, size: Math.max(7, halfPt - 3), font: fontName })],
+                                  }),
+                                  new Paragraph({
+                                    children: [new TextRun({ text: amountInWords, bold: true, size: Math.max(8, halfPt - 1), font: fontName })],
+                                  }),
+                                ],
+                              }),
+                            ],
                           }),
-                        ]
-                      : []),
-                  ],
-                }),
+                        ],
+                      }),
+                    ]
+                  : []),
+                ...(showPayMode || showPayStatus
+                  ? [
+                      new Paragraph({
+                        spacing: { before: 60, after: 20 },
+                        children: [
+                          ...(showPayMode
+                            ? [
+                                new TextRun({ text: 'Payment Mode: ', bold: true, size: Math.max(8, halfPt - 1), font: fontName }),
+                                new TextRun({ text: paymentMode, size: Math.max(8, halfPt - 1), font: fontName }),
+                              ]
+                            : []),
+                          ...(showPayStatus
+                            ? [
+                                new TextRun({ text: `  [${statusText}]`, bold: true, size: Math.max(7, halfPt - 2), font: fontName }),
+                              ]
+                            : []),
+                        ],
+                      }),
+                    ]
+                  : []),
+                ...(showTerms && termsDisplay
+                  ? [
+                      new Paragraph({
+                        children: [
+                          new TextRun({ text: 'Terms: ', bold: true, size: Math.max(7, halfPt - 2), font: fontName }),
+                          new TextRun({ text: termsDisplay, size: Math.max(7, halfPt - 2), font: fontName }),
+                        ],
+                      }),
+                    ]
+                  : []),
               ],
+            }),
+            new TableCell({
+              width: { size: 46, type: WidthType.PERCENTAGE },
+              borders: noCellBorders,
+              children: [makeTotalsTable()],
             }),
           ],
         }),
-      ];
+      ],
+    }),
+    new Paragraph({
+      spacing: { before: 120 },
+      border:
+        borderMode === 'none'
+          ? undefined
+          : { top: { style: BorderStyle.SINGLE, size: 8, color: tableBorderColor } },
+      children: [],
+    }),
+    ...(hasQr && qrPos === 'bottom-center'
+      ? [
+          ...makeQrParagraphs(AlignmentType.CENTER),
+          ...(showThankYou
+            ? [
+                new Paragraph({
+                  alignment: AlignmentType.CENTER,
+                  children: [new TextRun({ text: thankYouMsg, size: Math.max(7, halfPt - 2), font: fontName })],
+                }),
+              ]
+            : []),
+          ...sigParagraphs,
+        ]
+      : [
+          new Table({
+            width: { size: 100, type: WidthType.PERCENTAGE },
+            rows: [
+              new TableRow({
+                children: [
+                  new TableCell({
+                    width: { size: 52, type: WidthType.PERCENTAGE },
+                    borders: noCellBorders,
+                    children: [
+                      ...(hasQr && qrPos === 'bottom-left' ? makeQrParagraphs(AlignmentType.LEFT) : []),
+                      ...(sigPos === 'left' ? sigParagraphs : []),
+                      ...(showThankYou && (!hasQr || qrPos !== 'bottom-left') && sigPos !== 'left'
+                        ? [
+                            new Paragraph({
+                              spacing: { before: 80 },
+                              children: [new TextRun({ text: thankYouMsg, size: Math.max(8, halfPt - 1), font: fontName })],
+                            }),
+                          ]
+                        : []),
+                    ],
+                  }),
+                  new TableCell({
+                    width: { size: 48, type: WidthType.PERCENTAGE },
+                    borders: noCellBorders,
+                    children: [
+                      ...(hasQr && qrPos === 'bottom-right' ? makeQrParagraphs(AlignmentType.RIGHT) : []),
+                      ...(sigPos !== 'left' ? sigParagraphs : []),
+                      ...(showThankYou && sigPos === 'left' && (!hasQr || qrPos !== 'bottom-right')
+                        ? [
+                            new Paragraph({
+                              alignment: AlignmentType.RIGHT,
+                              spacing: { before: 80 },
+                              children: [new TextRun({ text: thankYouMsg, size: Math.max(8, halfPt - 1), font: fontName })],
+                            }),
+                          ]
+                        : []),
+                    ],
+                  }),
+                ],
+              }),
+            ],
+          }),
+        ]),
+    ...(autoScale.footerReserveMm > 0
+      ? [new Paragraph({ spacing: { after: Math.round(autoScale.footerReserveMm * 56.7) }, children: [] })]
+      : []),
+  ];
 
   const doc = new Document({
     sections: [
@@ -1365,10 +1572,10 @@ export async function generateWordBillDocx(params: {
               height: Math.round(pageHeightMm * 56.7),
             },
             margin: {
-              top: Math.round((billPageSetup?.marginTopMm ?? (isThermalNarrow ? 3 : 6)) * 56.7),
-              bottom: Math.round((billPageSetup?.marginBottomMm ?? (isThermalNarrow ? 3 : 6)) * 56.7),
-              left: Math.round((billPageSetup?.marginLeftMm ?? (isThermalNarrow ? 3 : 7)) * 56.7),
-              right: Math.round((billPageSetup?.marginRightMm ?? (isThermalNarrow ? 3 : 7)) * 56.7),
+              top: Math.round((billPageSetup?.marginTopMm ?? 6) * 56.7),
+              bottom: Math.round((billPageSetup?.marginBottomMm ?? 6) * 56.7),
+              left: Math.round((billPageSetup?.marginLeftMm ?? 6.5) * 56.7),
+              right: Math.round((billPageSetup?.marginRightMm ?? 6.5) * 56.7),
             },
           },
         },

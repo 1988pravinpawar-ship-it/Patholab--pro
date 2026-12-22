@@ -8,57 +8,59 @@ import shutil
 import struct
 import tempfile
 
-APP_VERSION = "3.4.0"
-APP_SHORT_VER = "v3.4"
-TITLE_BANNER = "PathoLab Pro v3.4.0 (Clean Clinical Contrast + Zero-Double-Deduction + Hybrid AI + Live OTA)"
+APP_VERSION = "4.1.7"
+APP_SHORT_VER = "v4.1.7"
+TITLE_BANNER = (
+    "PathoLab Pro v4.1.7 (Locked Core QR Rules + GST/Tally Audit Fixes + Bill Grouping + Offline Safe)"
+)
 
-print(f"=== Generating Upgraded {TITLE_BANNER} Standalone Desktop & EXE Packages ===")
+print(f"=== Generating Upgraded {TITLE_BANNER} Standalone Desktop & Offline Packages ===")
 
-# 1. Build React/Vite project first
-print("Running npm run build...")
-res = subprocess.run(["npm", "run", "build"], capture_output=True, text=True)
+build_env = os.environ.copy()
+build_env["NODE_ENV"] = "production"
+
+# 1a. Build standard React/Vite PWA bundle (dist/)
+print("Running production npm run build (dist/)...")
+res = subprocess.run(["npm", "run", "build"], capture_output=True, text=True, env=build_env)
 if res.returncode != 0:
     print("Build STDOUT:", res.stdout)
     print("Build failed:", res.stderr)
     raise SystemExit(1)
-print("Build succeeded!")
+print("Standard web/PWA build succeeded!")
 
-# 2. Find dist html, css, js
-dist_dir = os.path.abspath("dist")
-index_html_path = os.path.join(dist_dir, "index.html")
-
-css_files = sorted(glob.glob(os.path.join(dist_dir, "assets", "*.css")))
-all_js_files = sorted(
-    f for f in glob.glob(os.path.join(dist_dir, "assets", "*.js"))
-    if "workbox" not in os.path.basename(f)
+# 1b. Build dedicated single-file classic IIFE offline bundle (dist-offline/)
+print("Running dedicated single-file offline build (dist-offline/)...")
+offline_res = subprocess.run(
+    ["npx", "vite", "build", "--config", "vite.offline.config.ts"],
+    capture_output=True,
+    text=True,
+    env=build_env,
 )
+if offline_res.returncode != 0:
+    print("Offline build STDOUT:", offline_res.stdout)
+    print("Offline build failed:", offline_res.stderr)
+    raise SystemExit(1)
+print("Single-file offline build succeeded!")
+
+# 2. Read single-file dist-offline html, css, js
+dist_dir = os.path.abspath("dist")
+dist_offline_dir = os.path.abspath("dist-offline")
+index_html_path = os.path.join(dist_offline_dir, "index.html")
+
+css_files = sorted(glob.glob(os.path.join(dist_offline_dir, "assets", "*.css")))
+js_files = sorted(glob.glob(os.path.join(dist_offline_dir, "assets", "*.js")))
 html_content = open(index_html_path, "r", encoding="utf-8").read()
 
-# Find the main entry JS bundle from <script type="module" ... src="/assets/...">
-entry_js_match = re.search(r'<script[^>]*type="module"[^>]*src="([^"]+)"', html_content)
-if entry_js_match:
-    entry_rel = entry_js_match.group(1).lstrip("/")
-    entry_abs = os.path.join(dist_dir, entry_rel)
-    if os.path.exists(entry_abs):
-        other_js = [f for f in all_js_files if os.path.abspath(f) != os.path.abspath(entry_abs)]
-        if other_js:
-            print(f"Warning: found additional JS chunks in dist/assets: {[os.path.basename(x) for x in other_js]}")
-        js_files = [entry_abs]
-    else:
-        js_files = all_js_files
-else:
-    js_files = all_js_files
-
-if not css_files or not js_files:
-    print("Error: CSS or JS not found in dist/assets")
+if not css_files or len(js_files) != 1:
+    print(f"Error: Expected CSS + exactly 1 IIFE JS file in dist-offline/assets, got css={css_files}, js={js_files}")
     raise SystemExit(1)
 
 css_content = "\n".join(open(p, "r", encoding="utf-8").read() for p in css_files)
-js_content = "\n".join(open(p, "r", encoding="utf-8").read() for p in js_files)
+js_content = open(js_files[0], "r", encoding="utf-8").read()
 # Safely escape any literal </script in JS strings so embedded HTML <script> tag never closes prematurely
 js_content = re.sub(r'</script', r'<\\/script', js_content, flags=re.IGNORECASE)
 
-# Validate offline JS syntax immediately with Node vm.Script
+# Validate offline JS syntax immediately with Node vm.Script (classic script, NO module imports/exports)
 val_res = subprocess.run(
     ["node", "-e", "const fs=require('fs'),vm=require('vm'); new vm.Script(fs.readFileSync(0,'utf8'));"],
     input=js_content,
@@ -68,16 +70,46 @@ val_res = subprocess.run(
 if val_res.returncode != 0:
     print("FATAL: Offline JS syntax check failed:", val_res.stderr)
     raise SystemExit(1)
-print("Verified standalone JS bundle passes Node vm.Script syntax check!")
 
-# Remove external stylesheet, manifest, PWA SW registration, and script references from HTML
+# Assert all core rules & fixes are actually bundled in the offline JS
+required_markers = [
+    ("paymentQrAmountBasis", "QR amount basis setting"),
+    ("net_payable", "Net Payable QR policy"),
+    ("balance_due", "Balance Due optional QR policy"),
+    ("cbc-esr", "CBC/ESR standalone grouping tally fix"),
+    (APP_VERSION, f"App version {APP_VERSION}"),
+]
+for marker, label in required_markers:
+    if marker not in js_content:
+        print(f"FATAL: Missing expected marker '{marker}' ({label}) in offline JS bundle!")
+        raise SystemExit(1)
+if re.search(r'\bimport\.meta\b', js_content):
+    print("FATAL: Raw import.meta found in classic offline JS bundle!")
+    raise SystemExit(1)
+print("Verified standalone JS bundle passes Node vm.Script check & contains all v4.1.7 core rules!")
+
+# Remove external stylesheet, Google Fonts preconnect, manifest, PWA SW registration, and script references from HTML
 clean_html = re.sub(r'<link[^>]*rel="stylesheet"[^>]*>', '', html_content)
+clean_html = re.sub(r'<link[^>]*fonts\.googleapis\.com[^>]*>', '', clean_html)
+clean_html = re.sub(r'<link[^>]*fonts\.gstatic\.com[^>]*>', '', clean_html)
 clean_html = re.sub(r'<link[^>]*rel="manifest"[^>]*>', '', clean_html)
 clean_html = re.sub(r'<script[^>]*register-sw[^>]*></script>', '', clean_html)
 clean_html = re.sub(r'<script[^>]*vite-plugin-pwa[^>]*></script>', '', clean_html)
 clean_html = re.sub(r'<script[^>]*src="[^"]*registerSW\.js"[^>]*></script>', '', clean_html)
 clean_html = re.sub(r'<script[^>]*type="module"[^>]*></script>', '', clean_html)
+clean_html = re.sub(r'<script[^>]*src="\./assets/app\.js"[^>]*></script>', '', clean_html)
 clean_html = re.sub(r'<link[^>]*rel="modulepreload"[^>]*>', '', clean_html)
+
+# Inline favicon SVG as data URI so file:/// has zero broken icon requests
+icon_svg_path = os.path.join("public", "icon.svg")
+if os.path.exists(icon_svg_path):
+    import base64
+    svg_b64 = base64.b64encode(open(icon_svg_path, "rb").read()).decode("ascii")
+    clean_html = re.sub(
+        r'<link[^>]*rel="icon"[^>]*>',
+        f'<link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,{svg_b64}" />',
+        clean_html,
+    )
 
 # Inject inlined CSS and inlined standard JS (NO type="module" to prevent file:/// CORS blocks on Windows local files!)
 inlined_style = f"<style>\n{css_content}\n</style>"
@@ -88,12 +120,12 @@ clean_html = clean_html.replace("</body>", f"{inlined_script}\n</body>")
 
 offline_html_name = "PathoLab_Pro_Win7_Offline.html"
 pub_offline_path = os.path.join("public", offline_html_name)
-dist_offline_path = os.path.join("dist", offline_html_name)
+dist_offline_html_path = os.path.join("dist", offline_html_name)
 
 with open(pub_offline_path, "w", encoding="utf-8") as f:
     f.write(clean_html)
 
-with open(dist_offline_path, "w", encoding="utf-8") as f:
+with open(dist_offline_html_path, "w", encoding="utf-8") as f:
     f.write(clean_html)
 
 # Sync all standalone offline HTML copies so NO stale version remains anywhere in public/
@@ -124,9 +156,9 @@ if not os.path.exists("public/icon.ico"):
 if os.path.exists("public/icon.ico") and os.path.exists("electron"):
     shutil.copy2("public/icon.ico", "electron/icon.ico")
 
-# 4. Update 100% Pure ASCII Windows CRLF Batch Launchers & Marathi Readme to v3.4.0
-bat_content = """@echo off
-title PathoLab Pro v3.4.0 Desktop Edition
+# 4. Update 100% Pure ASCII Windows CRLF Batch Launchers & Marathi Readme to v4.1.7
+bat_content = f"""@echo off
+title PathoLab Pro {APP_SHORT_VER} Desktop Edition
 cd /d "%~dp0"
 setlocal EnableDelayedExpansion
 set "APP_FILE=%~dp0PathoLab_Pro_Win7_Offline.html"
@@ -172,8 +204,8 @@ exit /b 0
 with open("public/START_PATHOLAB_PRO.bat", "w", encoding="ascii", newline="\r\n") as f:
     f.write(bat_content.replace("\r\n", "\n"))
 
-installer_bat_content = """@echo off
-title PathoLab Pro v3.4.0 - Desktop Setup & Upgrade
+installer_bat_content = f"""@echo off
+title PathoLab Pro {APP_SHORT_VER} - Desktop Setup & Upgrade
 cd /d "%~dp0"
 
 set "INSTALL_DIR=%LOCALAPPDATA%\\PathoLabPro"
@@ -216,13 +248,13 @@ echo Set oLink = oWS.CreateShortcut(sLinkFile) >> "%VBS%"
 echo oLink.TargetPath = "%LNK_TARGET%" >> "%VBS%"
 if defined LNK_ARGS echo oLink.Arguments = %LNK_ARGS% >> "%VBS%"
 echo oLink.WorkingDirectory = "%INSTALL_DIR%" >> "%VBS%"
-echo oLink.Description = "PathoLab Pro v3.4.0 Desktop" >> "%VBS%"
+echo oLink.Description = "PathoLab Pro {APP_SHORT_VER} Desktop" >> "%VBS%"
 if exist "%INSTALL_DIR%\\icon.ico" echo oLink.IconLocation = "%INSTALL_DIR%\\icon.ico, 0" >> "%VBS%"
 echo oLink.Save >> "%VBS%"
 cscript //nologo "%VBS%"
 del "%VBS%" 2>nul
 
-echo PathoLab Pro v3.4.0 installed/updated at %INSTALL_DIR%
+echo PathoLab Pro {APP_SHORT_VER} installed/updated at %INSTALL_DIR%
 if exist "%TARGET_EXE%" (
     start "" "%TARGET_EXE%"
 ) else (
@@ -233,100 +265,110 @@ exit /b 0
 with open("public/SETUP_PATHOLAB_PRO.bat", "w", encoding="ascii", newline="\r\n") as f:
     f.write(installer_bat_content.replace("\r\n", "\n"))
 
-readme_content = """===============================================================
-PathoLab Pro Desktop Edition (v3.4.0) - Windows 7/8/10/11
+# 5. Rebuild public/PathoLab_Pro_Setup.exe (ONLY when 7z/7za is available so we never ship an unverified binary)
+sfx_stub_path = "scripts/7zS.sfx"
+install_vbs_path = "scripts/install.vbs"
+launcher_exe_path = "public/PathoLabPro.exe"
+setup_exe_path = "public/PathoLab_Pro_Setup.exe"
+setup_exe_rebuilt = False
+
+seven_z = shutil.which("7z") or shutil.which("7za")
+if seven_z and os.path.exists(sfx_stub_path) and os.path.exists(install_vbs_path) and os.path.exists(launcher_exe_path):
+    with tempfile.TemporaryDirectory() as tmpdir:
+        stage_dir = os.path.join(tmpdir, "stage")
+        os.makedirs(stage_dir, exist_ok=True)
+        shutil.copy2(launcher_exe_path, os.path.join(stage_dir, "PathoLabPro.exe"))
+        shutil.copy2(pub_offline_path, os.path.join(stage_dir, offline_html_name))
+        shutil.copy2("public/icon.ico", os.path.join(stage_dir, "icon.ico"))
+        shutil.copy2(install_vbs_path, os.path.join(stage_dir, "install.vbs"))
+
+        archive_7z = os.path.join(tmpdir, "payload.7z")
+        cmd = [seven_z, "a", "-t7z", "-m0=lzma", "-mx=9", "-ms=on", archive_7z, "."]
+        p7z = subprocess.run(cmd, cwd=stage_dir, capture_output=True, text=True)
+        if p7z.returncode != 0:
+            print("7z failed:", p7z.stdout, p7z.stderr)
+            raise SystemExit(1)
+
+        sfx_config = (
+            ';!@Install@!UTF-8!\r\n'
+            f'Title="PathoLab Pro {APP_SHORT_VER} - 1-Click Setup"\r\n'
+            'Progress="yes"\r\n'
+            'ExecuteFile="wscript.exe"\r\n'
+            'ExecuteParameters="//B //Nologo install.vbs"\r\n'
+            ';!@InstallEnd@!\r\n'
+        ).encode("utf-8")
+
+        with open(sfx_stub_path, "rb") as f_sfx, open(archive_7z, "rb") as f_7z, open(setup_exe_path, "wb") as f_out:
+            f_out.write(f_sfx.read())
+            f_out.write(sfx_config)
+            f_out.write(f_7z.read())
+
+    verify_7z = subprocess.run([seven_z, "t", setup_exe_path], capture_output=True, text=True)
+    if verify_7z.returncode != 0:
+        print("FATAL: Rebuilt Setup.exe failed 7z integrity test:", verify_7z.stdout, verify_7z.stderr)
+        raise SystemExit(1)
+    setup_exe_rebuilt = True
+    print(f"Rebuilt & verified 1-Click Windows Setup.exe: {setup_exe_path} ({os.path.getsize(setup_exe_path)} bytes)")
+else:
+    print("WARNING: 7z/7za binary not found in PATH. Skipping Setup.exe repack (will NOT include stale Setup.exe inside updated ZIP).")
+
+readme_update_note = (
+    "१. १-क्लिक Setup.exe (सर्वात सोपा पर्याय):\n"
+    "   - थेट 'PathoLab_Pro_Setup.exe' वर डबल-क्लिक करा.\n"
+    "   - काही सेकंदांत जुने सॉफ्टवेअर v4.1.7 वर अपडेट होईल (जुना रुग्णांचा डेटा आणि बॅकअप १००% सुरक्षित राहतात)."
+    if setup_exe_rebuilt
+    else
+    "१. १-क्लिक सुरक्षित अपडेट (SETUP_PATHOLAB_PRO.bat):\n"
+    "   - ZIP फाईल Extract करून 'SETUP_PATHOLAB_PRO.bat' वर डबल-क्लिक करा.\n"
+    "   - तुमचा जुना Profile आणि बॅकअप डेटा न हलवता नवीन v4.1.7 फाईल अपडेट होईल."
+)
+
+readme_content = f"""===============================================================
+PathoLab Pro Desktop Edition ({APP_SHORT_VER}) - Windows 7/8/10/11
 श्री समर्थ पॅथॉलॉजी लॅबोरेटरी व डायग्नोस्टिक सेंटर
 ===============================================================
 
 कसे वापरावे / जुने सॉफ्टवेअर अपडेट कसे करावे (How to Install / Update):
-१. १-क्लिक Setup.exe (सर्वात सोपा पर्याय):
-   - थेट 'PathoLab_Pro_Setup.exe' वर डबल-क्लिक करा.
-   - काही सेकंदांत जुने सॉफ्टवेअर v3.4.0 वर अपडेट होईल (जुना रुग्णांचा डेटा आणि बॅकअप १००% सुरक्षित राहतात).
-   - Desktop व Start Menu मध्ये 'PathoLab Pro' आयकॉन तयार होऊन एकच स्वच्छ विंडो उघडेल.
+{readme_update_note}
 
-२. किंवा SETUP_PATHOLAB_PRO.bat वर डबल-क्लिक करा:
-   - हे तुमच्या कॉम्प्युटरवरील जुन्या फाईल्स v3.4.0 ने अपडेट करून शॉर्टकट तयार करेल.
+२. थेट ऑफलाइन सुरू करण्यासाठी:
+   - 'PathoLabPro.exe' किंवा 'START_PATHOLAB_PRO.bat' वर डबल-क्लिक करा.
+   - किंवा 'PathoLab_Pro_Offline.html' / 'PathoLab_Pro_Win7_Offline.html' थेट ब्राउझरमध्ये उघडा.
 
-३. किंवा थेट PathoLabPro.exe / START_PATHOLAB_PRO.bat वर डबल-क्लिक करा:
-   - इन्स्टॉलेशनशिवाय याच फोल्डरमधून स्वतंत्र विंडोमध्ये सुरू होईल!
-
-नवीन v3.4.0 वैशिष्ट्ये:
-* Clean Clinical Contrast UI (नवीन स्पष्ट आणि वाचायला सोपा रंगसंगती इंटरफेस)
-* Zero-Double-Deduction Expense Ledger (Direct Patient Expense व Outsourced Expense थेट Report Billing/Commission शी सिंक)
-* Hybrid AI Assistant व Print Report AI Summary (ऑनलाइन Gemini व ऑफलाइन फॉलback)
-* Statement Print History, Sequential Bills, A4/A5 Layout & Bill Edit Audit
-* Split Payment Methods (Cash + GPay/PhonePe/UPI QR) व Patient Refunds
-* Live OTA Auto-Update (डेटा न गमावता १-क्लिक अपडेट)
-* १००% ऑफलाइन कार्यक्षमता — सर्व डेटा तुमच्या कॉम्प्युटरवर सुरक्षित!
+नवीन {APP_SHORT_VER} नियम व सुधारणा:
+* Locked Core QR Payment Rules (src/core/qrPaymentPolicy.ts):
+  - Net Payable (Bill Amount) डीफॉल्ट मोड: Paid / Unpaid बिलावर पूर्ण Bill Amount चा QR.
+  - Partial Payment (Balance Due > 0 आणि Paid > 0) असल्यास डीफॉल्ट मोडमध्ये QR तयार होणार नाही.
+  - गरज असल्यास Settings मध्ये optional 'Balance Due' मोड निवडता येईल.
+  - Cancelled बिल, Rs.0 किंवा कोणताही हिशोब फरक (tally mismatch) असल्यास QR कायम बंद.
+* CBC / Blood Group & ESR Screen Rs.90 टॅली दुरुस्ती व बिल ग्रुपिंग सुधारणा.
+* GST सिंक, २-दशांश राउंडिंग, WhatsApp concession double-deduction दुरुस्ती, Cancel/Refund व Archive दुरुस्त्या.
+* Bill No ओव्हरफ्लो आणि Footer ओव्हरलॅप लेआउट दुरुस्ती.
+* १००% सुरक्षित अपडेट: जुने रिपोर्ट्स, बिले, पावत्या, बॅकअप आणि सेटिंग्ज बदललेले किंवा डिलीट केलेले नाहीत.
 ===============================================================
 """
 with open("public/Readme_Installation.txt", "w", encoding="utf-8") as f:
     f.write(readme_content)
 
-# 5. Rebuild public/PathoLab_Pro_Setup.exe (1-Click Windows 7-11 SFX Installer)
-sfx_stub_path = "scripts/7zS.sfx"
-install_vbs_path = "scripts/install.vbs"
-launcher_exe_path = "public/PathoLabPro.exe"
-setup_exe_path = "public/PathoLab_Pro_Setup.exe"
+win7_readme_path = os.path.join("public", "win7-package", "README_मराठी.txt")
+if os.path.exists(os.path.dirname(win7_readme_path)):
+    with open(win7_readme_path, "w", encoding="utf-8") as f:
+        f.write(readme_content)
 
-if not os.path.exists(sfx_stub_path):
-    raise FileNotFoundError(f"Missing SFX stub: {sfx_stub_path}")
-if not os.path.exists(install_vbs_path):
-    raise FileNotFoundError(f"Missing installer VBScript: {install_vbs_path}")
-if not os.path.exists(launcher_exe_path):
-    raise FileNotFoundError(f"Missing native launcher: {launcher_exe_path}")
-
-seven_z = shutil.which("7z") or shutil.which("7za")
-if not seven_z:
-    raise RuntimeError("7z / 7za binary not found in PATH (install p7zip-full)")
-
-with tempfile.TemporaryDirectory() as tmpdir:
-    stage_dir = os.path.join(tmpdir, "stage")
-    os.makedirs(stage_dir, exist_ok=True)
-    shutil.copy2(launcher_exe_path, os.path.join(stage_dir, "PathoLabPro.exe"))
-    shutil.copy2(pub_offline_path, os.path.join(stage_dir, offline_html_name))
-    shutil.copy2("public/icon.ico", os.path.join(stage_dir, "icon.ico"))
-    shutil.copy2(install_vbs_path, os.path.join(stage_dir, "install.vbs"))
-
-    archive_7z = os.path.join(tmpdir, "payload.7z")
-    cmd = [seven_z, "a", "-t7z", "-m0=lzma", "-mx=9", "-ms=on", archive_7z, "."]
-    p7z = subprocess.run(cmd, cwd=stage_dir, capture_output=True, text=True)
-    if p7z.returncode != 0:
-        print("7z failed:", p7z.stdout, p7z.stderr)
-        raise SystemExit(1)
-
-    sfx_config = (
-        ';!@Install@!UTF-8!\r\n'
-        'Title="PathoLab Pro v3.4 - 1-Click Setup"\r\n'
-        'Progress="yes"\r\n'
-        'ExecuteFile="wscript.exe"\r\n'
-        'ExecuteParameters="//B //Nologo install.vbs"\r\n'
-        ';!@InstallEnd@!\r\n'
-    ).encode("utf-8")
-
-    with open(sfx_stub_path, "rb") as f_sfx, open(archive_7z, "rb") as f_7z, open(setup_exe_path, "wb") as f_out:
-        f_out.write(f_sfx.read())
-        f_out.write(sfx_config)
-        f_out.write(f_7z.read())
-
-verify_7z = subprocess.run([seven_z, "t", setup_exe_path], capture_output=True, text=True)
-if verify_7z.returncode != 0:
-    print("FATAL: Rebuilt Setup.exe failed 7z integrity test:", verify_7z.stdout, verify_7z.stderr)
-    raise SystemExit(1)
-print(f"Rebuilt & verified 1-Click Windows Setup.exe: {setup_exe_path} ({os.path.getsize(setup_exe_path)} bytes)")
-
-# 6. Create PathoLab_Pro_Windows7_Setup.zip containing updated Setup.exe + launcher + offline bundle
+# 6. Create PathoLab_Pro_Windows7_Setup.zip containing updated offline bundle + launcher + setup script
 win7_zip_path = os.path.join("public", "PathoLab_Pro_Windows7_Setup.zip")
 with zipfile.ZipFile(win7_zip_path, "w", zipfile.ZIP_DEFLATED) as z:
-    z.write(setup_exe_path, arcname="PathoLab_Pro_Setup.exe")
-    z.write(launcher_exe_path, arcname="PathoLabPro.exe")
+    if setup_exe_rebuilt:
+        z.write(setup_exe_path, arcname="PathoLab_Pro_Setup.exe")
+    if os.path.exists(launcher_exe_path):
+        z.write(launcher_exe_path, arcname="PathoLabPro.exe")
     z.write(pub_offline_path, arcname=offline_html_name)
     z.write("public/Readme_Installation.txt", arcname="Readme_Installation.txt")
     z.write("public/START_PATHOLAB_PRO.bat", arcname="START_PATHOLAB_PRO.bat")
     z.write("public/SETUP_PATHOLAB_PRO.bat", arcname="SETUP_PATHOLAB_PRO.bat")
     if os.path.exists("public/icon.ico"):
         z.write("public/icon.ico", arcname="icon.ico")
-print(f"Rebuilt Windows 7-11 Setup ZIP: {win7_zip_path} ({os.path.getsize(win7_zip_path)} bytes)")
+print(f"Rebuilt Windows 7-11 Setup ZIP: {win7_zip_path} ({os.path.getsize(win7_zip_path)} bytes) [setup_exe_rebuilt={setup_exe_rebuilt}]")
 
 # Sync updated public scripts/readme/win7-package into dist/ before copying into electron/renderer/
 for fname in ("START_PATHOLAB_PRO.bat", "SETUP_PATHOLAB_PRO.bat", "Readme_Installation.txt"):
@@ -362,7 +404,6 @@ for root_dir, dirs, files in os.walk(dist_dir):
 electron_kit_zip = os.path.join("public", "PathoLab_Pro_Electron_Builder_Kit.zip")
 with zipfile.ZipFile(electron_kit_zip, "w", zipfile.ZIP_DEFLATED) as z:
     for root_dir, dirs, files in os.walk("electron"):
-        # Skip node_modules or dist-installer if present locally
         dirs[:] = [d for d in dirs if d not in ("node_modules", "dist-installer", ".git")]
         for fname in sorted(files):
             full_path = os.path.join(root_dir, fname)
@@ -375,7 +416,7 @@ with zipfile.ZipFile(electron_kit_zip, "w", zipfile.ZIP_DEFLATED) as z:
         z.write(wf_path, arcname=".github/workflows/build-windows-setup.yml")
 print(f"Synced electron/renderer/ & rebuilt Electron Builder Kit ZIP: {electron_kit_zip} ({os.path.getsize(electron_kit_zip)} bytes)")
 
-# 8. Rebuild PathoLab_Pro_ProgramFiles_Portable.zip preserving VBS scripts & updating v3.4.0 files
+# 8. Rebuild PathoLab_Pro_ProgramFiles_Portable.zip preserving VBS scripts & updating v4.1.7 files
 portable_zip_path = os.path.join("public", "PathoLab_Pro_ProgramFiles_Portable.zip")
 preserved_entries = {}
 if os.path.exists(portable_zip_path):
@@ -402,15 +443,18 @@ with zipfile.ZipFile(portable_zip_path, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr(k, data)
 print(f"Rebuilt Portable ProgramFiles ZIP: {portable_zip_path} ({os.path.getsize(portable_zip_path)} bytes)")
 
-# 9. Clean up temporary electron/renderer directory? Wait: keep electron/renderer/ synced on disk so local Electron runs work too, OR check .gitignore.
-# Keeping electron/renderer/ up to date lets BUILD_WINDOWS_SETUP.bat run immediately too.
-
-# 10. Update AI Studio Artifacts
+# 9. Update AI Studio Artifacts
 artifact_dir = "/.aistudio/artifacts/brain/4f5fe39e-2447-4273-93ee-83e1242c0b2a"
 os.makedirs(artifact_dir, exist_ok=True)
 shutil.copy2(pub_offline_path, os.path.join(artifact_dir, "PathoLab_Pro.html"))
 shutil.copy2(win7_zip_path, os.path.join(artifact_dir, "PathoLab_Pro_Windows7_Setup.zip"))
-shutil.copy2(setup_exe_path, os.path.join(artifact_dir, "PathoLab_Pro_Setup.exe"))
+if setup_exe_rebuilt:
+    shutil.copy2(setup_exe_path, os.path.join(artifact_dir, "PathoLab_Pro_Setup.exe"))
+
+# Clean up temporary dist-offline folder
+if os.path.exists(dist_offline_dir):
+    shutil.rmtree(dist_offline_dir)
 
 print(f"Updated all artifacts in: {artifact_dir}")
-print(f"=== All Offline Bundles & Windows Setup.exe ({TITLE_BANNER}) Successfully Built & Verified ===")
+print(f"=== All Offline Bundles ({TITLE_BANNER}) Successfully Built & Verified [setup_exe_rebuilt={setup_exe_rebuilt}] ===")
+

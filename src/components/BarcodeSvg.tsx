@@ -5,6 +5,8 @@ interface BarcodeSvgProps {
   label?: string;
   className?: string;
   size?: 'standard' | 'large';
+  widthPx?: number;
+  heightPx?: number;
 }
 
 export const BarcodeSvg: React.FC<BarcodeSvgProps> = ({
@@ -12,6 +14,8 @@ export const BarcodeSvg: React.FC<BarcodeSvgProps> = ({
   label,
   className = '',
   size = 'large',
+  widthPx,
+  heightPx,
 }) => {
   const cleanVal = (value || '1').trim();
   const bars: Array<{ x: number; w: number }> = [];
@@ -38,17 +42,17 @@ export const BarcodeSvg: React.FC<BarcodeSvgProps> = ({
   cursor += 2;
 
   const viewWidth = Math.max(24, Math.ceil(cursor + 2));
-  const height = size === 'standard' ? 28 : 38;
-  const width = size === 'standard' ? 120 : 178;
+  const height = heightPx ?? (size === 'standard' ? 28 : 38);
+  const width = widthPx ?? (size === 'standard' ? 120 : 178);
 
   return (
-    <div className={`inline-flex flex-col items-center justify-center bg-white ${className}`}>
+    <div className={`inline-flex flex-col items-center justify-center bg-white max-w-full ${className}`}>
       <svg
         width={width}
         height={height}
         viewBox={`0 0 ${viewWidth} ${height}`}
         preserveAspectRatio="none"
-        className="block"
+        className="block max-w-full"
         aria-label={`Barcode ${label || cleanVal}`}
       >
         {bars.map((bar, idx) => (

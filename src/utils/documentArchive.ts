@@ -14,7 +14,7 @@ import {
   syncInvoiceFromReport,
 } from './storage';
 import { paginateReportResults } from './reportPagination';
-import { getBillShortTestName } from './testDisplay';
+import { buildGroupedBillRows } from './billGrouping';
 import { computeBillLogicalSignature, computeReportLogicalSignature } from './documentFilename';
 
 const ARCHIVE_DIR_HANDLE_IDB_KEY = '__patholab_fs_archive_dir_handle_v1';
@@ -464,50 +464,47 @@ export async function saveDocumentLazilyToArchive(params: {
   return { ok: false, mode: 'skipped-no-folder', relativePath };
 }
 
-function isReportCbcTestItem(r: { category: string; testId: string; testName: string }): boolean {
-  if (r.testId === 'cbc-esr') return false;
-  return (
-    r.category === 'Complete Blood Count (CBC)' ||
-    r.testId.startsWith('cbc-') ||
-    r.testName.toLowerCase().includes('cbc')
-  );
-}
-
-function buildReportBillRows(report: PatientLabReport, invoice: LabInvoice) {
-  const cbcTests = (report.results || []).filter(isReportCbcTestItem);
-  const nonCbc = (report.results || []).filter((r) => !isReportCbcTestItem(r));
-  const billRows: Array<{ srNo: number; name: string; subtext?: string; rate: number; qty: number; amount: number }> = [];
-  let sr = 1;
-  if (cbcTests.length > 1) {
-    const fee = report.billing?.cbcPackageFee !== undefined ? report.billing.cbcPackageFee : 350;
-    billRows.push({
-      srNo: sr++,
-      name: 'Complete Blood Count (CBC)',
-      rate: fee,
-      qty: 1,
-      amount: fee,
-    });
-  } else if (cbcTests.length === 1) {
-    billRows.push({
-      srNo: sr++,
-      name: getBillShortTestName(cbcTests[0].testId, cbcTests[0].testName),
-      rate: cbcTests[0].fee || 0,
-      qty: 1,
-      amount: cbcTests[0].fee || 0,
-    });
-  }
-  nonCbc.forEach((t) => {
-    billRows.push({
-      srNo: sr++,
-      name: getBillShortTestName(t.testId, t.testName),
-      rate: t.fee || 0,
-      qty: 1,
-      amount: t.fee || 0,
-    });
+function buildReportBillRows(
+  report: PatientLabReport,
+  invoice: LabInvoice,
+  defaultGroupSubtests: boolean = true
+) {
+  const grouped = buildGroupedBillRows({
+    results: report.results || [],
+    billing: report.billing || {},
+    defaultGroupSubtests,
+    groupOverrides: invoice.billGroupOverrides || {},
   });
+
+  if (invoice.customItemsEdited && invoice.items && invoice.items.length > 0) {
+    const customSum = invoice.items.reduce((s, it) => s + (Number(it.netAmount) || 0), 0);
+    const reportSum = grouped.rows.reduce((s, r) => s + (Number(r.amount) || 0), 0);
+    if (
+      Math.abs(customSum - (invoice.totalAmount || reportSum)) <= 0.5 &&
+      Math.abs(customSum - reportSum) <= 0.5
+    ) {
+      return {
+        billRows: invoice.items.map((it, i) => ({
+          srNo: it.srNo || i + 1,
+          name: it.name,
+          rate: it.rate ?? it.netAmount,
+          qty: it.quantity || 1,
+          amount: it.netAmount,
+        })),
+        amountInWords: invoice.amountInWordsOverride || `Rupees ${Math.round(invoice.netPayable || 0)} Only`,
+      };
+    }
+  }
+
   return {
-    billRows,
-    amountInWords: `Rupees ${Math.round(invoice.netPayable || 0)} Only`,
+    billRows: grouped.rows.map((r) => ({
+      srNo: r.srNo,
+      name: r.name,
+      rate: r.rate,
+      qty: r.qty,
+      amount: r.amount,
+    })),
+    amountInWords: invoice.amountInWordsOverride || `Rupees ${Math.round(invoice.netPayable || 0)} Only`,
   };
 }
 
@@ -699,7 +696,11 @@ export async function autoArchivePatientDocuments(params: {
     try {
       const inv = invoice || syncInvoiceFromReport(report);
       const billPageSetup = getStoredBillPageSettings();
-      const { billRows, amountInWords } = buildReportBillRows(report, inv);
+      const { billRows, amountInWords } = buildReportBillRows(
+        report,
+        inv,
+        billPageSetup.groupSubtestsOnBill !== false
+      );
       if (effectiveFormat === 'docx' || effectiveFormat === 'both') {
         const { generateWordBillDocx } = await import('./wordReportGenerator');
         const billDocx = await generateWordBillDocx({
@@ -869,7 +870,11 @@ export async function autoArchiveReportAndBillWordOnPrint(params: {
   try {
     const inv = syncInvoiceFromReport(report);
     const billPageSetup = getStoredBillPageSettings();
-    const { billRows, amountInWords } = buildReportBillRows(report, inv);
+    const { billRows, amountInWords } = buildReportBillRows(
+      report,
+      inv,
+      billPageSetup.groupSubtestsOnBill !== false
+    );
     const dedupeKey = computeBillLogicalSignature({
       invoice: inv,
       rows: billRows,

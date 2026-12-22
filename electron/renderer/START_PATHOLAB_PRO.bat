@@ -1,5 +1,5 @@
 @echo off
-title PathoLab Pro v3.4.0 Desktop Edition
+title PathoLab Pro v4.1.7 Desktop Edition
 cd /d "%~dp0"
 setlocal EnableDelayedExpansion
 set "APP_FILE=%~dp0PathoLab_Pro_Win7_Offline.html"

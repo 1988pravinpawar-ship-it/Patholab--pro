@@ -30,7 +30,7 @@ import {
   createPreUpdateAutoSnapshot,
   setPendingUpdateNotice,
 } from '../utils/storage';
-import { APP_VERSION, resolveOnlineApiBase, UpdateManifest } from '../utils/appVersion';
+import { APP_VERSION, DEFAULT_GITHUB_REPO, compareSemver, resolveOnlineApiBase, UpdateManifest } from '../utils/appVersion';
 import { flushAllSettingsToPersistentVault } from '../utils/persistentVault';
 
 interface HeaderProps {
@@ -229,27 +229,77 @@ export const Header: React.FC<HeaderProps> = ({
       const apiBase = resolveOnlineApiBase(settings.onlineServerUrl);
       setIsCheckingUpdate(true);
       try {
-        const res = await fetch(`${apiBase}/api/app-update/manifest.json?t=${Date.now()}`, {
-          cache: 'no-store',
-        });
-        if (!res.ok) {
+        let bestManifest: UpdateManifest | null = null;
+        let reachedAnySource = false;
+
+        // 1. Check live server manifest (AI Studio / configured server)
+        try {
+          const res = await fetch(`${apiBase}/api/app-update/manifest.json?t=${Date.now()}`, {
+            cache: 'no-store',
+          });
+          if (res.ok) {
+            reachedAnySource = true;
+            const manifest: UpdateManifest = await res.json();
+            if (manifest?.version && compareSemver(manifest.version, APP_VERSION) > 0) {
+              bestManifest = manifest;
+            }
+          }
+        } catch {
+          // continue to GitHub Releases fallback
+        }
+
+        // 2. Also check latest published GitHub Release directly so GitHub pushes appear everywhere
+        try {
+          const ghRes = await fetch(
+            `https://api.github.com/repos/${DEFAULT_GITHUB_REPO}/releases/latest`,
+            { cache: 'no-store', headers: { Accept: 'application/vnd.github+json' } }
+          );
+          if (ghRes.ok) {
+            reachedAnySource = true;
+            const ghData = await ghRes.json();
+            const ghVer = String(ghData?.tag_name || '').replace(/^v/i, '').trim();
+            if (
+              ghVer &&
+              compareSemver(ghVer, APP_VERSION) > 0 &&
+              (!bestManifest || compareSemver(ghVer, bestManifest.version) > 0)
+            ) {
+              const assets: Array<{ name?: string; browser_download_url?: string }> = Array.isArray(ghData?.assets)
+                ? ghData.assets
+                : [];
+              const htmlAsset = assets.find((a) => String(a.name || '').toLowerCase().endsWith('.html'));
+              const exeAsset = assets.find((a) => String(a.name || '').toLowerCase().endsWith('.exe'));
+              bestManifest = {
+                version: ghVer,
+                releasedAt: String(ghData?.published_at || '').slice(0, 10) || undefined,
+                notes: ghData?.body || ghData?.name || undefined,
+                offlineBundleUrl: htmlAsset?.browser_download_url,
+                setupExeUrl: exeAsset?.browser_download_url,
+                releasePageUrl: ghData?.html_url,
+              };
+            }
+          }
+        } catch {
+          // offline or rate-limited
+        }
+
+        if (!reachedAnySource) {
           if (manual) {
             setDownloadBanner({
               ok: false,
-              text: isMr ? 'अपडेट सर्व्हरशी संपर्क होऊ शकला नाही.' : 'Could not reach update manifest server.',
+              text: isMr ? 'अपडेट सर्व्हर किंवा GitHub शी संपर्क होऊ शकला नाही.' : 'Could not reach update server or GitHub Releases.',
             });
           }
           return;
         }
-        const manifest: UpdateManifest = await res.json();
-        if (manifest?.version && manifest.version !== APP_VERSION) {
-          setAvailableUpdate(manifest);
+
+        if (bestManifest) {
+          setAvailableUpdate(bestManifest);
           if (manual) {
             setDownloadBanner({
               ok: true,
               text: isMr
-                ? `🆕 नवीन व्हर्जन (${manifest.version}) उपलब्ध आहे! वरच्या पिवळ्या पट्टीवरून 1-क्लिक अपडेट करा.`
-                : `🆕 New update (${manifest.version}) available! Click the yellow banner to update safely.`,
+                ? `🆕 नवीन व्हर्जन (${bestManifest.version}) उपलब्ध आहे! वरच्या पिवळ्या पट्टीवरून 1-क्लिक अपडेट करा.`
+                : `🆕 New update (${bestManifest.version}) available! Click the yellow banner to update safely.`,
             });
           }
         } else {

@@ -32,7 +32,7 @@ import {
 import { DEFAULT_TESTS, DEFAULT_LAB_SETTINGS } from '../data/defaultTests';
 import { getParameterFieldType, getParameterDropdownOptions } from './fieldTypes';
 import { APP_VERSION } from './appVersion';
-import { computeBilling, calculateDoctorCommissionBase } from './calculator';
+import { computeBilling, calculateDoctorCommissionBase, calculateReportTotals } from './calculator';
 import { sha256HexSync, hashPinSync } from './authCrypto';
 import {
   TENANT_STORAGE_KEY,
@@ -100,7 +100,21 @@ function invalidateStorageMetricsCache(): void {
   cachedStorageMetricsAt = 0;
 }
 
+const inMemoryStorageFallback = new Map<string, string>();
+
+function readStorageWithFallback(key: string): string | null {
+  const mem = inMemoryStorageFallback.get(key);
+  if (mem !== undefined) return mem;
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
 function writeStorageAndShadow(key: string, serialized: string): void {
+  inMemoryStorageFallback.set(key, serialized);
   void putShadowKey(key, serialized);
   if (key.endsWith(BASE_STORAGE_KEYS.REPORTS)) {
     cachedReportsRaw = null;
@@ -108,10 +122,11 @@ function writeStorageAndShadow(key: string, serialized: string): void {
   }
   try {
     localStorage.setItem(key, serialized);
+    inMemoryStorageFallback.delete(key);
     invalidateStorageMetricsCache();
   } catch (e) {
     // IMMUTABLE BUILD RULE: Never delete or drop any report, bill, or record on quota limit —
-    // full dataset is safely persisted in PC storage (IndexedDB + Electron Disk Vault).
+    // full dataset is safely persisted in memory + PC storage (IndexedDB + Electron Disk Vault).
     console.warn(`localStorage quota reached for ${key}; preserving 100% in PC IndexedDB/Vault:`, e);
     try {
       const bridge = typeof window !== 'undefined'
@@ -218,7 +233,7 @@ export async function hydrateFromShadowVault(): Promise<{ restoredKeys: string[]
 
 export function getStoredSettings(): LabSettings {
   try {
-    const data = localStorage.getItem(STORAGE_KEYS.SETTINGS);
+    const data = readStorageWithFallback(STORAGE_KEYS.SETTINGS);
     if (data !== null) {
       try {
         const parsed = JSON.parse(data);
@@ -720,8 +735,7 @@ export function saveReports(reports: PatientLabReport[]): void {
 
 export function getNextPidOverride(): number | null {
   try {
-    if (typeof localStorage === 'undefined') return null;
-    const raw = localStorage.getItem(STORAGE_KEYS.PID_NEXT_OVERRIDE);
+    const raw = readStorageWithFallback(STORAGE_KEYS.PID_NEXT_OVERRIDE);
     if (!raw) return null;
     const val = parseInt(raw, 10);
     return !isNaN(val) && val >= 1 ? val : null;
@@ -733,10 +747,8 @@ export function getNextPidOverride(): number | null {
 export function setNextPidOverride(nextPid: number): number {
   const clean = Math.max(1, Math.floor(Number(nextPid) || 1));
   try {
-    if (typeof localStorage !== 'undefined') {
-      localStorage.setItem(STORAGE_KEYS.PID_NEXT_OVERRIDE, String(clean));
-      localStorage.setItem('patholab_last_sequential_pid', String(Math.max(0, clean - 1)));
-    }
+    writeStorageAndShadow(STORAGE_KEYS.PID_NEXT_OVERRIDE, String(clean));
+    writeStorageAndShadow('patholab_last_sequential_pid', String(Math.max(0, clean - 1)));
   } catch (e) {
     console.error('Failed to set patient ID start counter:', e);
   }
@@ -745,8 +757,7 @@ export function setNextPidOverride(nextPid: number): number {
 
 export function getNextBillOverride(): number | null {
   try {
-    if (typeof localStorage === 'undefined') return null;
-    const raw = localStorage.getItem(STORAGE_KEYS.BILL_NEXT_OVERRIDE);
+    const raw = readStorageWithFallback(STORAGE_KEYS.BILL_NEXT_OVERRIDE);
     if (!raw) return null;
     const val = parseInt(raw, 10);
     return !isNaN(val) && val >= 1 ? val : null;
@@ -758,47 +769,67 @@ export function getNextBillOverride(): number | null {
 export function setNextBillOverride(nextBill: number): number {
   const clean = Math.max(1, Math.floor(Number(nextBill) || 1));
   try {
-    if (typeof localStorage !== 'undefined') {
-      localStorage.setItem(STORAGE_KEYS.BILL_NEXT_OVERRIDE, String(clean));
-    }
+    writeStorageAndShadow(STORAGE_KEYS.BILL_NEXT_OVERRIDE, String(clean));
   } catch (e) {
     console.error('Failed to set bill number start counter:', e);
   }
   return clean;
 }
 
-export function getNextSequentialPatientId(reports?: PatientLabReport[]): string {
-  try {
-    const override = getNextPidOverride();
-    if (override !== null) return String(override);
+function extractTrailingNumericId(raw?: string): number | null {
+  const cleaned = String(raw || '').trim();
+  if (!cleaned) return null;
+  const match = cleaned.match(/\d+/g);
+  if (!match) return null;
+  const val = parseInt(match[match.length - 1], 10);
+  return !isNaN(val) && val >= 0 && val < 1000000 ? val : null;
+}
 
+export function getNextSequentialPatientId(
+  reports?: PatientLabReport[],
+  reservedIds?: string[]
+): string {
+  try {
     const list = reports || getStoredReports();
+    const usedNums = new Set<number>();
     let maxId = 0;
 
     list.forEach((r) => {
-      const pidStr = (r.patient?.patientId || '').trim();
-      const match = pidStr.match(/\d+/g);
-      if (match) {
-        const val = parseInt(match[match.length - 1], 10);
-        if (!isNaN(val) && val > maxId && val < 1000000) {
-          maxId = val;
-        }
+      const val = extractTrailingNumericId(r.patient?.patientId);
+      if (val !== null) {
+        usedNums.add(val);
+        if (val > maxId) maxId = val;
       }
     });
 
-    if (typeof localStorage !== 'undefined') {
-      const savedSeq = localStorage.getItem('patholab_last_sequential_pid');
-      if (savedSeq) {
-        const seqVal = parseInt(savedSeq, 10);
-        if (!isNaN(seqVal) && seqVal > maxId) {
-          maxId = seqVal;
+    if (Array.isArray(reservedIds)) {
+      reservedIds.forEach((rid) => {
+        const val = extractTrailingNumericId(rid);
+        if (val !== null) {
+          usedNums.add(val);
+          if (val > maxId) maxId = val;
         }
+      });
+    }
+
+    const savedSeq = readStorageWithFallback('patholab_last_sequential_pid');
+    if (savedSeq) {
+      const seqVal = parseInt(savedSeq, 10);
+      if (!isNaN(seqVal) && seqVal > maxId && seqVal < 1000000) {
+        maxId = seqVal;
       }
     }
 
-    return String(maxId + 1);
+    // Never allow a stale PID override to collide with an already-saved or reserved PID
+    const override = getNextPidOverride();
+    let candidate = override !== null ? Math.max(override, maxId + 1) : maxId + 1;
+    while (usedNums.has(candidate)) {
+      candidate += 1;
+    }
+
+    return String(candidate);
   } catch {
-    return '1';
+    return String(Date.now()).slice(-6);
   }
 }
 
@@ -814,7 +845,17 @@ export function saveSingleReport(
   const all = getStoredReports();
   const index = all.findIndex((r) => r.id === report.id);
   const nowIso = new Date().toISOString();
-  const savedReport: PatientLabReport = index >= 0 ? { ...report, updatedAt: nowIso } : report;
+
+  // Keep isSelfPatient consistent with referringDoctor so Doctor Ledger never hides a referred doctor
+  const docName = report.patient?.referringDoctor || '';
+  const normalizedPatient = {
+    ...report.patient,
+    isSelfPatient: isDoctorNameSelf(docName),
+  };
+  const savedReport: PatientLabReport =
+    index >= 0
+      ? { ...report, patient: normalizedPatient, updatedAt: nowIso }
+      : { ...report, patient: normalizedPatient };
 
   let updated: PatientLabReport[];
   if (index >= 0) {
@@ -832,18 +873,15 @@ export function saveSingleReport(
     console.error('Invoice sync warning during report save:', syncErr);
   }
 
-  const numMatch = (report.patient?.patientId || '').match(/\d+/g);
-  if (numMatch && typeof localStorage !== 'undefined') {
-    const val = parseInt(numMatch[numMatch.length - 1], 10);
-    if (!isNaN(val)) {
-      const curr = parseInt(localStorage.getItem('patholab_last_sequential_pid') || '0', 10);
-      if (val > curr) {
-        writeStorageAndShadow('patholab_last_sequential_pid', String(val));
-      }
-      const ovr = getNextPidOverride();
-      if (index < 0 && ovr !== null && val >= ovr) {
-        writeStorageAndShadow(STORAGE_KEYS.PID_NEXT_OVERRIDE, String(val + 1));
-      }
+  const val = extractTrailingNumericId(savedReport.patient?.patientId);
+  if (val !== null) {
+    const curr = parseInt(readStorageWithFallback('patholab_last_sequential_pid') || '0', 10) || 0;
+    if (val > curr) {
+      writeStorageAndShadow('patholab_last_sequential_pid', String(val));
+    }
+    const ovr = getNextPidOverride();
+    if (ovr !== null && val >= ovr) {
+      writeStorageAndShadow(STORAGE_KEYS.PID_NEXT_OVERRIDE, String(val + 1));
     }
   }
 
@@ -1296,7 +1334,7 @@ export function doesDoctorNameMatch(targetDocName: string, candidateDocName?: st
 
 export function getStoredDoctors(): string[] {
   try {
-    const data = localStorage.getItem(STORAGE_KEYS.DOCTORS);
+    const data = readStorageWithFallback(STORAGE_KEYS.DOCTORS);
     const isInit = localStorage.getItem(STORE_INITIALIZED_KEY) === '1';
     if (data !== null) {
       try {
@@ -2064,7 +2102,7 @@ export function syncDoctorNamesFromProfiles(profiles: DoctorProfile[]): string[]
 
 export function getStoredDoctorProfiles(): DoctorProfile[] {
   try {
-    const data = localStorage.getItem(STORAGE_KEYS.DOCTOR_PROFILES);
+    const data = readStorageWithFallback(STORAGE_KEYS.DOCTOR_PROFILES);
     const isInit = localStorage.getItem(STORE_INITIALIZED_KEY) === '1';
     if (data !== null) {
       try {
@@ -2161,7 +2199,7 @@ export const DEFAULT_EXPENSES: ExpenseEntry[] = [
 
 export function getStoredExpenses(): ExpenseEntry[] {
   try {
-    const data = localStorage.getItem(STORAGE_KEYS.EXPENSES);
+    const data = readStorageWithFallback(STORAGE_KEYS.EXPENSES);
     const isInit = localStorage.getItem(STORE_INITIALIZED_KEY) === '1';
     if (data !== null) {
       try {
@@ -2278,6 +2316,8 @@ export function addStoredExpense(
       const target = reports[idx];
       const prevDirect = target.billing.otherDirectExpenses || 0;
       const nextDirect = Math.round((prevDirect + (entry.amount || 0)) * 100) / 100;
+      const expSettings = getStoredSettings();
+      const expGstRate = expSettings.enableGst && expSettings.gstRate ? expSettings.gstRate : 0;
       const updatedBilling = computeBilling(
         {
           ...target.billing,
@@ -2287,7 +2327,8 @@ export function addStoredExpense(
         },
         target.billing.grossAmount,
         target.billing.totalTestCost,
-        target.billing.outsourceCost
+        target.billing.outsourceCost,
+        expGstRate
       );
       reports[idx] = {
         ...target,
@@ -2337,6 +2378,8 @@ export function deleteStoredExpense(id: string): ExpenseEntry[] {
         0,
         Math.round((prevDirect - (targetExpense.amount || 0)) * 100) / 100
       );
+      const expSettings = getStoredSettings();
+      const expGstRate = expSettings.enableGst && expSettings.gstRate ? expSettings.gstRate : 0;
       reports[idx] = {
         ...target,
         billing: computeBilling(
@@ -2346,7 +2389,8 @@ export function deleteStoredExpense(id: string): ExpenseEntry[] {
           },
           target.billing.grossAmount,
           target.billing.totalTestCost,
-          target.billing.outsourceCost
+          target.billing.outsourceCost,
+          expGstRate
         ),
         updatedAt: new Date().toISOString(),
       };
@@ -2613,10 +2657,8 @@ function formatBillPeriodPrefix(dateStr?: string): { prefix: string; numericYear
 export function getNextBillNumber(existingInvoices?: LabInvoice[], billDateStr?: string): string {
   try {
     const { prefix, numericYear } = formatBillPeriodPrefix(billDateStr);
-    const override = getNextBillOverride();
-    if (override !== null) return `${prefix}/${override}`;
-
     const list = existingInvoices || getStoredInvoices();
+    const usedNums = new Set<number>();
     let maxNum = 0;
 
     list.forEach((inv) => {
@@ -2628,12 +2670,19 @@ export function getNextBillNumber(existingInvoices?: LabInvoice[], billDateStr?:
       const match = tail.match(/\d+/g);
       if (match) {
         const val = parseInt(match[match.length - 1], 10);
-        if (!isNaN(val) && val > maxNum && val < 999999) {
-          maxNum = val;
+        if (!isNaN(val) && val < 999999) {
+          usedNums.add(val);
+          if (val > maxNum) maxNum = val;
         }
       }
     });
-    return `${prefix}/${maxNum + 1}`;
+
+    const override = getNextBillOverride();
+    let candidate = override !== null ? Math.max(override, maxNum + 1) : maxNum + 1;
+    while (usedNums.has(candidate)) {
+      candidate += 1;
+    }
+    return `${prefix}/${candidate}`;
   } catch {
     return `${new Date().getFullYear()}/1`;
   }
@@ -2643,7 +2692,7 @@ export function getNextReceiptNumber(): string {
   try {
     const year = new Date().getFullYear();
     const key = `${STORAGE_KEYS.RECEIPT_COUNTER}_${year}`;
-    const curr = parseInt(localStorage.getItem(key) || '0', 10) || 0;
+    const curr = parseInt(readStorageWithFallback(key) || '0', 10) || 0;
     const next = curr + 1;
     writeStorageAndShadow(key, String(next));
     return `RCPT-${year}-${String(next).padStart(4, '0')}`;
@@ -2654,7 +2703,7 @@ export function getNextReceiptNumber(): string {
 
 export function getStoredInvoices(): LabInvoice[] {
   try {
-    const data = localStorage.getItem(STORAGE_KEYS.INVOICES);
+    const data = readStorageWithFallback(STORAGE_KEYS.INVOICES);
     if (data !== null) {
       try {
         const parsed = JSON.parse(data);
@@ -2690,16 +2739,50 @@ export function syncInvoiceFromReport(report: PatientLabReport): LabInvoice {
 
   const billDate = report.patient.reportDate || new Date().toISOString().slice(0, 10);
   const calendarYear = parseInt(billDate.slice(0, 4), 10) || new Date().getFullYear();
-  const billOverride = existingInv ? null : getNextBillOverride();
   const billNo = existingInv ? existingInv.billNumber : getNextBillNumber(currentInvoices, billDate);
-  if (!existingInv && billOverride !== null) {
-    setNextBillOverride(billOverride + 1);
+  if (!existingInv) {
+    const assignedTail = extractTrailingNumericId(billNo.split('/').pop());
+    const billOverride = getNextBillOverride();
+    if (billOverride !== null && assignedTail !== null && assignedTail >= billOverride) {
+      setNextBillOverride(assignedTail + 1);
+    }
   }
   const now = new Date();
 
-  const items: BillItem[] = existingInv?.customItemsEdited && existingInv.items?.length > 0
-    ? existingInv.items
-    : report.results.map((r, idx) => ({
+  const freshTotals = calculateReportTotals(
+    report.results || [],
+    report.billing.cbcPackageFee,
+    report.billing.groupCbcInBilling ?? true
+  );
+  const reconciledBilling = computeBilling(
+    report.billing,
+    freshTotals.gross,
+    freshTotals.totalCost,
+    freshTotals.outsourceCost,
+    settings.enableGst && settings.gstRate ? settings.gstRate : 0
+  );
+  const grossAmount = Math.round(reconciledBilling.grossAmount * 100) / 100;
+  const discountAmount = Math.round((reconciledBilling.discountAmount || 0) * 100) / 100;
+  const concessionAmount = Math.round((reconciledBilling.concessionAmount || 0) * 100) / 100;
+  const otherCharges = Math.round((reconciledBilling.otherCharges || 0) * 100) / 100;
+  const taxableSub = Math.max(0, grossAmount - discountAmount - concessionAmount + otherCharges);
+  const gstAmount =
+    settings.enableGst && settings.gstRate
+      ? Math.round(((taxableSub * settings.gstRate) / 100) * 100) / 100
+      : 0;
+  const netPayable = Math.max(0, Math.round((taxableSub + gstAmount) * 100) / 100);
+
+  // Build exact tallied items: only preserve customItemsEdited when its sum still matches the report gross
+  const existingCustomSum = existingInv?.items?.reduce((s, it) => s + (Number(it.netAmount) || 0), 0) ?? 0;
+  const keepCustomItems =
+    Boolean(existingInv?.customItemsEdited) &&
+    Boolean(existingInv?.items?.length) &&
+    Math.abs(existingCustomSum - grossAmount) <= 0.5 &&
+    Math.abs((existingInv?.totalAmount ?? 0) - grossAmount) <= 0.5;
+
+  const items: BillItem[] = keepCustomItems
+    ? existingInv!.items
+    : (report.results || []).map((r, idx) => ({
         srNo: idx + 1,
         testId: r.testId,
         name: r.testName,
@@ -2747,9 +2830,10 @@ export function syncInvoiceFromReport(report: PatientLabReport): LabInvoice {
     totalPaidFromHistory = existingPayments.reduce((sum, p) => sum + (p.amount || 0), 0);
   }
 
-  const netPayable = report.billing.netPatientPayable;
-  const effectivePaid = Math.max(totalPaidFromHistory, report.billing.paidAmount || 0);
-  const balance = Math.max(0, netPayable - effectivePaid);
+  const roundedHistoryPaid = Math.round(totalPaidFromHistory * 100) / 100;
+  const roundedReportPaid = Math.round((Number(report.billing.paidAmount) || 0) * 100) / 100;
+  const effectivePaid = Math.max(roundedHistoryPaid, roundedReportPaid);
+  const balance = Math.max(0, Math.round((netPayable - effectivePaid) * 100) / 100);
   const status: LabInvoice['status'] =
     existingInv?.status === 'Cancelled'
       ? 'Cancelled'
@@ -2763,28 +2847,23 @@ export function syncInvoiceFromReport(report: PatientLabReport): LabInvoice {
   const correctionAudit: BillCorrectionAudit[] = existingInv?.correctionAudit ? [...existingInv.correctionAudit] : [];
   if (
     existingInv &&
-    (existingInv.totalAmount !== report.billing.grossAmount ||
-      existingInv.discountAmount !== report.billing.discountAmount ||
-      existingInv.netPayable !== netPayable)
+    (Math.abs(existingInv.totalAmount - grossAmount) > 0.01 ||
+      Math.abs(existingInv.discountAmount - discountAmount) > 0.01 ||
+      Math.abs(existingInv.netPayable - netPayable) > 0.01)
   ) {
     correctionAudit.unshift({
       id: `corr-${Date.now()}`,
       editedAt: now.toISOString(),
       editedBy: settings.currentUser || 'Admin',
-      reason: 'Updated from Patient/Billing editor',
+      reason: 'Auto-tallied from updated Patient/Report tests',
       oldTotal: existingInv.totalAmount,
-      newTotal: report.billing.grossAmount,
+      newTotal: grossAmount,
       oldDiscount: existingInv.discountAmount,
-      newDiscount: report.billing.discountAmount,
+      newDiscount: discountAmount,
       oldNetPayable: existingInv.netPayable,
       newNetPayable: netPayable,
     });
   }
-
-  const gstAmount =
-    settings.enableGst && settings.gstRate
-      ? Math.round(((netPayable * settings.gstRate) / 100) * 100) / 100
-      : 0;
 
   const invoice: LabInvoice = {
     id: report.id,
@@ -2801,13 +2880,15 @@ export function syncInvoiceFromReport(report: PatientLabReport): LabInvoice {
     billDate,
     billTime: existingInv?.billTime || now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
     items,
-    totalAmount: report.billing.grossAmount,
-    discountAmount: report.billing.discountAmount,
-    concessionAmount: report.billing.concessionAmount || 0,
+    totalAmount: grossAmount,
+    discountAmount,
+    concessionAmount,
     concessionBeneficiary: report.billing.concessionBeneficiary,
     concessionReason: report.billing.concessionReason,
     overpaymentRetained:
-      report.billing.overpaymentAction === 'Retained Extra' ? report.billing.overpaymentAmount || 0 : 0,
+      report.billing.overpaymentAction === 'Retained Extra'
+        ? report.billing.overpaymentAmount || 0
+        : 0,
     gstAmount,
     netPayable,
     paidAmount: effectivePaid,
@@ -2824,11 +2905,12 @@ export function syncInvoiceFromReport(report: PatientLabReport): LabInvoice {
     cancellationReason: existingInv?.cancellationReason,
     cancelledAt: existingInv?.cancelledAt,
     notes: report.billing.billingInstructions,
-    customItemsEdited: existingInv?.customItemsEdited,
+    customItemsEdited: keepCustomItems ? existingInv?.customItemsEdited : false,
     signatoryName: existingInv?.signatoryName,
     termsText: existingInv?.termsText,
     ageSexDisplay: existingInv?.ageSexDisplay,
     amountInWordsOverride: existingInv?.amountInWordsOverride,
+    billGroupOverrides: existingInv?.billGroupOverrides,
   };
 
   let updatedList: LabInvoice[];
@@ -2870,21 +2952,24 @@ export function correctInvoiceWithAudit(
 
   const reports = getStoredReports();
   const linkedIdx = reports.findIndex((r) => r.id === old.reportId || r.id === invoiceId);
-  const otherCharges = linkedIdx >= 0 ? (reports[linkedIdx].billing.otherCharges || 0) : 0;
-
-  const newNet = Math.max(
+  const otherCharges = linkedIdx >= 0 ? Math.round((reports[linkedIdx].billing.otherCharges || 0) * 100) / 100 : 0;
+  const cleanDiscount = Math.max(0, Math.round((Number(updates.discountAmount) || 0) * 100) / 100);
+  const cleanConcession = Math.max(
     0,
-    Math.round((old.totalAmount - updates.discountAmount - (updates.concessionAmount || 0) + otherCharges) * 100) / 100
+    Math.round((Number(updates.concessionAmount ?? old.concessionAmount ?? 0) || 0) * 100) / 100
   );
+  const settings = getStoredSettings();
+  const activeGstRate = settings.enableGst && settings.gstRate ? settings.gstRate : 0;
+  const taxableSub = Math.max(
+    0,
+    Math.round((old.totalAmount - cleanDiscount - cleanConcession + otherCharges) * 100) / 100
+  );
+  const gstAmount =
+    activeGstRate > 0 ? Math.round(((taxableSub * activeGstRate) / 100) * 100) / 100 : 0;
+  const newNet = Math.max(0, Math.round((taxableSub + gstAmount) * 100) / 100);
   const newBalance = Math.max(0, Math.round((newNet - old.paidAmount) * 100) / 100);
   const newStatus: LabInvoice['status'] =
     old.status === 'Cancelled' ? 'Cancelled' : newBalance === 0 ? 'Paid' : old.paidAmount > 0 ? 'Partial' : 'Unpaid';
-
-  const settings = getStoredSettings();
-  const gstAmount =
-    settings.enableGst && settings.gstRate
-      ? Math.round(((newNet * settings.gstRate) / 100) * 100) / 100
-      : 0;
 
   const auditEntry: BillCorrectionAudit = {
     id: `corr-${Date.now()}`,
@@ -2894,15 +2979,15 @@ export function correctInvoiceWithAudit(
     oldTotal: old.totalAmount,
     newTotal: old.totalAmount,
     oldDiscount: old.discountAmount,
-    newDiscount: updates.discountAmount,
+    newDiscount: cleanDiscount,
     oldNetPayable: old.netPayable,
     newNetPayable: newNet,
   };
 
   const updated: LabInvoice = {
     ...old,
-    discountAmount: updates.discountAmount,
-    concessionAmount: updates.concessionAmount ?? old.concessionAmount,
+    discountAmount: cleanDiscount,
+    concessionAmount: cleanConcession,
     concessionBeneficiary: updates.concessionBeneficiary ?? old.concessionBeneficiary,
     concessionReason: updates.concessionReason ?? old.concessionReason,
     hideDoctorOnBill: updates.hideDoctorOnBill ?? old.hideDoctorOnBill,
@@ -2916,21 +3001,22 @@ export function correctInvoiceWithAudit(
   all[idx] = updated;
   saveStoredInvoices(all);
 
-  // Sync linked PatientLabReport billing atomically
+  // Sync linked PatientLabReport billing atomically (including GST!)
   if (linkedIdx >= 0) {
     const targetRep = reports[linkedIdx];
     const nextBilling = computeBilling(
       {
         ...targetRep.billing,
         discountType: 'fixed',
-        discountAmount: updates.discountAmount,
-        concessionAmount: updates.concessionAmount ?? targetRep.billing.concessionAmount,
+        discountAmount: cleanDiscount,
+        concessionAmount: cleanConcession,
         concessionBeneficiary: updates.concessionBeneficiary ?? targetRep.billing.concessionBeneficiary,
         concessionReason: updates.concessionReason ?? targetRep.billing.concessionReason,
       },
       old.totalAmount,
       targetRep.billing.totalTestCost,
-      targetRep.billing.outsourceCost
+      targetRep.billing.outsourceCost,
+      activeGstRate
     );
     reports[linkedIdx] = {
       ...targetRep,
@@ -2955,15 +3041,68 @@ export function correctInvoiceWithAudit(
 
 export const DEFAULT_BILL_PAGE_SETUP: BillPageSetup = {
   format: 'A5',
+  orientation: 'Portrait',
   widthMm: 148,
   heightMm: 210,
   autoHeight: false,
   marginTopMm: 6,
-  marginRightMm: 7,
+  marginRightMm: 6.5,
   marginBottomMm: 6,
-  marginLeftMm: 7,
-  fontSizePt: 10,
+  marginLeftMm: 6.5,
+  fontSizePt: 9.5,
   autoSaveWordOnPrint: true,
+  fontFamily: 'Arial',
+  lineSpacingRatio: 1.26,
+  cellPaddingScale: 0.96,
+  borderStyle: 'solid',
+  autoScaleToFit: true,
+  showLabHeader: true,
+  headerHeightMm: 0,
+  footerHeightMm: 0,
+  showLabTagline: true,
+  showLabAddress: true,
+  showLabContact: true,
+  showLabEmail: false,
+  showRegGstin: true,
+  showBillBox: true,
+  showBarcode: true,
+  showDoctorName: true,
+  showPatientId: true,
+  showAgeSex: true,
+  showAmountInWords: true,
+  showPaymentMode: true,
+  showPaymentStatusBadge: false,
+  showTerms: true,
+  globalTermsText: 'Bring this bill / PID for report collection.',
+  showThankYou: true,
+  thankYouText: 'Thank you for visiting!',
+  showSignature: true,
+  leaveBlankSignatureSpace: false,
+  signatureSpaceMm: 12,
+  signatoryPosition: 'right',
+  signatoryLabel: 'Authorized Signatory',
+  globalSignatoryName: '',
+  showGlobalSignatoryName: true,
+  showSignatureImage: false,
+  signatureImageDataUrl: '',
+  signatureImageHeightMm: 14,
+  groupSubtestsOnBill: true,
+  showPaymentQr: false,
+  paymentQrMode: 'auto',
+  paymentQrImageDataUrl: '',
+  paymentQrUpiId: '',
+  paymentQrPayeeName: '',
+  paymentQrShowPayeeName: true,
+  paymentQrIncludeAmount: true,
+  paymentQrAmountBasis: 'net_payable',
+  paymentQrSizeMm: 24,
+  paymentQrPosition: 'bottom-left',
+  paymentQrTitle: 'Scan & Pay via UPI',
+  paymentQrSubtext: 'GPay • PhonePe • Paytm • BHIM',
+  paymentQrShowUpiText: true,
+  paymentQrShowAmountText: true,
+  paymentQrShowBorder: true,
+  paymentQrHighContrast: true,
 };
 
 export function getStoredBillPageSettings(): BillPageSetup {
@@ -2982,6 +3121,9 @@ export function getStoredBillPageSettings(): BillPageSetup {
 export function saveStoredBillPageSettings(settings: BillPageSetup): void {
   try {
     writeStorageAndShadow(STORAGE_KEYS.BILL_PAGE_SETTINGS, JSON.stringify(settings));
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('patholab:bill-settings-updated', { detail: settings }));
+    }
   } catch (e) {
     console.error('Failed to save bill page settings:', e);
   }
@@ -3202,13 +3344,16 @@ export function applyFullInvoiceEditWithAccounts(
       balanceAmount: cleanBalance,
       paymentMode: resolvedBillingMode,
       paymentStatus: nextStatus === 'Cancelled' ? rep.billing.paymentStatus : nextStatus,
-      netLabIncome: Math.max(
-        0,
-        cleanNet -
+      netLabIncome: Math.round(
+        (cleanNet -
+          cleanGst +
+          (rep.billing.overpaymentAction === 'Retained Extra' ? rep.billing.overpaymentAmount || 0 : 0) -
           (rep.billing.expenseAmount || 0) -
           (rep.billing.totalTestCost || 0) -
-          (rep.billing.outsourceCost || 0)
-      ),
+          (rep.billing.otherDirectExpenses || 0) -
+          (rep.billing.outsourceCost || 0)) *
+          100
+      ) / 100,
     };
     reports[repIdx] = {
       ...rep,
@@ -3254,8 +3399,16 @@ export function addInvoicePayment(
   if (targetMonth && isAccountMonthClosed(targetMonth)) {
     throw new Error(`ACCOUNT_MONTH_CLOSED:${targetMonth}`);
   }
+  if (target.status === 'Cancelled') {
+    throw new Error('CANNOT_ADD_PAYMENT_TO_CANCELLED_BILL');
+  }
+  const cleanPayAmount = Math.round((Number(payment.amount) || 0) * 100) / 100;
+  if (cleanPayAmount <= 0) {
+    return { updatedInvoice: target, allInvoices };
+  }
   const newRecord: PaymentRecord = {
     ...payment,
+    amount: cleanPayAmount,
     id: `pay-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
     receiptNumber: getNextReceiptNumber(),
     receiptReprintCount: 0,
@@ -3263,8 +3416,9 @@ export function addInvoicePayment(
   };
 
   const paymentHistory = [...(target.paymentHistory || []), newRecord];
-  const newTotalPaid = paymentHistory.reduce((sum, p) => sum + (p.amount || 0), 0);
-  const newBalance = Math.max(0, target.netPayable - newTotalPaid);
+  const newTotalPaid =
+    Math.round(paymentHistory.reduce((sum, p) => sum + (Number(p.amount) || 0), 0) * 100) / 100;
+  const newBalance = Math.max(0, Math.round((target.netPayable - newTotalPaid) * 100) / 100);
   const newStatus: LabInvoice['status'] = newBalance === 0 ? 'Paid' : newTotalPaid > 0 ? 'Partial' : 'Unpaid';
 
   const updatedInvoice: LabInvoice = {
@@ -3281,7 +3435,7 @@ export function addInvoicePayment(
   // Sync corresponding PatientLabReport billing
   try {
     const reports = getStoredReports();
-    const repIdx = reports.findIndex((r) => r.id === invoiceId);
+    const repIdx = reports.findIndex((r) => r.id === target.reportId || r.id === invoiceId);
     if (repIdx >= 0) {
       reports[repIdx].billing.paidAmount = newTotalPaid;
       reports[repIdx].billing.balanceAmount = newBalance;
@@ -3307,6 +3461,45 @@ export function incrementReceiptReprint(invoiceId: string, paymentId: string): L
     p.id === paymentId ? { ...p, receiptReprintCount: (p.receiptReprintCount || 0) + 1 } : p
   );
   all[idx] = { ...inv, paymentHistory: updatedHistory };
+  saveStoredInvoices(all);
+  return all[idx];
+}
+
+/**
+ * Set receipt duplicate/reprint counter manually (allows reducing or resetting to 0)
+ */
+export function setReceiptReprintCount(
+  invoiceId: string,
+  paymentId: string,
+  count: number
+): LabInvoice | null {
+  const safeCount = Math.max(0, Math.min(999, Math.floor(Number(count) || 0)));
+  const all = getStoredInvoices();
+  const idx = all.findIndex((i) => i.id === invoiceId);
+  if (idx < 0) return null;
+  const inv = all[idx];
+  const updatedHistory = (inv.paymentHistory || []).map((p) =>
+    p.id === paymentId ? { ...p, receiptReprintCount: safeCount } : p
+  );
+  all[idx] = { ...inv, paymentHistory: updatedHistory };
+  saveStoredInvoices(all);
+  return all[idx];
+}
+
+/**
+ * Toggle BILL-ONLY grouping (Combine into 1 line vs Separate sub-tests) for a specific profile/group on one bill.
+ */
+export function setInvoiceBillGroupOverride(
+  invoiceId: string,
+  groupKey: string,
+  isGrouped: boolean
+): LabInvoice | null {
+  const all = getStoredInvoices();
+  const idx = all.findIndex((i) => i.id === invoiceId);
+  if (idx < 0) return null;
+  const inv = all[idx];
+  const nextOverrides = { ...(inv.billGroupOverrides || {}), [groupKey]: isGrouped };
+  all[idx] = { ...inv, billGroupOverrides: nextOverrides };
   saveStoredInvoices(all);
   return all[idx];
 }
@@ -3360,7 +3553,10 @@ export function writeOffInvoiceBadDebt(
   if (billMonth && isAccountMonthClosed(billMonth)) {
     throw new Error(`ACCOUNT_MONTH_CLOSED:${billMonth}`);
   }
-  const badDebtAmt = target.balanceAmount;
+  const badDebtAmt = Math.max(0, Math.round((Number(target.balanceAmount) || 0) * 100) / 100);
+  if (target.status === 'Cancelled' || badDebtAmt <= 0) {
+    return target;
+  }
 
   const updated: LabInvoice = {
     ...target,
@@ -3485,14 +3681,15 @@ export function cancelInvoiceWithRefund(
   const now = new Date().toISOString();
 
   let refundHistory = target.refundHistory || [];
-  if (refundAmount && refundAmount > 0) {
+  const cleanRefundAmount = Math.max(0, Math.round((Number(refundAmount) || 0) * 100) / 100);
+  if (cleanRefundAmount > 0) {
     refundHistory = [
       ...refundHistory,
       {
         id: `ref-${Date.now()}`,
         refundReceiptNumber: `RFD-${new Date().getFullYear()}-${String(refundHistory.length + 1).padStart(3, '0')}`,
         refundDate: now.slice(0, 10),
-        amount: refundAmount,
+        amount: cleanRefundAmount,
         completedTestCharges: extraDetails?.completedTestCharges || 0,
         actualExpensesDeducted: extraDetails?.actualExpensesDeducted || 0,
         doctorCommissionAdjustment: extraDetails?.doctorCommissionAdjustment || 0,
@@ -3544,7 +3741,7 @@ export function cancelInvoiceWithRefund(
  */
 export function getStoredDoctorPayments(): DoctorPayment[] {
   try {
-    const data = localStorage.getItem(STORAGE_KEYS.DOCTOR_PAYMENTS);
+    const data = readStorageWithFallback(STORAGE_KEYS.DOCTOR_PAYMENTS);
     if (data !== null) {
       try {
         const parsed = JSON.parse(data);

@@ -1,26 +1,25 @@
 ===============================================================
-PathoLab Pro Desktop Edition (v3.4.0) - Windows 7/8/10/11
+PathoLab Pro Desktop Edition (v4.1.7) - Windows 7/8/10/11
 श्री समर्थ पॅथॉलॉजी लॅबोरेटरी व डायग्नोस्टिक सेंटर
 ===============================================================
 
 कसे वापरावे / जुने सॉफ्टवेअर अपडेट कसे करावे (How to Install / Update):
-१. १-क्लिक Setup.exe (सर्वात सोपा पर्याय):
-   - थेट 'PathoLab_Pro_Setup.exe' वर डबल-क्लिक करा.
-   - काही सेकंदांत जुने सॉफ्टवेअर v3.4.0 वर अपडेट होईल (जुना रुग्णांचा डेटा आणि बॅकअप १००% सुरक्षित राहतात).
-   - Desktop व Start Menu मध्ये 'PathoLab Pro' आयकॉन तयार होऊन एकच स्वच्छ विंडो उघडेल.
+१. १-क्लिक सुरक्षित अपडेट (SETUP_PATHOLAB_PRO.bat):
+   - ZIP फाईल Extract करून 'SETUP_PATHOLAB_PRO.bat' वर डबल-क्लिक करा.
+   - तुमचा जुना Profile आणि बॅकअप डेटा न हलवता नवीन v4.1.7 फाईल अपडेट होईल.
 
-२. किंवा SETUP_PATHOLAB_PRO.bat वर डबल-क्लिक करा:
-   - हे तुमच्या कॉम्प्युटरवरील जुन्या फाईल्स v3.4.0 ने अपडेट करून शॉर्टकट तयार करेल.
+२. थेट ऑफलाइन सुरू करण्यासाठी:
+   - 'PathoLabPro.exe' किंवा 'START_PATHOLAB_PRO.bat' वर डबल-क्लिक करा.
+   - किंवा 'PathoLab_Pro_Offline.html' / 'PathoLab_Pro_Win7_Offline.html' थेट ब्राउझरमध्ये उघडा.
 
-३. किंवा थेट PathoLabPro.exe / START_PATHOLAB_PRO.bat वर डबल-क्लिक करा:
-   - इन्स्टॉलेशनशिवाय याच फोल्डरमधून स्वतंत्र विंडोमध्ये सुरू होईल!
-
-नवीन v3.4.0 वैशिष्ट्ये:
-* Clean Clinical Contrast UI (नवीन स्पष्ट आणि वाचायला सोपा रंगसंगती इंटरफेस)
-* Zero-Double-Deduction Expense Ledger (Direct Patient Expense व Outsourced Expense थेट Report Billing/Commission शी सिंक)
-* Hybrid AI Assistant व Print Report AI Summary (ऑनलाइन Gemini व ऑफलाइन फॉलback)
-* Statement Print History, Sequential Bills, A4/A5 Layout & Bill Edit Audit
-* Split Payment Methods (Cash + GPay/PhonePe/UPI QR) व Patient Refunds
-* Live OTA Auto-Update (डेटा न गमावता १-क्लिक अपडेट)
-* १००% ऑफलाइन कार्यक्षमता — सर्व डेटा तुमच्या कॉम्प्युटरवर सुरक्षित!
+नवीन v4.1.7 नियम व सुधारणा:
+* Locked Core QR Payment Rules (src/core/qrPaymentPolicy.ts):
+  - Net Payable (Bill Amount) डीफॉल्ट मोड: Paid / Unpaid बिलावर पूर्ण Bill Amount चा QR.
+  - Partial Payment (Balance Due > 0 आणि Paid > 0) असल्यास डीफॉल्ट मोडमध्ये QR तयार होणार नाही.
+  - गरज असल्यास Settings मध्ये optional 'Balance Due' मोड निवडता येईल.
+  - Cancelled बिल, Rs.0 किंवा कोणताही हिशोब फरक (tally mismatch) असल्यास QR कायम बंद.
+* CBC / Blood Group & ESR Screen Rs.90 टॅली दुरुस्ती व बिल ग्रुपिंग सुधारणा.
+* GST सिंक, २-दशांश राउंडिंग, WhatsApp concession double-deduction दुरुस्ती, Cancel/Refund व Archive दुरुस्त्या.
+* Bill No ओव्हरफ्लो आणि Footer ओव्हरलॅप लेआउट दुरुस्ती.
+* १००% सुरक्षित अपडेट: जुने रिपोर्ट्स, बिले, पावत्या, बॅकअप आणि सेटिंग्ज बदललेले किंवा डिलीट केलेले नाहीत.
 ===============================================================

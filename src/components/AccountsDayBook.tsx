@@ -134,7 +134,14 @@ export const AccountsDayBook: React.FC<AccountsDayBookProps> = ({
           mode.includes('phonepe') ||
           mode.includes('paytm') ||
           mode.includes('qr') ||
-          mode.includes('online')
+          mode.includes('online') ||
+          mode.includes('card') ||
+          mode.includes('neft') ||
+          mode.includes('rtgs') ||
+          mode.includes('imps') ||
+          mode.includes('bank') ||
+          mode.includes('cheque') ||
+          mode.includes('check')
         ) {
           online += paid;
         } else if (mode.includes('due') || mode.includes('pending')) {
@@ -159,13 +166,14 @@ export const AccountsDayBook: React.FC<AccountsDayBookProps> = ({
       }
     });
 
+    const round2 = (n: number) => Math.round(n * 100) / 100;
     return {
-      cash,
-      online,
-      totalCollected,
-      totalBilled,
-      totalPending,
-      totalRefunded,
+      cash: round2(cash),
+      online: round2(online),
+      totalCollected: round2(totalCollected),
+      totalBilled: round2(totalBilled),
+      totalPending: round2(totalPending),
+      totalRefunded: round2(totalRefunded),
       cancelledCount,
     };
   }, [dayReports]);

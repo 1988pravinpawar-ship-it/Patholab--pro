@@ -506,10 +506,14 @@ export interface LabInvoice {
   termsText?: string;
   ageSexDisplay?: string;
   amountInWordsOverride?: string;
+  billGroupOverrides?: Record<string, boolean>;
 }
 
+export type BillPageFormat = 'A5' | 'A4' | 'A6' | 'B5' | 'Letter' | '80mm' | '58mm' | 'Custom';
+
 export interface BillPageSetup {
-  format: 'A5' | 'A4' | '80mm' | '58mm' | 'Custom';
+  format: BillPageFormat;
+  orientation?: 'Portrait' | 'Landscape';
   widthMm: number;
   heightMm: number;
   autoHeight?: boolean;
@@ -519,6 +523,64 @@ export interface BillPageSetup {
   marginLeftMm: number;
   fontSizePt: number;
   autoSaveWordOnPrint: boolean;
+
+  // Typography, spacing & unified auto-scaling (applies to ALL bills)
+  fontFamily?: 'Arial' | 'Noto Sans Devanagari' | 'Georgia' | 'Calibri' | 'Times New Roman';
+  lineSpacingRatio?: number;
+  cellPaddingScale?: number;
+  borderStyle?: 'solid' | 'minimal' | 'none';
+  autoScaleToFit?: boolean;
+
+  // Global bill visibility & letterhead controls (applies to ALL bills, like Report Settings)
+  showLabHeader?: boolean;
+  headerHeightMm?: number;
+  footerHeightMm?: number;
+  showLabTagline?: boolean;
+  showLabAddress?: boolean;
+  showLabContact?: boolean;
+  showLabEmail?: boolean;
+  showRegGstin?: boolean;
+  showBillBox?: boolean;
+  showBarcode?: boolean;
+  showDoctorName?: boolean;
+  showPatientId?: boolean;
+  showAgeSex?: boolean;
+  showAmountInWords?: boolean;
+  showPaymentMode?: boolean;
+  showPaymentStatusBadge?: boolean;
+  showTerms?: boolean;
+  globalTermsText?: string;
+  showThankYou?: boolean;
+  thankYouText?: string;
+  showSignature?: boolean;
+  leaveBlankSignatureSpace?: boolean;
+  signatureSpaceMm?: number;
+  signatoryPosition?: 'right' | 'center' | 'left';
+  signatoryLabel?: string;
+  globalSignatoryName?: string;
+  showGlobalSignatoryName?: boolean;
+  showSignatureImage?: boolean;
+  signatureImageDataUrl?: string;
+  signatureImageHeightMm?: number;
+  groupSubtestsOnBill?: boolean;
+
+  // Future-proof Payment QR Code settings (Bottom of Bill — GPay / PhonePe / Paytm / UPI)
+  showPaymentQr?: boolean;
+  paymentQrMode?: 'auto' | 'image' | 'upi';
+  paymentQrImageDataUrl?: string;
+  paymentQrUpiId?: string;
+  paymentQrPayeeName?: string;
+  paymentQrShowPayeeName?: boolean;
+  paymentQrIncludeAmount?: boolean;
+  paymentQrAmountBasis?: 'net_payable' | 'balance_due';
+  paymentQrSizeMm?: number;
+  paymentQrPosition?: 'bottom-left' | 'bottom-center' | 'bottom-right';
+  paymentQrTitle?: string;
+  paymentQrSubtext?: string;
+  paymentQrShowUpiText?: boolean;
+  paymentQrShowAmountText?: boolean;
+  paymentQrShowBorder?: boolean;
+  paymentQrHighContrast?: boolean;
 }
 
 export interface BillPrintOverrideSnapshot {

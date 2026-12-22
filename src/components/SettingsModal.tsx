@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { APP_VERSION } from '../utils/appVersion';
 import {
   LabSettings,
+  BillPageSetup,
   DailyBackupSnapshot,
   ScreenLayoutPreferences,
   UiFontSizeMode,
@@ -21,6 +22,8 @@ import {
   getPreV400UpgradeSnapshot,
   getStoredReports,
   getStoredTests,
+  getStoredBillPageSettings,
+  saveStoredBillPageSettings,
 } from '../utils/storage';
 import type { InspectedBackupV2 } from '../utils/backupCrypto';
 import { DEFAULT_ONLINE_ORIGIN } from '../utils/appVersion';
@@ -48,6 +51,7 @@ import {
   Globe,
   FolderOpen,
   FileText,
+  QrCode,
 } from 'lucide-react';
 import { GovernanceTabId } from './SystemGovernanceModal';
 import { ScreenLayoutSettingsSection } from './ScreenLayoutSettingsSection';
@@ -109,13 +113,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const [pdfAutoSaveStatus, setPdfAutoSaveStatus] = useState<string | null>(null);
   const [isPdfBackupBusy, setIsPdfBackupBusy] = useState(false);
+  const [billSetup, setBillSetup] = useState<BillPageSetup>(() => getStoredBillPageSettings());
+  const [qrQuickStatus, setQrQuickStatus] = useState<string | null>(null);
+
+  const updateBillQrQuick = (patch: Partial<BillPageSetup>, msgMr: string, msgEn: string) => {
+    const next: BillPageSetup = { ...getStoredBillPageSettings(), ...billSetup, ...patch };
+    setBillSetup(next);
+    saveStoredBillPageSettings(next);
+    setQrQuickStatus(isMr ? msgMr : msgEn);
+    setTimeout(() => setQrQuickStatus(null), 3500);
+  };
 
   React.useEffect(() => {
     setFormData({ ...settings });
     setNextPidInput(settings.patientIdStartFrom ?? 1);
     setNextBillInput(settings.billNumberStartFrom ?? 1);
     setSnapshots(getDailySnapshots());
+    setBillSetup(getStoredBillPageSettings());
   }, [settings]);
+
+  React.useEffect(() => {
+    const onBillSync = () => setBillSetup(getStoredBillPageSettings());
+    window.addEventListener('patholab:bill-settings-updated', onBillSync);
+    return () => window.removeEventListener('patholab:bill-settings-updated', onBillSync);
+  }, []);
 
   const handleTriggerDailyBackupNow = () => {
     const res = executeDailyBackup(true);
@@ -364,6 +385,141 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <span>{isMr ? 'बदल जतन झाले!' : 'Settings Saved!'}</span>
           </div>
         )}
+      </div>
+
+      {/* 1-Click Payment QR Quick Settings (Top-level — no deep digging needed) */}
+      <div className="bg-[#EFF6FF] p-4 sm:p-5 rounded-2xl shadow-sm border-2 border-blue-200 space-y-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <div className="p-2 bg-[#1D4ED8] text-white rounded-xl shrink-0">
+              <QrCode className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="font-bold text-[#17324D] text-base sm:text-lg leading-tight">
+                {isMr ? 'पेमेंट QR झटपट कंट्रोल (1-Click Settings)' : 'Payment QR Quick Controls (1-Click)'}
+              </h3>
+              <p className="text-xs text-[#1E3A8A]">
+                {isMr
+                  ? 'आत बिल सेटअपमध्ये न जाता बाहेरून एका क्लिकवर QR नियम आणि रक्कम टेक्स्ट बदला.'
+                  : 'Switch QR amount rule and amount caption visibility with one click.'}
+              </p>
+            </div>
+          </div>
+          {qrQuickStatus && (
+            <div className="flex items-center gap-1.5 px-3 py-1.5 bg-[#DCFCE7] text-[#166534] border border-[#166534]/30 text-xs font-bold rounded-lg">
+              <Check className="w-3.5 h-3.5" />
+              <span>{qrQuickStatus}</span>
+            </div>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          {/* 1-Click QR Amount Rule Buttons */}
+          <div className="bg-white p-3 rounded-xl border border-blue-200 space-y-2">
+            <div className="text-xs font-bold text-[#17324D]">
+              {isMr ? 'QR कोणत्या रकमेचा तयार व्हावा?' : 'Which Amount Should QR Use?'}
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  updateBillQrQuick(
+                    { paymentQrAmountBasis: 'net_payable' },
+                    'Net Payable QR चालू झाले!',
+                    'Switched to Net Payable QR!'
+                  )
+                }
+                className={`min-h-[44px] px-3 py-2 rounded-xl text-xs font-bold border-2 transition cursor-pointer text-left leading-tight ${
+                  (billSetup.paymentQrAmountBasis || 'net_payable') === 'net_payable'
+                    ? 'bg-[#1D4ED8] text-white border-[#1D4ED8]'
+                    : 'bg-[#F8FAFC] text-[#17324D] border-[#CBD5E1] hover:border-blue-400'
+                }`}
+              >
+                <div>{isMr ? 'Net Payable QR' : 'Net Payable QR'}</div>
+                <div className="text-[11px] opacity-90 font-medium mt-0.5">
+                  {isMr ? 'एकूण बिल रक्कम' : 'Full Bill Amount'}
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  updateBillQrQuick(
+                    { paymentQrAmountBasis: 'balance_due' },
+                    'Balance Due QR चालू झाले!',
+                    'Switched to Balance Due QR!'
+                  )
+                }
+                className={`min-h-[44px] px-3 py-2 rounded-xl text-xs font-bold border-2 transition cursor-pointer text-left leading-tight ${
+                  billSetup.paymentQrAmountBasis === 'balance_due'
+                    ? 'bg-[#0F766E] text-white border-[#0F766E]'
+                    : 'bg-[#F8FAFC] text-[#17324D] border-[#CBD5E1] hover:border-teal-500'
+                }`}
+              >
+                <div>{isMr ? 'Balance Due QR' : 'Balance Due QR'}</div>
+                <div className="text-[11px] opacity-90 font-medium mt-0.5">
+                  {isMr ? 'फक्त बाकी रक्कम' : 'Pending Balance Only'}
+                </div>
+              </button>
+            </div>
+            <div className="text-[11px] text-[#475569] leading-snug">
+              {(billSetup.paymentQrAmountBasis || 'net_payable') === 'net_payable'
+                ? isMr
+                  ? 'Paid व Unpaid बिलावर एकूण रकमेचा QR दिसेल; अर्धे भरलेल्या (Balance Due) बिलावर QR बंद राहील.'
+                  : 'Shows QR for full bill amount on Paid/Unpaid bills; blocked on partial balance due.'
+                : isMr
+                ? 'फक्त बाकी रक्कम असलेल्या बिलावर QR दिसेल; पूर्ण Paid बिलावर QR बंद राहील.'
+                : 'Shows QR only for unpaid balance due; blocked on fully paid bills.'}
+            </div>
+          </div>
+
+          {/* 1-Click Show / Hide "Pay: Rs. Amount" Text Below QR */}
+          <div className="bg-white p-3 rounded-xl border border-blue-200 space-y-2">
+            <div className="text-xs font-bold text-[#17324D]">
+              {isMr ? 'QR खालील "Pay: Rs. Amount" ओळ' : '"Pay: Rs. Amount" Text Below QR'}
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  updateBillQrQuick(
+                    { paymentQrShowAmountText: true },
+                    'QR खाली रक्कम टेक्स्ट दाखवले!',
+                    'Pay: Rs. Amount text shown!'
+                  )
+                }
+                className={`min-h-[44px] px-3 py-2 rounded-xl text-xs font-bold border-2 transition cursor-pointer ${
+                  billSetup.paymentQrShowAmountText !== false
+                    ? 'bg-[#0F766E] text-white border-[#0F766E]'
+                    : 'bg-[#F8FAFC] text-[#17324D] border-[#CBD5E1] hover:border-teal-500'
+                }`}
+              >
+                {isMr ? 'दाखवा (Show)' : 'Show'}
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  updateBillQrQuick(
+                    { paymentQrShowAmountText: false },
+                    'QR खाली रक्कम टेक्स्ट लपवले!',
+                    'Pay: Rs. Amount text hidden!'
+                  )
+                }
+                className={`min-h-[44px] px-3 py-2 rounded-xl text-xs font-bold border-2 transition cursor-pointer ${
+                  billSetup.paymentQrShowAmountText === false
+                    ? 'bg-[#17324D] text-white border-[#17324D]'
+                    : 'bg-[#F8FAFC] text-[#17324D] border-[#CBD5E1] hover:border-slate-500'
+                }`}
+              >
+                {isMr ? 'लपवा (Hide)' : 'Hide'}
+              </button>
+            </div>
+            <div className="text-[11px] text-[#475569] leading-snug">
+              {isMr
+                ? 'हा बदल फक्त QR खाली दिसणाऱ्या मजकुरासाठी आहे; स्कॅन केल्यावर येणारी QR रक्कम व सुरक्षा नियम अबाधित राहतात.'
+                : 'Only hides/shows the printed caption under the QR; locked UPI amount & safety rules stay intact.'}
+            </div>
+          </div>
+        </div>
       </div>
 
       {/* Quick Launch Cards for Governance Center & Offline AI Assistant */}

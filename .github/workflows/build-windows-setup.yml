@@ -40,13 +40,36 @@ jobs:
           if (isCrossRepo && process.env.HAS_RELEASES_TOKEN !== 'true') {
             throw new Error(`RELEASES_REPO is set to "${targetRepo}", which differs from "${sourceRepo}". Please add repository secret RELEASES_TOKEN (fine-grained token with Contents: Read and write on ${targetRepo}).`);
           }
-          const runNumber = String(process.env.GITHUB_RUN_NUMBER || '1').trim();
+          const runNumber = parseInt(String(process.env.GITHUB_RUN_NUMBER || '1').trim(), 10) || 1;
           const epkgPath = 'electron/package.json';
           const epkg = JSON.parse(fs.readFileSync(epkgPath, 'utf8'));
-          const parts = String(epkg.version || '4.1.0').split('.');
+          const parts = String(epkg.version || '4.1.7').replace(/^v/i, '').split('.');
           const major = parts[0] || '4';
           const minor = parts[1] || '1';
-          const buildVersion = `${major}.${minor}.${runNumber}`;
+          const repoPatch = parseInt(parts[2] || '0', 10) || 0;
+
+          let latestReleasePatch = 0;
+          try {
+            const { execFileSync } = require('child_process');
+            const tagOut = execFileSync(
+              'gh',
+              ['release', 'list', '--repo', targetRepo, '--limit', '10', '--json', 'tagName'],
+              { encoding: 'utf8', env: process.env, stdio: ['ignore', 'pipe', 'ignore'] }
+            );
+            const list = JSON.parse(tagOut || '[]');
+            for (const item of list) {
+              const m = String(item.tagName || '').replace(/^v/i, '').split('.');
+              if ((m[0] || '') === major && (m[1] || '') === minor) {
+                const p = parseInt(m[2] || '0', 10) || 0;
+                if (p > latestReleasePatch) latestReleasePatch = p;
+              }
+            }
+          } catch {
+            // No prior releases yet or offline check — fall back to repoPatch
+          }
+
+          const nextPatch = Math.max(repoPatch, latestReleasePatch) + 1;
+          const buildVersion = `${major}.${minor}.${nextPatch}`;
           const feedUrl = `https://github.com/${targetRepo}/releases/latest/download/`;
 
           epkg.version = buildVersion;
