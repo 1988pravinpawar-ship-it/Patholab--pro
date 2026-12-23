@@ -77,6 +77,9 @@ required_markers = [
     ("net_payable", "Net Payable QR policy"),
     ("balance_due", "Balance Due optional QR policy"),
     ("cbc-esr", "CBC/ESR standalone grouping tally fix"),
+    ("OFFLINE_FIRST_REQUIRED", "Core offline-first system policy lock"),
+    ("CODE_128B", "ISO Code 128B barcode core lock"),
+    ("patholab_offline_error_queue_v1", "Offline-first error queue & diagnostics"),
     (APP_VERSION, f"App version {APP_VERSION}"),
 ]
 for marker, label in required_markers:
@@ -272,7 +275,56 @@ launcher_exe_path = "public/PathoLabPro.exe"
 setup_exe_path = "public/PathoLab_Pro_Setup.exe"
 setup_exe_rebuilt = False
 
-seven_z = shutil.which("7z") or shutil.which("7za")
+def ensure_seven_z():
+    """Return a verified working 7z/7za executable path, auto-installing or repairing p7zip-full if missing/corrupted."""
+    def _find_working():
+        for name in ("7z", "7za"):
+            path = shutil.which(name)
+            if not path:
+                continue
+            try:
+                chk = subprocess.run([path, "i"], capture_output=True, text=True, timeout=15)
+                if chk.returncode == 0:
+                    return path
+                print(f"WARNING: {path} appears corrupted (exit {chk.returncode}). Will attempt auto-repair...")
+            except Exception as exc:
+                print(f"WARNING: Failed to execute {path} ({exc}). Will attempt auto-repair...")
+        return None
+
+    exe = _find_working()
+    if exe:
+        return exe
+
+    apt = shutil.which("apt-get")
+    if not apt:
+        print("WARNING: apt-get not available; cannot auto-install p7zip-full.")
+        return None
+
+    print("Auto-installing/repairing p7zip-full (7z) so PathoLab_Pro_Setup.exe can be built cleanly...")
+    prefix = []
+    if hasattr(os, "geteuid") and os.geteuid() != 0 and shutil.which("sudo"):
+        prefix = ["sudo"]
+
+    env = os.environ.copy()
+    env["DEBIAN_FRONTEND"] = "noninteractive"
+    subprocess.run(prefix + [apt, "update", "-qq"], env=env, capture_output=True, text=True)
+    res = subprocess.run(
+        prefix + [apt, "install", "-y", "-qq", "--reinstall", "p7zip-full"],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    if res.returncode != 0:
+        print("WARNING: Auto-install of p7zip-full failed:", res.stderr.strip() or res.stdout.strip())
+        return None
+
+    exe = _find_working()
+    if exe:
+        print(f"Successfully auto-installed & verified 7z binary: {exe}")
+    return exe
+
+
+seven_z = ensure_seven_z()
 if seven_z and os.path.exists(sfx_stub_path) and os.path.exists(install_vbs_path) and os.path.exists(launcher_exe_path):
     with tempfile.TemporaryDirectory() as tmpdir:
         stage_dir = os.path.join(tmpdir, "stage")

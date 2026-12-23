@@ -52,7 +52,22 @@ import {
   FolderOpen,
   FileText,
   QrCode,
+  Barcode,
+  Calendar,
 } from 'lucide-react';
+import { DATE_FORMAT_OPTIONS, DisplayDateFormat } from '../utils/dateFormat';
+import {
+  runCoreSelfCheckAndRepair,
+  verifyAllCoreInvariants,
+  CoreInvariantCheckResult,
+} from '../core/coreSystemPolicy';
+import {
+  buildDiagnosticReportText,
+  clearOfflineErrorQueue,
+  downloadDiagnosticReportFile,
+  ERROR_QUEUE_UPDATED_EVENT,
+  getOfflineErrorQueue,
+} from '../core/offlineErrorQueue';
 import { GovernanceTabId } from './SystemGovernanceModal';
 import { ScreenLayoutSettingsSection } from './ScreenLayoutSettingsSection';
 
@@ -76,6 +91,7 @@ interface SettingsModalProps {
   ) => void;
   onRevertPreviousLayout?: () => void;
   onNumberingReset?: (target: 'patient' | 'bill' | 'both', nextVal: number) => void;
+  onOpenBarcodeStudio?: (tab?: 'stickers' | 'design' | 'log' | 'scanner') => void;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -92,6 +108,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onApplyLayouts,
   onRevertPreviousLayout,
   onNumberingReset,
+  onOpenBarcodeStudio,
 }) => {
   const [formData, setFormData] = useState<LabSettings>({ ...settings });
   const [showSavedToast, setShowSavedToast] = useState(false);
@@ -115,6 +132,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [isPdfBackupBusy, setIsPdfBackupBusy] = useState(false);
   const [billSetup, setBillSetup] = useState<BillPageSetup>(() => getStoredBillPageSettings());
   const [qrQuickStatus, setQrQuickStatus] = useState<string | null>(null);
+  const [coreCheck, setCoreCheck] = useState<CoreInvariantCheckResult>(() => verifyAllCoreInvariants());
+  const [errorQueueCount, setErrorQueueCount] = useState<number>(() => getOfflineErrorQueue().length);
+  const [coreStatusMsg, setCoreStatusMsg] = useState<string | null>(null);
+
+  React.useEffect(() => {
+    const syncQueue = () => setErrorQueueCount(getOfflineErrorQueue().length);
+    window.addEventListener(ERROR_QUEUE_UPDATED_EVENT, syncQueue);
+    return () => window.removeEventListener(ERROR_QUEUE_UPDATED_EVENT, syncQueue);
+  }, []);
 
   const updateBillQrQuick = (patch: Partial<BillPageSetup>, msgMr: string, msgEn: string) => {
     const next: BillPageSetup = { ...getStoredBillPageSettings(), ...billSetup, ...patch };
@@ -518,6 +544,236 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 ? 'हा बदल फक्त QR खाली दिसणाऱ्या मजकुरासाठी आहे; स्कॅन केल्यावर येणारी QR रक्कम व सुरक्षा नियम अबाधित राहतात.'
                 : 'Only hides/shows the printed caption under the QR; locked UPI amount & safety rules stay intact.'}
             </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Global Date Format & Barcode / Sticker Studio Quick Controls */}
+      <div className="bg-slate-50 border-2 border-slate-300 rounded-2xl p-4 shadow-sm space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="p-2 bg-[#17324D] text-white rounded-xl shrink-0">
+              <Calendar className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="text-sm sm:text-base font-extrabold text-[#17324D]">
+                {isMr ? 'ग्लोबल तारीख फॉरमॅट आणि बारकोड स्टुडिओ' : 'Global Date Format & Barcode Studio'}
+              </h3>
+              <p className="text-xs text-[#475569]">
+                {isMr
+                  ? 'अॅप प्रिंट, PDF, Word, बिल, WhatsApp व स्टिकर्सवर एकच तारीख फॉरमॅट लागू होईल.'
+                  : 'Single consistent date format across App Print, PDF, Word, Bills, WhatsApp & Stickers.'}
+              </p>
+            </div>
+          </div>
+          {onOpenBarcodeStudio && (
+            <button
+              type="button"
+              onClick={() => onOpenBarcodeStudio('stickers')}
+              className="min-h-[42px] px-4 py-2 bg-[#0F766E] hover:bg-[#115E59] text-white text-xs sm:text-sm font-bold rounded-xl shadow-xs flex items-center gap-2 transition cursor-pointer"
+            >
+              <Barcode className="w-4 h-4" />
+              <span>{isMr ? 'Barcode & Sticker Studio उघडा' : 'Open Barcode & Sticker Studio'}</span>
+            </button>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
+          <div className="lg:col-span-2 bg-white p-3 rounded-xl border border-slate-200 space-y-2">
+            <div className="text-xs font-bold text-[#17324D]">
+              {isMr ? 'तारीख फॉरमॅट निवडा (Default: DD-MM-YYYY)' : 'Select Date Format (Default: DD-MM-YYYY)'}
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              {DATE_FORMAT_OPTIONS.map((opt) => {
+                const active = (formData.dateFormat || 'DD-MM-YYYY') === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => {
+                      const nextFmt: DisplayDateFormat = opt.value;
+                      const updated: LabSettings = { ...formData, dateFormat: nextFmt };
+                      setFormData(updated);
+                      onSaveSettings(updated);
+                      setShowSavedToast(true);
+                      setTimeout(() => setShowSavedToast(false), 2500);
+                    }}
+                    className={`min-h-[46px] px-2.5 py-2 rounded-xl border-2 text-left transition cursor-pointer ${
+                      active
+                        ? 'bg-[#0F766E] text-white border-[#0F766E]'
+                        : 'bg-[#F8FAFC] text-[#17324D] border-[#CBD5E1] hover:border-teal-500'
+                    }`}
+                  >
+                    <div className="text-xs font-extrabold">{opt.value}</div>
+                    <div className="text-[11px] opacity-90">{opt.example}</div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {onOpenBarcodeStudio && (
+            <div className="bg-white p-3 rounded-xl border border-slate-200 flex flex-col justify-between gap-2">
+              <div className="text-xs font-bold text-[#17324D]">
+                {isMr ? 'बारकोड त्वरित शॉर्टकट्स' : 'Barcode Quick Shortcuts'}
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => onOpenBarcodeStudio('design')}
+                  className="min-h-[42px] px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-[#17324D] text-xs font-bold border border-slate-300 transition cursor-pointer"
+                >
+                  {isMr ? 'पोझिशन / डिझाइन' : 'Position / Design'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenBarcodeStudio('scanner')}
+                  className="min-h-[42px] px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-[#17324D] text-xs font-bold border border-slate-300 transition cursor-pointer"
+                >
+                  {isMr ? 'स्कॅनर लुकअप' : 'Scanner Lookup'}
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Locked Core System Protection, Self-Heal & Offline Error Queue */}
+      <div className="bg-emerald-50/70 border-2 border-emerald-300 rounded-2xl p-4 shadow-sm space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <div className="p-2 bg-emerald-700 text-white rounded-xl shrink-0">
+              <ShieldCheck className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="text-sm sm:text-base font-extrabold text-[#17324D]">
+                {isMr
+                  ? 'कोर सिस्टीम लॉक, ऑफलाइन सुरक्षा व एरर डायग्नोस्टिक्स'
+                  : 'Core System Locks, Offline Safety & Error Queue'}
+              </h3>
+              <p className="text-xs text-[#475569]">
+                {isMr
+                  ? '१००% ऑफलाइन मोड, झिरो डेटा लॉस, QR, बारकोड व तारीख फॉरमॅट कोरमध्ये लॉक आहेत.'
+                  : '100% offline mode, zero data loss, QR, barcode & date format rules are locked in core.'}
+              </p>
+            </div>
+          </div>
+          <span
+            className={`px-2.5 py-1 rounded-lg text-xs font-extrabold border ${
+              coreCheck.ok
+                ? 'bg-emerald-700 text-white border-emerald-800'
+                : 'bg-rose-600 text-white border-rose-700'
+            }`}
+          >
+            {coreCheck.ok
+              ? isMr
+                ? 'सर्व नियम सुरक्षित ✓'
+                : 'All Core Locks OK ✓'
+              : isMr
+              ? 'दुरुस्ती आवश्यक'
+              : 'Needs Repair'}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+          {[
+            { ok: coreCheck.checks.storageAndOffline.ok, labelMr: '100% ऑफलाइन व डेटा सुरक्षा', labelEn: '100% Offline & Data Safety' },
+            { ok: coreCheck.checks.qrPayment.ok, labelMr: 'QR पेमेंट लॉक', labelEn: 'QR Payment Lock' },
+            { ok: coreCheck.checks.barcodeAndDate.ok, labelMr: 'बारकोड व DD-MM-YYYY', labelEn: 'Barcode & Date Lock' },
+            { ok: coreCheck.checks.reportUi.ok, labelMr: 'पेज-शिफ्ट बाण नियम', labelEn: 'Shift-Arrow Rules' },
+          ].map((item) => (
+            <div
+              key={item.labelEn}
+              className={`px-2.5 py-2 rounded-xl border font-bold flex items-center justify-between gap-1 ${
+                item.ok
+                  ? 'bg-white border-emerald-300 text-emerald-900'
+                  : 'bg-rose-50 border-rose-300 text-rose-900'
+              }`}
+            >
+              <span className="truncate">{isMr ? item.labelMr : item.labelEn}</span>
+              <span>{item.ok ? '✓' : '!'}</span>
+            </div>
+          ))}
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 bg-white p-3 rounded-xl border border-emerald-200">
+          <div className="text-xs text-[#17324D]">
+            <span className="font-bold">
+              {isMr ? 'नोंद झालेल्या ऑफलाइन त्रुटी:' : 'Queued Offline Errors:'}
+            </span>{' '}
+            <span className="font-mono font-extrabold text-teal-800">{errorQueueCount}</span>
+            {coreStatusMsg && (
+              <span className="ml-2 text-emerald-700 font-bold">{coreStatusMsg}</span>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                const res = runCoreSelfCheckAndRepair();
+                setCoreCheck(res.verified);
+                setCoreStatusMsg(
+                  res.repairedKeys.length > 0
+                    ? isMr
+                      ? `✅ ${res.repairedKeys.length} सेटिंग्स सुरक्षितपणे दुरुस्त केल्या!`
+                      : `✅ Safely repaired ${res.repairedKeys.length} config key(s)!`
+                    : isMr
+                    ? '✅ सर्व कोर सिस्टीम तपासल्या — कोणतीही अडचण नाही!'
+                    : '✅ All core checks passed cleanly!'
+                );
+                setTimeout(() => setCoreStatusMsg(null), 4000);
+              }}
+              className="min-h-[36px] px-3 py-1.5 bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-bold rounded-lg transition cursor-pointer"
+            >
+              {isMr ? 'स्वयं-तपासणी व दुरुस्ती' : 'Self-Check & Repair'}
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(buildDiagnosticReportText());
+                  setCoreStatusMsg(
+                    isMr ? '✅ रिपोर्ट कॉपी झाला! चॅटमध्ये पेस्ट करा.' : '✅ Diagnostics copied to clipboard!'
+                  );
+                } catch {
+                  downloadDiagnosticReportFile();
+                  setCoreStatusMsg(
+                    isMr ? '✅ रिपोर्ट JSON डाउनलोड झाला!' : '✅ Diagnostics JSON downloaded!'
+                  );
+                }
+                setTimeout(() => setCoreStatusMsg(null), 4000);
+              }}
+              className="min-h-[36px] px-3 py-1.5 bg-[#17324D] hover:bg-[#1E4163] text-white text-xs font-bold rounded-lg transition cursor-pointer"
+            >
+              {isMr ? 'एरर रिपोर्ट कॉपी' : 'Copy Error Report'}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                downloadDiagnosticReportFile();
+                setCoreStatusMsg(
+                  isMr ? '✅ JSON डाउनलोड झाला!' : '✅ JSON downloaded!'
+                );
+                setTimeout(() => setCoreStatusMsg(null), 3500);
+              }}
+              className="min-h-[36px] px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-[#17324D] border border-slate-300 text-xs font-bold rounded-lg transition cursor-pointer"
+            >
+              {isMr ? 'JSON डाउनलोड' : 'Download JSON'}
+            </button>
+            {errorQueueCount > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  clearOfflineErrorQueue();
+                  setErrorQueueCount(0);
+                  setCoreStatusMsg(isMr ? 'लॉग साफ केला.' : 'Error queue cleared.');
+                  setTimeout(() => setCoreStatusMsg(null), 3000);
+                }}
+                className="min-h-[36px] px-2.5 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-bold rounded-lg transition cursor-pointer"
+              >
+                {isMr ? 'लॉग साफ करा' : 'Clear Log'}
+              </button>
+            )}
           </div>
         </div>
       </div>

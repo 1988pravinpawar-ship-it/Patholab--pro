@@ -794,6 +794,13 @@ export interface PatientLabReport {
   verifiedBy?: string;
   approvedBy?: string;
   sampleBarcode?: string;
+  customBarcode?: string; // User-edited override when a barcode needs manual correction
+  barcodeScanHistory?: Array<{
+    scannedAt: string;
+    code: string;
+    status: string;
+    action?: string;
+  }>;
   sampleStatus?: 'Pending' | 'Collected' | 'Processing' | 'Completed' | 'Received' | 'Rejected' | 'Recollection';
   criticalContactLogs?: Array<{
     id: string;
@@ -934,6 +941,7 @@ export interface LabSettings {
   patientIdStartFrom?: number;
   billNumberStartFrom?: number;
   financialYearMode?: 'calendar' | 'fy-apr-mar';
+  dateFormat?: 'DD-MM-YYYY' | 'DD/MM/YYYY' | 'DD MMM YYYY' | 'YYYY-MM-DD';
   autoCheckUpdates?: boolean;
   corruptStorageQuarantineNotice?: string;
 

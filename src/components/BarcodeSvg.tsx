@@ -1,4 +1,9 @@
-import React from 'react';
+import React, { useMemo } from 'react';
+import {
+  BarcodeOrientation,
+  BarcodeShapeStyle,
+  encodeCode128B,
+} from '../utils/barcodeEngine';
 
 interface BarcodeSvgProps {
   value: string;
@@ -7,6 +12,11 @@ interface BarcodeSvgProps {
   size?: 'standard' | 'large';
   widthPx?: number;
   heightPx?: number;
+  orientation?: BarcodeOrientation;
+  color?: string;
+  shapeStyle?: BarcodeShapeStyle;
+  quietZoneModules?: number;
+  showLabel?: boolean;
 }
 
 export const BarcodeSvg: React.FC<BarcodeSvgProps> = ({
@@ -16,58 +26,81 @@ export const BarcodeSvg: React.FC<BarcodeSvgProps> = ({
   size = 'large',
   widthPx,
   heightPx,
+  orientation = 'horizontal',
+  color = '#000000',
+  shapeStyle = 'classic',
+  quietZoneModules = 8,
+  showLabel = true,
 }) => {
-  const cleanVal = (value || '1').trim();
-  const bars: Array<{ x: number; w: number }> = [];
-  let cursor = 2;
+  const { bars, totalModules, encodedText } = useMemo(
+    () => encodeCode128B(value || '1', quietZoneModules),
+    [value, quietZoneModules]
+  );
 
-  bars.push({ x: cursor, w: 2 });
-  cursor += 4;
-  bars.push({ x: cursor, w: 1 });
-  cursor += 3;
-
-  for (let i = 0; i < cleanVal.length; i++) {
-    const code = cleanVal.charCodeAt(i);
-    for (let b = 0; b < 4; b++) {
-      const w = ((code >> b) & 1) === 1 ? 3 : 1.5;
-      bars.push({ x: cursor, w });
-      const gap = (((code >> (b + 1)) ^ i) & 1) === 1 ? 2.5 : 1.5;
-      cursor += w + gap;
-    }
-  }
-
-  bars.push({ x: cursor, w: 1 });
-  cursor += 2.5;
-  bars.push({ x: cursor, w: 2.5 });
-  cursor += 2;
-
-  const viewWidth = Math.max(24, Math.ceil(cursor + 2));
-  const height = heightPx ?? (size === 'standard' ? 28 : 38);
-  const width = widthPx ?? (size === 'standard' ? 120 : 178);
+  const baseHeight = heightPx ?? (size === 'standard' ? 28 : 36);
+  const barH =
+    shapeStyle === 'tall'
+      ? Math.round(baseHeight * 1.2)
+      : shapeStyle === 'compact'
+      ? Math.max(16, Math.round(baseHeight * 0.78))
+      : baseHeight;
+  const barLen = widthPx ?? (size === 'standard' ? 128 : 176);
+  const isVertical = orientation === 'vertical';
+  const effectiveLabel = showLabel && label !== undefined ? label : undefined;
+  const labelH = effectiveLabel ? 14 : 0;
+  const svgInnerW = barLen;
+  const svgInnerH = barH + labelH;
+  const outerW = isVertical ? svgInnerH : svgInnerW;
+  const outerH = isVertical ? svgInnerW : svgInnerH;
 
   return (
-    <div className={`inline-flex flex-col items-center justify-center bg-white max-w-full ${className}`}>
+    <div
+      className={`inline-flex items-center justify-center bg-white ${
+        shapeStyle === 'framed' ? 'border border-current' : ''
+      } ${className}`}
+      style={{ color, width: outerW, height: outerH }}
+    >
       <svg
-        width={width}
-        height={height}
-        viewBox={`0 0 ${viewWidth} ${height}`}
-        preserveAspectRatio="none"
-        className="block max-w-full"
-        aria-label={`Barcode ${label || cleanVal}`}
+        width={outerW}
+        height={outerH}
+        viewBox={`0 0 ${outerW} ${outerH}`}
+        className="block"
+        role="img"
+        aria-label={`Code 128 Barcode ${effectiveLabel || encodedText}`}
       >
-        {bars.map((bar, idx) => (
-          <rect key={idx} x={bar.x} y={0} width={bar.w} height={height} fill="#000000" />
-        ))}
-      </svg>
-      {label !== undefined && (
-        <div
-          className={`${
-            size === 'standard' ? 'text-[8.5pt]' : 'text-[9.5pt]'
-          } font-mono font-bold text-black leading-tight mt-0.5 tracking-wider`}
+        <g
+          transform={
+            isVertical
+              ? `translate(${outerW}, 0) rotate(90)`
+              : undefined
+          }
         >
-          {label}
-        </div>
-      )}
+          <rect x={0} y={0} width={svgInnerW} height={svgInnerH} fill="#FFFFFF" />
+          {bars.map((bar, idx) => (
+            <rect
+              key={idx}
+              x={(bar.x / totalModules) * svgInnerW}
+              y={shapeStyle === 'framed' ? 2 : 0}
+              width={Math.max(0.8, (bar.w / totalModules) * svgInnerW)}
+              height={shapeStyle === 'framed' ? Math.max(8, barH - 4) : barH}
+              fill={color}
+            />
+          ))}
+          {effectiveLabel && (
+            <text
+              x={svgInnerW / 2}
+              y={barH + 11}
+              textAnchor="middle"
+              fontFamily="Arial, Helvetica, sans-serif"
+              fontWeight={700}
+              fontSize={size === 'standard' ? 9 : 10}
+              fill={color}
+            >
+              {effectiveLabel}
+            </text>
+          )}
+        </g>
+      </svg>
     </div>
   );
 };

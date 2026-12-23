@@ -2580,10 +2580,10 @@ export const DEFAULT_PRINT_PAGE_SETTINGS: PrintPageSettings = {
   billBarcodeScale: 'standard',
   barcodeValueSource: 'pid',
   showBarcodeLabel: true,
-  testNameColWidthPct: 27,
-  resultColWidthPct: 29,
-  unitColWidthPct: 11,
-  rangeColWidthPct: 33,
+  testNameColWidthPct: 25,
+  resultColWidthPct: 25,
+  unitColWidthPct: 12,
+  rangeColWidthPct: 38,
   flagColWidthPct: 0,
   patientDetailsOn: 'first-page',
   profileLayoutMode: 'multiple-per-page',
@@ -2608,17 +2608,21 @@ export function getStoredPrintPageSettings(): PrintPageSettings {
     if (data) {
       const parsed = JSON.parse(data);
       const merged = { ...DEFAULT_PRINT_PAGE_SETTINGS, ...parsed };
-      // Upgrade the old cramped factory default (42/16/15/27) so qualitative results print on 1 line cleanly
+      // Upgrade previous exact factory defaults (42/16/15/27 or 27/29/11/33) to balanced 25/25/12/38
       if (
-        merged.testNameColWidthPct === 42 &&
-        merged.resultColWidthPct === 16 &&
-        merged.unitColWidthPct === 15 &&
-        merged.rangeColWidthPct === 27
+        (merged.testNameColWidthPct === 42 &&
+          merged.resultColWidthPct === 16 &&
+          merged.unitColWidthPct === 15 &&
+          merged.rangeColWidthPct === 27) ||
+        (merged.testNameColWidthPct === 27 &&
+          merged.resultColWidthPct === 29 &&
+          merged.unitColWidthPct === 11 &&
+          merged.rangeColWidthPct === 33)
       ) {
-        merged.testNameColWidthPct = 27;
-        merged.resultColWidthPct = 29;
-        merged.unitColWidthPct = 11;
-        merged.rangeColWidthPct = 33;
+        merged.testNameColWidthPct = 25;
+        merged.resultColWidthPct = 25;
+        merged.unitColWidthPct = 12;
+        merged.rangeColWidthPct = 38;
       }
       return merged;
     }

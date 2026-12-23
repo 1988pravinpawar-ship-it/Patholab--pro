@@ -16,6 +16,7 @@ import {
 import { paginateReportResults } from './reportPagination';
 import { buildGroupedBillRows } from './billGrouping';
 import { computeBillLogicalSignature, computeReportLogicalSignature } from './documentFilename';
+import { normalizeAmountInWords } from './numberFormat';
 
 const ARCHIVE_DIR_HANDLE_IDB_KEY = '__patholab_fs_archive_dir_handle_v1';
 const PDF_AUTOSAVE_SIGS_KEY = 'patholab_pdf_autosave_sigs_v1';
@@ -491,7 +492,7 @@ function buildReportBillRows(
           qty: it.quantity || 1,
           amount: it.netAmount,
         })),
-        amountInWords: invoice.amountInWordsOverride || `Rupees ${Math.round(invoice.netPayable || 0)} Only`,
+        amountInWords: normalizeAmountInWords(invoice.amountInWordsOverride, invoice.netPayable || 0),
       };
     }
   }
@@ -504,7 +505,7 @@ function buildReportBillRows(
       qty: r.qty,
       amount: r.amount,
     })),
-    amountInWords: invoice.amountInWordsOverride || `Rupees ${Math.round(invoice.netPayable || 0)} Only`,
+    amountInWords: normalizeAmountInWords(invoice.amountInWordsOverride, invoice.netPayable || 0),
   };
 }
 

@@ -79,3 +79,85 @@ export function parseRangeBounds(rangeStr?: string): { min?: number; max?: numbe
 
   return {};
 }
+
+/**
+ * Converts a rupee amount to official Indian-numbering English words for Bills & Receipts.
+ * Example: 1000 -> "Rupees One Thousand Only", 350 -> "Rupees Three Hundred Fifty Only".
+ */
+export function convertAmountToWordsEnglish(amount: number): string {
+  const safeNum = Number(amount);
+  if (!Number.isFinite(safeNum) || safeNum <= 0) return 'Zero Rupees Only';
+
+  const a = [
+    '',
+    'One',
+    'Two',
+    'Three',
+    'Four',
+    'Five',
+    'Six',
+    'Seven',
+    'Eight',
+    'Nine',
+    'Ten',
+    'Eleven',
+    'Twelve',
+    'Thirteen',
+    'Fourteen',
+    'Fifteen',
+    'Sixteen',
+    'Seventeen',
+    'Eighteen',
+    'Nineteen',
+  ];
+  const b = [
+    '',
+    '',
+    'Twenty',
+    'Thirty',
+    'Forty',
+    'Fifty',
+    'Sixty',
+    'Seventy',
+    'Eighty',
+    'Ninety',
+  ];
+
+  const inWords = (num: number): string => {
+    if (num < 20) return a[num];
+    const tens = Math.floor(num / 10);
+    const ones = num % 10;
+    return `${b[tens]} ${a[ones]}`.trim();
+  };
+
+  const rounded = Math.floor(Math.round(safeNum));
+  if (rounded <= 0) return 'Zero Rupees Only';
+
+  const crore = Math.floor(rounded / 10000000);
+  const lakh = Math.floor((rounded % 10000000) / 100000);
+  const thousand = Math.floor((rounded % 100000) / 1000);
+  const hundred = Math.floor((rounded % 1000) / 100);
+  const rest = rounded % 100;
+
+  const parts: string[] = [];
+  if (crore > 0) parts.push(`${inWords(crore)} Crore`);
+  if (lakh > 0) parts.push(`${inWords(lakh)} Lakh`);
+  if (thousand > 0) parts.push(`${inWords(thousand)} Thousand`);
+  if (hundred > 0) parts.push(`${inWords(hundred)} Hundred`);
+  if (rest > 0) parts.push(inWords(rest));
+
+  return `Rupees ${parts.join(' ')} Only`;
+}
+
+/**
+ * Normalizes an amount-in-words string so stale numeric placeholders like "Rupees 1000 Only"
+ * always render in proper English words across PDF, Word, WhatsApp, and Bill Print.
+ */
+export function normalizeAmountInWords(rawWords?: string, fallbackAmount?: number): string {
+  const trimmed = String(rawWords || '').trim();
+  if (!trimmed || /^rupees\s+\d[\d,.\s]*only$/i.test(trimmed)) {
+    return convertAmountToWordsEnglish(Number(fallbackAmount) || 0);
+  }
+  return trimmed;
+}
+

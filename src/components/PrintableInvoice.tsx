@@ -38,6 +38,8 @@ import { computeBillLogicalSignature } from '../utils/documentFilename';
 import { getBillShortTestName } from '../utils/testDisplay';
 import { buildGroupedBillRows } from '../utils/billGrouping';
 import { localizeText } from '../utils/englishText';
+import { convertAmountToWordsEnglish, normalizeAmountInWords } from '../utils/numberFormat';
+import { formatDisplayDate } from '../utils/dateFormat';
 import { BarcodeSvg } from './BarcodeSvg';
 import { BillSearchModal } from './BillSearchModal';
 import { BillSetupPanel } from './BillSetupPanel';
@@ -80,68 +82,8 @@ interface PrintableInvoiceProps {
   onAutoTriggerPrintConsumed?: () => void;
 }
 
-// English-only Number to Words converter for Official Printed Bills & Receipts (SRD 11.6)
-function convertNumberToWordsEnglish(amount: number): string {
-  if (amount <= 0) return 'Zero Rupees Only';
-
-  const a = [
-    '',
-    'One',
-    'Two',
-    'Three',
-    'Four',
-    'Five',
-    'Six',
-    'Seven',
-    'Eight',
-    'Nine',
-    'Ten',
-    'Eleven',
-    'Twelve',
-    'Thirteen',
-    'Fourteen',
-    'Fifteen',
-    'Sixteen',
-    'Seventeen',
-    'Eighteen',
-    'Nineteen',
-  ];
-  const b = [
-    '',
-    '',
-    'Twenty',
-    'Thirty',
-    'Forty',
-    'Fifty',
-    'Sixty',
-    'Seventy',
-    'Eighty',
-    'Ninety',
-  ];
-
-  function inWords(num: number): string {
-    if (num < 20) return a[num];
-    const tens = Math.floor(num / 10);
-    const ones = num % 10;
-    return `${b[tens]} ${a[ones]}`.trim();
-  }
-
-  const rounded = Math.floor(amount);
-  const crore = Math.floor(rounded / 10000000);
-  const lakh = Math.floor((rounded % 10000000) / 100000);
-  const thousand = Math.floor((rounded % 100000) / 1000);
-  const hundred = Math.floor((rounded % 1000) / 100);
-  const rest = rounded % 100;
-
-  const parts: string[] = [];
-  if (crore > 0) parts.push(`${inWords(crore)} Crore`);
-  if (lakh > 0) parts.push(`${inWords(lakh)} Lakh`);
-  if (thousand > 0) parts.push(`${inWords(thousand)} Thousand`);
-  if (hundred > 0) parts.push(`${inWords(hundred)} Hundred`);
-  if (rest > 0) parts.push(inWords(rest));
-
-  return `Rupees ${parts.join(' ')} Only`;
-}
+// Reuses shared Indian-numbering English Number to Words converter (SRD 11.6)
+const convertNumberToWordsEnglish = convertAmountToWordsEnglish;
 
 export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
   report,
@@ -441,9 +383,10 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
     : (invoice.paymentHistory && invoice.paymentHistory.length > 0
         ? invoice.paymentHistory[invoice.paymentHistory.length - 1].paymentMode
         : invoice.paymentMode || billing.paymentMode) || 'Cash';
-  const effAmountInWords = activeOverride
-    ? activeOverride.amountInWords
-    : invoice.amountInWordsOverride || convertNumberToWordsEnglish(netPayable);
+  const effAmountInWords = normalizeAmountInWords(
+    activeOverride ? activeOverride.amountInWords : invoice.amountInWordsOverride,
+    netPayable
+  );
   const rawGlobalSig = (billPageSetup.globalSignatoryName || '').trim();
   const hideGlobalSigName = billPageSetup.showGlobalSignatoryName === false;
   const hasInvSigProp = invoice.signatoryName !== undefined;
@@ -668,6 +611,62 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
     } catch (err) {
       console.error('Bill PDF error:', err);
       setBillArchiveToast(isMr ? '❌ बिल PDF तयार करताना अडचण आली.' : '❌ Failed to generate Bill PDF.');
+    } finally {
+      setIsExportingBill(false);
+    }
+  };
+
+  const handleShareBillPdfWhatsApp = async () => {
+    try {
+      setIsExportingBill(true);
+      const { blob, filename } = await generateInvoicePdf({
+        report: effectiveReportForExport,
+        invoice: effectiveInvoiceForExport,
+        settings,
+        billRows,
+        amountInWords: effAmountInWords,
+        pageConfig: effectivePdfPageConfig,
+        billPageSetup,
+        signatoryNameOverride: effSignatory,
+        termsText: effTerms,
+        ageSexOverride: effAgeSex,
+      });
+
+      const file = new File([blob], filename, { type: 'application/pdf' });
+      const nav = navigator as any;
+      if (nav?.canShare && nav.canShare({ files: [file] }) && typeof nav.share === 'function') {
+        try {
+          await nav.share({
+            files: [file],
+            title: `${effPatientName || 'Patient'} - Bill #${effBillNumber}`,
+            text: waSummaryText,
+          });
+          setBillArchiveToast(isMr ? '✅ बिल PDF WhatsApp वर Share केले!' : '✅ Bill PDF shared on WhatsApp!');
+          return;
+        } catch {
+          // fall back to download + link
+        }
+      }
+
+      triggerBillDownload(blob, filename);
+      try {
+        navigator.clipboard?.writeText(waSummaryText);
+      } catch {}
+      setBillArchiveToast(
+        isMr
+          ? `✅ "${filename}" बिल PDF डाउनलोड झाले! आता "Open WhatsApp Chat" वर क्लिक करून PDF जोडून पाठवा.`
+          : `✅ "${filename}" Bill PDF downloaded! Click "Open WhatsApp Chat" and attach the PDF.`
+      );
+      if (waHref) {
+        try {
+          window.open(waHref, '_blank', 'noopener,noreferrer');
+        } catch {}
+      }
+    } catch (err) {
+      console.error('WhatsApp Bill PDF error:', err);
+      setBillArchiveToast(
+        isMr ? '❌ WhatsApp बिल PDF तयार करताना अडचण आली.' : '❌ Failed to prepare Bill PDF for WhatsApp.'
+      );
     } finally {
       setIsExportingBill(false);
     }
@@ -2690,13 +2689,21 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
                 {waSummaryText}
               </pre>
               <div className="flex flex-wrap items-center gap-2 bg-[#DCFCE7] p-3 rounded-xl border border-emerald-300">
+                <button
+                  type="button"
+                  disabled={isExportingBill}
+                  onClick={handleShareBillPdfWhatsApp}
+                  className="min-h-[40px] inline-flex items-center px-3.5 py-2 bg-[#0F766E] hover:bg-[#115E59] text-white rounded-xl text-xs sm:text-sm font-bold cursor-pointer disabled:opacity-60"
+                >
+                  {isMr ? 'Bill PDF WhatsApp वर पाठवा' : 'Send Bill PDF on WhatsApp'}
+                </button>
                 <a
                   href={waHref}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="min-h-[40px] inline-flex items-center px-3.5 py-2 bg-[#166534] hover:bg-emerald-800 text-white rounded-xl text-xs sm:text-sm font-bold"
                 >
-                  Open WhatsApp Chat ↗
+                  {isMr ? 'WhatsApp चॅट उघडा ↗' : 'Open WhatsApp Chat ↗'}
                 </a>
                 <button
                   type="button"
@@ -2711,7 +2718,7 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
                   }}
                   className="min-h-[40px] px-3 py-2 bg-white border border-emerald-400 text-[#166534] rounded-xl text-xs sm:text-sm font-bold cursor-pointer"
                 >
-                  {waCopied ? '✓ Copied!' : 'Copy Exact Bill'}
+                  {waCopied ? '✓ Copied!' : isMr ? 'बिल मजकूर कॉपी करा' : 'Copy Exact Bill'}
                 </button>
                 <button
                   type="button"
@@ -3497,7 +3504,7 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
                               className="text-[#111827] font-mono leading-tight break-words"
                               style={{ fontSize: '0.68em' }}
                             >
-                              Date: {effBillDate}
+                              Date: {formatDisplayDate(effBillDate, settings.dateFormat || 'DD-MM-YYYY')}
                             </div>
                           </div>
                         )}
@@ -3534,7 +3541,7 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
                       <div className="flex items-center" style={{ gap: `${Math.max(3, Math.round(8 * m.scale))}px` }}>
                         {showBillBox && (
                           <div className="font-mono font-bold text-black text-right" style={{ fontSize: '0.88em' }}>
-                            #{effBillNumber} • {effBillDate}
+                            #{effBillNumber} • {formatDisplayDate(effBillDate, settings.dateFormat || 'DD-MM-YYYY')}
                           </div>
                         )}
                         {showBarcode && (

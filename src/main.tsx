@@ -11,6 +11,12 @@ import {
   PERMANENT_NO_AUTO_DELETE_RULE_KEY,
   PERMANENT_NO_AUTO_DELETE_VALUE,
 } from './utils/storageKeys';
+import { runCoreSelfCheckAndRepair } from './core/coreSystemPolicy';
+import {
+  downloadDiagnosticReportFile,
+  installOfflineErrorListeners,
+  recordOfflineError,
+} from './core/offlineErrorQueue';
 
 // Hydrate 100% of settings, tests, profiles, shortcuts, doctors & reports BEFORE React reads localStorage
 hydrateLocalStorageFromDesktopVaultSync();
@@ -25,6 +31,9 @@ try {
 }
 // Permanently capitalize the first letter of every word typed anywhere in the software
 installPermanentAutoCapitalizeRule();
+// Capture runtime errors 100% offline & auto-repair corrupted core configs safely (never touches patient data)
+installOfflineErrorListeners();
+runCoreSelfCheckAndRepair();
 
 interface Props {
   children: ReactNode;
@@ -47,6 +56,7 @@ class ErrorBoundary extends Component<Props, State> {
 
   public componentDidCatch(error: Error, errorInfo: ErrorInfo) {
     console.error('PathoLab Pro ErrorBoundary caught an error:', error, errorInfo);
+    recordOfflineError('ErrorBoundary', error, errorInfo?.componentStack || undefined);
   }
 
   private handleReset = () => {
@@ -80,6 +90,12 @@ class ErrorBoundary extends Component<Props, State> {
                 className="w-full py-2.5 bg-sky-600 hover:bg-sky-500 text-white font-bold text-xs rounded-xl transition cursor-pointer shadow-md"
               >
                 🔄 ॲप रिफ्रेश करा (Reload App)
+              </button>
+              <button
+                onClick={() => downloadDiagnosticReportFile()}
+                className="w-full py-2 bg-teal-700 hover:bg-teal-600 text-white font-semibold text-xs rounded-xl transition cursor-pointer"
+              >
+                📥 त्रुटी रिपोर्ट डाउनलोड करा (Diagnostics JSON)
               </button>
               <button
                 onClick={() => {

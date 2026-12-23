@@ -43,6 +43,14 @@ import {
   resolveBarcodeValue,
   resolvePdfCssFontStack,
 } from '../utils/pdfReportGenerator';
+import { REPORT_UI_CORE_RULES } from '../core/reportUiRules';
+import { formatDisplayDate } from '../utils/dateFormat';
+import {
+  BARCODE_CONFIG_UPDATED_EVENT,
+  BarcodeSystemConfig,
+  getStoredBarcodeConfig,
+  resolveBarcodeCoordsMm,
+} from '../utils/barcodeEngine';
 import { generateWordReportDocx } from '../utils/wordReportGenerator';
 import {
   autoArchiveReportAndBillWordOnPrint,
@@ -102,6 +110,17 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
   useEffect(() => {
     setPageShifts({ ...(report.pageShifts || {}) });
   }, [report.id, report.pageShifts]);
+
+  const [barcodeCfg, setBarcodeCfg] = useState<BarcodeSystemConfig>(() => getStoredBarcodeConfig());
+  useEffect(() => {
+    const syncBarcodeCfg = () => setBarcodeCfg(getStoredBarcodeConfig());
+    window.addEventListener(BARCODE_CONFIG_UPDATED_EVENT, syncBarcodeCfg);
+    window.addEventListener('storage', syncBarcodeCfg);
+    return () => {
+      window.removeEventListener(BARCODE_CONFIG_UPDATED_EVENT, syncBarcodeCfg);
+      window.removeEventListener('storage', syncBarcodeCfg);
+    };
+  }, []);
 
   const [showSettingsDrawer, setShowSettingsDrawer] = useState(false);
   const [showPageShiftDrawer, setShowPageShiftDrawer] = useState(false);
@@ -2091,7 +2110,11 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
 
       {/* A4 / A5 Print Preview Sheets */}
       <div
-        className="report-preview-zoom-wrap space-y-6 w-full overflow-x-hidden"
+        className={`report-preview-zoom-wrap space-y-6 w-full overflow-x-auto print:overflow-visible ${
+          REPORT_UI_CORE_RULES.SHIFT_ARROWS_ALWAYS_VISIBLE_ON_SCREEN && activeResults.length > 1
+            ? 'pr-16 print:pr-0'
+            : ''
+        }`}
         style={
           previewZoom && previewZoom !== 100
             ? { zoom: previewZoom === 'fit' ? (isCompactSplitPreview ? 0.62 : 0.78) : previewZoom / 100 }
@@ -2119,14 +2142,14 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
             <div
               key={page.pageNumber}
               id={`report-page-${page.pageNumber}`}
-              className={`report-page-sheet mx-auto bg-white text-black shadow-md print:shadow-none print:m-0 print:border-none relative flex flex-col overflow-hidden print:overflow-visible ${
+              className={`report-page-sheet mx-auto bg-white text-black shadow-md print:shadow-none print:m-0 print:border-none relative flex flex-col overflow-visible ${
                 pageConfig.pageSize === 'A5'
                   ? pageConfig.orientation === 'Landscape'
                     ? 'w-full max-w-[190mm] min-h-[140mm] p-5'
                     : 'w-full max-w-[144mm] min-h-[200mm] p-5'
                   : pageConfig.orientation === 'Landscape'
-                  ? 'w-full max-w-[275mm] min-h-[195mm] p-6'
-                  : 'w-full max-w-[192mm] min-h-[275mm] p-6 sm:p-7'
+                  ? 'w-full max-w-[275mm] min-h-[195mm] p-6 sm:p-7 print:p-[12mm]'
+                  : 'w-full max-w-[192mm] min-h-[275mm] p-6 sm:p-8 print:p-[12mm]'
               } ${activePreviewPage === page.pageNumber ? 'ring-2 ring-[#0F766E]' : ''}`}
               style={{
                 backgroundColor: '#FFFFFF',
@@ -2137,6 +2160,63 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                 fontFamily: printCssFontFamily,
               }}
             >
+              {/* Positioned Real Code 128B Barcode (Vertical / Horizontal / Manual X-Y / Every Page) */}
+              {(() => {
+                const bcCfg = barcodeCfg;
+                if (
+                  pageConfig.showQRCode === false ||
+                  bcCfg.enabled === false ||
+                  bcCfg.reportPlacement === 'below-doctor' ||
+                  (bcCfg.pagesMode !== 'every-page' && !isFirstPage)
+                ) {
+                  return null;
+                }
+                const pageWmm =
+                  pageConfig.pageSize === 'A5'
+                    ? pageConfig.orientation === 'Landscape' ? 210 : 148
+                    : pageConfig.orientation === 'Landscape' ? 297 : 210;
+                const pageHmm =
+                  pageConfig.pageSize === 'A5'
+                    ? pageConfig.orientation === 'Landscape' ? 148 : 210
+                    : pageConfig.orientation === 'Landscape' ? 210 : 297;
+                const coords = resolveBarcodeCoordsMm({
+                  pageWidthMm: pageWmm,
+                  pageHeightMm: pageHmm,
+                  config: bcCfg,
+                });
+                const bc = resolveBarcodeValue(
+                  patient,
+                  report.billing?.billNumber,
+                  pageConfig.barcodeValueSource || 'pid',
+                  { labName: settings.labName, customBarcode: report.customBarcode }
+                );
+                return (
+                  <div
+                    className="absolute pointer-events-none select-none z-10"
+                    style={{
+                      left: `${(coords.xMm / pageWmm) * 100}%`,
+                      top: `${(coords.yMm / pageHmm) * 100}%`,
+                    }}
+                  >
+                    <BarcodeSvg
+                      value={bc.value}
+                      label={
+                        pageConfig.showBarcodeLabel === false || !bcCfg.showTextLabel
+                          ? undefined
+                          : bc.labelPrefix
+                      }
+                      orientation={coords.orientation}
+                      color={bcCfg.barColor}
+                      shapeStyle={bcCfg.shapeStyle}
+                      quietZoneModules={bcCfg.quietZoneModules}
+                      widthPx={Math.round((coords.orientation === 'vertical' ? coords.heightMm : coords.widthMm) * 3.1)}
+                      heightPx={Math.round(Math.max(18, (bcCfg.barHeightMm || 9) * (bcCfg.scale || 1) * 2.4))}
+                      size={pageConfig.reportBarcodeScale || 'large'}
+                    />
+                  </div>
+                );
+              })()}
+
               {/* Top-Right Print Page Number when selected */}
               {pageConfig.showPageNumbers !== false && pageConfig.pageNumberPosition === 'top-right' && (
                 <div className="text-right text-[9.5pt] font-mono font-bold text-[#111827] mb-1">
@@ -2233,74 +2313,112 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                 </div>
               )}
 
-              {/* Patient Demographic Block */}
-              {showPatientHeader && (
-                <div className="py-1.5 mb-1.5 text-[10pt] leading-snug text-black break-inside-avoid grid grid-cols-[minmax(0,1fr)_auto] gap-x-6 items-start">
-                  <div className="space-y-1 min-w-0">
-                    <div className="break-words">
-                      <span className="text-[#111827] font-semibold">Patient Name: </span>
-                      <span className="font-bold text-black">{capitalizeProperly(patient.fullName || '-')}</span>
-                    </div>
-                    <div className="break-words">
-                      <span className="text-[#111827] font-semibold">Ref. Doctor: </span>
-                      <span className="font-bold text-black">
-                        {capitalizeProperly(
-                          localizeText(patient.referringDoctor || 'Self', language, 'Self') || 'Self'
-                        )}
-                      </span>
-                    </div>
-                    {pageConfig.showQRCode !== false && (() => {
-                      const bc = resolveBarcodeValue(patient, report.billing?.billNumber, pageConfig.barcodeValueSource || 'pid');
-                      return (
-                        <div className="pt-0.5">
-                          <BarcodeSvg
-                            value={bc.value}
-                            label={pageConfig.showBarcodeLabel === false ? undefined : bc.labelPrefix}
-                            size={pageConfig.reportBarcodeScale || 'large'}
-                          />
-                        </div>
-                      );
-                    })()}
-                  </div>
-
-                  <div className="space-y-1 text-left whitespace-nowrap">
-                    <div>
-                      <span className="text-[#111827] font-semibold">Patient ID: </span>
-                      <span className="font-bold text-black">#{patient.patientId}</span>
-                    </div>
-                    <div>
-                      <span className="text-[#111827] font-semibold">Date: </span>
-                      <span className="font-bold text-black">{patient.reportDate || patient.sampleCollectionDate}</span>
-                    </div>
-                    <div>
-                      <span className="text-[#111827] font-semibold">Age / Sex: </span>
-                      <span className="font-bold text-black">
-                        {patient.age} {patient.ageUnit === 'years' ? 'Yrs' : patient.ageUnit} / {patient.gender}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {/* 4-Column Results Table + Inline Per-Row ↑ / ↓ Page Shift Buttons */}
+              {/* Patient Demographic Block + 4-Column Results Table (aligned to Unit + Reference columns) */}
               {(() => {
-                const rawName = pageConfig.testNameColWidthPct || 27;
-                const rawRes = pageConfig.resultColWidthPct || 29;
-                const rawUnit = pageConfig.unitColWidthPct || 11;
-                const rawRange = pageConfig.rangeColWidthPct || 33;
-                const isLegacyCramped =
-                  rawName === 42 && rawRes === 16 && rawUnit === 15 && rawRange === 27;
-                const wName = isLegacyCramped ? 27 : rawName;
-                const wRes = isLegacyCramped ? 29 : rawRes;
-                const wUnit = isLegacyCramped ? 11 : rawUnit;
-                const wRange = isLegacyCramped ? 33 : rawRange;
+                const rawName = pageConfig.testNameColWidthPct || 25;
+                const rawRes = pageConfig.resultColWidthPct || 25;
+                const rawUnit = pageConfig.unitColWidthPct || 12;
+                const rawRange = pageConfig.rangeColWidthPct || 38;
+                const isPrevDefault =
+                  (rawName === 42 && rawRes === 16 && rawUnit === 15 && rawRange === 27) ||
+                  (rawName === 27 && rawRes === 29 && rawUnit === 11 && rawRange === 33);
+                const wName = isPrevDefault ? 25 : rawName;
+                const wRes = isPrevDefault ? 25 : rawRes;
+                const wUnit = isPrevDefault ? 12 : rawUnit;
+                const wRange = isPrevDefault ? 38 : rawRange;
                 const wSum = Math.max(1, wName + wRes + wUnit + wRange);
                 const pctName = Math.round((wName / wSum) * 100);
                 const pctRes = Math.round((wRes / wSum) * 100);
                 const pctUnit = Math.round((wUnit / wSum) * 100);
                 const pctRange = Math.max(20, 100 - pctName - pctRes - pctUnit);
+                const demoLeftPct = Math.min(68, Math.max(48, pctName + pctRes));
+                const demoRightPct = 100 - demoLeftPct;
+                const outerArrowRailOffset =
+                  pageConfig.pageSize === 'A5'
+                    ? 'left-[calc(100%+24px)]'
+                    : pageConfig.orientation === 'Landscape'
+                    ? 'left-[calc(100%+28px)] sm:left-[calc(100%+32px)]'
+                    : 'left-[calc(100%+28px)] sm:left-[calc(100%+36px)]';
 
                 return (
+                  <>
+                    {showPatientHeader && (
+                      <div
+                        className="py-1.5 mb-1.5 text-[10pt] leading-snug text-black break-inside-avoid grid items-start"
+                        style={{ gridTemplateColumns: `${demoLeftPct}% ${demoRightPct}%` }}
+                      >
+                        <div className="space-y-1 min-w-0 pr-3">
+                          <div className="break-words">
+                            <span className="text-[#111827] font-semibold">Patient Name: </span>
+                            <span className="font-bold text-black">{capitalizeProperly(patient.fullName || '-')}</span>
+                          </div>
+                          <div className="break-words">
+                            <span className="text-[#111827] font-semibold">Ref. Doctor: </span>
+                            <span className="font-bold text-black">
+                              {capitalizeProperly(
+                                localizeText(patient.referringDoctor || 'Self', language, 'Self') || 'Self'
+                              )}
+                            </span>
+                          </div>
+                          {(() => {
+                            const bcCfg = barcodeCfg;
+                            if (
+                              pageConfig.showQRCode === false ||
+                              bcCfg.enabled === false ||
+                              bcCfg.reportPlacement !== 'below-doctor' ||
+                              (bcCfg.pagesMode !== 'every-page' && !isFirstPage)
+                            ) {
+                              return null;
+                            }
+                            const bc = resolveBarcodeValue(
+                              patient,
+                              report.billing?.billNumber,
+                              pageConfig.barcodeValueSource || 'pid',
+                              { labName: settings.labName, customBarcode: report.customBarcode }
+                            );
+                            return (
+                              <div className="pt-1">
+                                <BarcodeSvg
+                                  value={bc.value}
+                                  label={
+                                    pageConfig.showBarcodeLabel === false || !bcCfg.showTextLabel
+                                      ? undefined
+                                      : bc.labelPrefix
+                                  }
+                                  size={pageConfig.reportBarcodeScale || 'large'}
+                                  orientation={bcCfg.orientation}
+                                  color={bcCfg.barColor}
+                                  shapeStyle={bcCfg.shapeStyle}
+                                  quietZoneModules={bcCfg.quietZoneModules}
+                                />
+                              </div>
+                            );
+                          })()}
+                        </div>
+
+                        <div className="space-y-1 text-left pl-1 min-w-0">
+                          <div className="break-words">
+                            <span className="text-[#111827] font-semibold">Patient ID: </span>
+                            <span className="font-bold text-black">#{patient.patientId}</span>
+                          </div>
+                          <div className="break-words">
+                            <span className="text-[#111827] font-semibold">Date: </span>
+                            <span className="font-bold text-black">
+                              {formatDisplayDate(
+                                patient.reportDate || patient.sampleCollectionDate,
+                                settings.dateFormat || 'DD-MM-YYYY'
+                              )}
+                            </span>
+                          </div>
+                          <div className="break-words">
+                            <span className="text-[#111827] font-semibold">Age / Sex: </span>
+                            <span className="font-bold text-black">
+                              {patient.age} {patient.ageUnit === 'years' ? 'Yrs' : patient.ageUnit} / {patient.gender}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    )}
                   <div className="mb-3">
                     <table
                       className="w-full text-left border-collapse table-fixed"
@@ -2318,7 +2436,7 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                             Unit
                           </th>
                           <th style={{ width: `${pctRange}%` }} className="py-1.5 px-1">
-                            Biological Reference Range
+                            Reference Range
                           </th>
                         </tr>
                       </thead>
@@ -2494,26 +2612,29 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                                       <td
                                         className={`${
                                           page.isTightened ? 'py-[1px]' : 'py-0.5'
-                                        } px-1 align-top font-normal text-black break-words`}
+                                        } px-1 align-top font-normal text-black break-words relative`}
                                       >
-                                        <div className="flex items-start justify-between gap-1">
-                                          <span
-                                            className={`flex-1 min-w-0 ${
-                                              !(test.normalRangeBlank || master?.normalRangeBlank) &&
-                                              displayRange &&
-                                              !displayRange.includes('\n') &&
-                                              displayRange.trim().length <= 30 &&
-                                              pageConfig.pageSize !== 'A5'
-                                                ? 'whitespace-nowrap'
-                                                : 'whitespace-pre-wrap break-words'
-                                            }`}
-                                          >
-                                            {test.normalRangeBlank || master?.normalRangeBlank
-                                              ? ''
-                                              : displayRange || '-'}
-                                          </span>
-                                          {activeResults.length > 1 && (
-                                            <span className="no-print print:hidden inline-flex items-center gap-0.5 shrink-0 opacity-75 group-hover:opacity-100">
+                                        <span
+                                          className={`block ${
+                                            !(test.normalRangeBlank || master?.normalRangeBlank) &&
+                                            displayRange &&
+                                            !displayRange.includes('\n') &&
+                                            displayRange.trim().length <= 16 &&
+                                            pageConfig.pageSize !== 'A5'
+                                              ? 'whitespace-nowrap'
+                                              : 'whitespace-pre-wrap break-words'
+                                          }`}
+                                        >
+                                          {test.normalRangeBlank || master?.normalRangeBlank
+                                            ? ''
+                                            : displayRange || '-'}
+                                        </span>
+                                        {/* LOCKED CORE RULE: Blue ↑ / Yellow ↓ shift buttons live strictly OUTSIDE the A4/A5 paper sheet */}
+                                        {REPORT_UI_CORE_RULES.SHIFT_ARROWS_ALWAYS_VISIBLE_ON_SCREEN &&
+                                          activeResults.length > 1 && (
+                                            <span
+                                              className={`no-print print:hidden absolute top-0 ${outerArrowRailOffset} inline-flex items-center gap-0.5 shrink-0 px-1 py-0.5 rounded bg-[#F8FAFC] border border-[#CBD5E1] shadow-sm z-20`}
+                                            >
                                               {page.pageNumber > 1 && (
                                                 <button
                                                   type="button"
@@ -2523,9 +2644,9 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                                                       ? 'ही चाचणी मागील पेजवर न्या (Move to Previous Page)'
                                                       : 'Move test to previous page'
                                                   }
-                                                  className="px-1 py-0.5 text-[10px] leading-none rounded bg-[#E0F2FE] hover:bg-[#0284C7] hover:text-white text-[#0369A1] border border-[#7DD3FC] font-bold cursor-pointer"
+                                                  className="px-1.5 py-0.5 text-[10px] leading-none rounded bg-[#E0F2FE] hover:bg-[#0284C7] hover:text-white text-[#0369A1] border border-[#7DD3FC] font-bold cursor-pointer"
                                                 >
-                                                  ↑
+                                                  {REPORT_UI_CORE_RULES.BLUE_UP_LABEL}
                                                 </button>
                                               )}
                                               <button
@@ -2536,13 +2657,12 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                                                     ? 'ही चाचणी पुढील पेजवर न्या (Move to Next Page)'
                                                     : 'Move test to next page'
                                                 }
-                                                className="px-1 py-0.5 text-[10px] leading-none rounded bg-[#FEF3C7] hover:bg-[#D97706] hover:text-white text-[#92400E] border border-[#FCD34D] font-bold cursor-pointer"
+                                                className="px-1.5 py-0.5 text-[10px] leading-none rounded bg-[#FEF3C7] hover:bg-[#D97706] hover:text-white text-[#92400E] border border-[#FCD34D] font-bold cursor-pointer"
                                               >
-                                                ↓
+                                                {REPORT_UI_CORE_RULES.YELLOW_DOWN_LABEL}
                                               </button>
                                             </span>
                                           )}
-                                        </div>
                                       </td>
                                     </tr>
                                   </React.Fragment>
@@ -2554,6 +2674,7 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                       </tbody>
                     </table>
                   </div>
+                  </>
                 );
               })()}
 

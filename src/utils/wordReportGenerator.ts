@@ -31,6 +31,7 @@ import {
 import { parsePatientAgeYears } from './calculator';
 import { PaginatedReportPage } from './reportPagination';
 import {
+  drawCanvasBarcode,
   getHematologySubSectionHeading,
   getPrintFlagSymbol,
   resolveBarcodeValue,
@@ -45,7 +46,12 @@ import {
   dataUrlToUint8Array,
   resolveBillPaymentQrDataUrl,
 } from './billQr';
-import { formatResultMatchingRange } from './numberFormat';
+import { formatResultMatchingRange, normalizeAmountInWords } from './numberFormat';
+import { formatDisplayDate } from './dateFormat';
+import {
+  getStoredBarcodeConfig,
+  renderCode128PngDataUrl,
+} from './barcodeEngine';
 
 function mapDocxFont(fontFamily?: PrintPageSettings['fontFamily']): string {
   switch (fontFamily) {
@@ -86,12 +92,36 @@ const NO_DOCX_BORDERS = {
   right: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
 };
 
+const NO_TABLE_BORDERS = {
+  top: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+  bottom: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+  left: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+  right: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+  insideHorizontal: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+  insideVertical: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+};
+
 const HEADER_RULE_BORDERS = {
   top: { style: BorderStyle.SINGLE, size: 6, color: '000000' },
   bottom: { style: BorderStyle.SINGLE, size: 6, color: '000000' },
   left: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
   right: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
 };
+
+function renderBarcodePngBytes(value: string, label: string): Uint8Array | null {
+  const cfg = getStoredBarcodeConfig();
+  const dataUrl = renderCode128PngDataUrl({
+    value,
+    label: cfg.showTextLabel && label ? label : undefined,
+    orientation: cfg.orientation,
+    color: cfg.barColor || '#000000',
+    barLengthPx: 250,
+    barHeightPx: Math.round(Math.max(24, (cfg.barHeightMm || 9) * 4)),
+    shapeStyle: cfg.shapeStyle,
+    quietZoneModules: cfg.quietZoneModules,
+  });
+  return dataUrl ? dataUrlToUint8Array(dataUrl) : null;
+}
 
 export interface WordReportParams {
   report: PatientLabReport;
@@ -147,20 +177,28 @@ export async function generateWordReportDocx(
   );
   const halfPt = Math.max(16, Math.round(basePt * 2));
   const lineSpacingDocx = Math.max(220, Math.round(Number(pageConfig.lineSpacingRatio || 1.28) * 240));
+  const tableLineTwips = Math.min(lineSpacingDocx, 224);
   const trackingTwips = Math.round(Number(pageConfig.letterSpacingPx || 0) * 20);
   const patientAgeYears = parsePatientAgeYears(patient.age, patient.ageUnit);
   const useShort = settings.useShortTestNames !== false;
-  const wNameRaw = pageConfig.testNameColWidthPct || 27;
-  const wResRaw = pageConfig.resultColWidthPct || 29;
-  const wUnitRaw = pageConfig.unitColWidthPct || 11;
-  const wRangeRaw = pageConfig.rangeColWidthPct || 33;
+  const rawName = pageConfig.testNameColWidthPct || 25;
+  const rawRes = pageConfig.resultColWidthPct || 25;
+  const rawUnit = pageConfig.unitColWidthPct || 12;
+  const rawRange = pageConfig.rangeColWidthPct || 38;
+  const isPrevDefault =
+    (rawName === 42 && rawRes === 16 && rawUnit === 15 && rawRange === 27) ||
+    (rawName === 27 && rawRes === 29 && rawUnit === 11 && rawRange === 33);
+  const wNameRaw = isPrevDefault ? 25 : rawName;
+  const wResRaw = isPrevDefault ? 25 : rawRes;
+  const wUnitRaw = isPrevDefault ? 12 : rawUnit;
+  const wRangeRaw = isPrevDefault ? 38 : rawRange;
   const wSum = Math.max(1, wNameRaw + wResRaw + wUnitRaw + wRangeRaw);
   const pctName = Math.round((wNameRaw / wSum) * 100);
   const pctRes = Math.round((wResRaw / wSum) * 100);
   const pctUnit = Math.round((wUnitRaw / wSum) * 100);
   const pctRange = Math.max(12, 100 - pctName - pctRes - pctUnit);
   const colPcts = [pctName, pctRes, pctUnit, pctRange];
-  const cellPad = { top: 28, bottom: 28, left: 45, right: 45 };
+  const cellPad = { top: 6, bottom: 6, left: 22, right: 22 };
 
   const makeRun = (
     text: string,
@@ -207,7 +245,13 @@ export async function generateWordReportDocx(
     activeSigs[1] ||
     (pageConfig.showPathologist ? { name: pathologistName, designation: pathologistDegree, qualification: '' } : null);
 
-  const bc = resolveBarcodeValue(patient, report.billing?.billNumber, pageConfig.barcodeValueSource || 'pid');
+  const barcodeCfg = getStoredBarcodeConfig();
+  const bc = resolveBarcodeValue(
+    patient,
+    report.billing?.billNumber,
+    pageConfig.barcodeValueSource || 'pid',
+    { labName: settings.labName, customBarcode: report.customBarcode }
+  );
   const children: (Paragraph | Table)[] = [];
 
   resolvedPages.forEach((pg, pageIdx) => {
@@ -284,26 +328,36 @@ export async function generateWordReportDocx(
     }
 
     if (showPatientBlock) {
+      const barcodePngBytes =
+        pageConfig.showQRCode !== false
+          ? renderBarcodePngBytes(
+              bc.value,
+              pageConfig.showBarcodeLabel === false ? '' : bc.labelPrefix
+            )
+          : null;
+      const demoLeftPct = Math.min(68, Math.max(48, pctName + pctRes));
+      const demoRightPct = 100 - demoLeftPct;
       const demoTable = new Table({
         width: { size: 100, type: WidthType.PERCENTAGE },
         layout: TableLayoutType.FIXED,
+        borders: NO_TABLE_BORDERS,
         rows: [
           new TableRow({
             children: [
               new TableCell({
-                width: { size: 62, type: WidthType.PERCENTAGE },
+                width: { size: demoLeftPct, type: WidthType.PERCENTAGE },
                 borders: NO_DOCX_BORDERS,
-                margins: { top: 30, bottom: 30, left: 0, right: 80 },
+                margins: { top: 12, bottom: 12, left: 0, right: 60 },
                 children: [
                   new Paragraph({
-                    spacing: { after: 35, line: lineSpacingDocx },
+                    spacing: { before: 0, after: 18, line: tableLineTwips },
                     children: [
                       makeRun('Patient Name: ', { bold: false, color: '111827' }),
                       makeRun(capitalizeProperly(patient.fullName || '-'), { bold: true }),
                     ],
                   }),
                   new Paragraph({
-                    spacing: { after: 20, line: lineSpacingDocx },
+                    spacing: { before: 0, after: 14, line: tableLineTwips },
                     children: [
                       makeRun('Ref. Doctor: ', { bold: false, color: '111827' }),
                       makeRun(
@@ -312,37 +366,58 @@ export async function generateWordReportDocx(
                       ),
                     ],
                   }),
-                  ...(pageConfig.showQRCode !== false && pageConfig.showBarcodeLabel !== false
-                    ? [
-                        new Paragraph({
-                          spacing: { before: 20, after: 10 },
-                          children: [makeRun(`Tracking Ref: ${bc.labelPrefix}`, { bold: true, size: halfPt - 2 })],
-                        }),
-                      ]
+                  ...(pageConfig.showQRCode !== false && barcodeCfg.enabled !== false
+                    ? barcodePngBytes
+                      ? [
+                          new Paragraph({
+                            spacing: { before: 18, after: 8 },
+                            children: [
+                              new ImageRun({
+                                type: 'png',
+                                data: barcodePngBytes,
+                                transformation:
+                                  barcodeCfg.orientation === 'vertical'
+                                    ? { width: 42, height: 118 }
+                                    : { width: 155, height: pageConfig.showBarcodeLabel === false || !barcodeCfg.showTextLabel ? 30 : 44 },
+                              }),
+                            ],
+                          }),
+                        ]
+                      : pageConfig.showBarcodeLabel !== false
+                      ? [
+                          new Paragraph({
+                            spacing: { before: 12, after: 8 },
+                            children: [makeRun(`Tracking Ref: ${bc.labelPrefix}`, { bold: true, size: halfPt - 2 })],
+                          }),
+                        ]
+                      : []
                     : []),
                 ],
               }),
               new TableCell({
-                width: { size: 38, type: WidthType.PERCENTAGE },
+                width: { size: demoRightPct, type: WidthType.PERCENTAGE },
                 borders: NO_DOCX_BORDERS,
-                margins: { top: 30, bottom: 30, left: 80, right: 0 },
+                margins: { top: 12, bottom: 12, left: 12, right: 0 },
                 children: [
                   new Paragraph({
-                    spacing: { after: 35, line: lineSpacingDocx },
+                    spacing: { before: 0, after: 18, line: tableLineTwips },
                     children: [
                       makeRun('Patient ID: ', { bold: false, color: '111827' }),
                       makeRun(`#${patient.patientId || '1'}`, { bold: true }),
                     ],
                   }),
                   new Paragraph({
-                    spacing: { after: 35, line: lineSpacingDocx },
+                    spacing: { before: 0, after: 18, line: tableLineTwips },
                     children: [
                       makeRun('Date: ', { bold: false, color: '111827' }),
-                      makeRun(patient.reportDate || patient.sampleCollectionDate || '-', { bold: true }),
+                      makeRun(
+                        formatDisplayDate(patient.reportDate || patient.sampleCollectionDate || '-', settings.dateFormat || 'DD-MM-YYYY'),
+                        { bold: true }
+                      ),
                     ],
                   }),
                   new Paragraph({
-                    spacing: { after: 20, line: lineSpacingDocx },
+                    spacing: { before: 0, after: 10, line: tableLineTwips },
                     children: [
                       makeRun('Age / Sex: ', { bold: false, color: '111827' }),
                       makeRun(`${patient.age || '-'} ${patient.ageUnit === 'years' ? 'Yrs' : patient.ageUnit} / ${patient.gender}`, {
@@ -357,7 +432,34 @@ export async function generateWordReportDocx(
         ],
       });
       children.push(demoTable);
-      children.push(new Paragraph({ spacing: { after: 55 }, children: [] }));
+      children.push(new Paragraph({ spacing: { before: 0, after: 28 }, children: [] }));
+    } else if (
+      pageConfig.showQRCode !== false &&
+      barcodeCfg.enabled !== false &&
+      barcodeCfg.pagesMode === 'every-page'
+    ) {
+      const contBarcodePng = renderBarcodePngBytes(
+        bc.value,
+        pageConfig.showBarcodeLabel === false || !barcodeCfg.showTextLabel ? '' : bc.labelPrefix
+      );
+      if (contBarcodePng) {
+        children.push(
+          new Paragraph({
+            alignment: AlignmentType.RIGHT,
+            spacing: { before: 0, after: 24 },
+            children: [
+              new ImageRun({
+                type: 'png',
+                data: contBarcodePng,
+                transformation:
+                  barcodeCfg.orientation === 'vertical'
+                    ? { width: 32, height: 88 }
+                    : { width: 132, height: pageConfig.showBarcodeLabel === false || !barcodeCfg.showTextLabel ? 24 : 34 },
+              }),
+            ],
+          })
+        );
+      }
     }
 
     const catsLower = pg.profiles.map((p) => String(p.category || '').toLowerCase());
@@ -376,15 +478,15 @@ export async function generateWordReportDocx(
     const tableRows: TableRow[] = [
       new TableRow({
         tableHeader: true,
-        children: ['Test Description', 'Result', 'Unit', 'Biological Reference Range'].map((hdr, idx) => (
+        children: ['Test Description', 'Result', 'Unit', 'Reference Range'].map((hdr, idx) => (
           new TableCell({
             width: { size: colPcts[idx], type: WidthType.PERCENTAGE },
             borders: HEADER_RULE_BORDERS,
-            margins: { top: 65, bottom: 65, left: 45, right: 45 },
+            margins: { top: 38, bottom: 38, left: 22, right: 22 },
             children: [
               new Paragraph({
                 alignment: AlignmentType.LEFT,
-                spacing: { before: 10, after: 10 },
+                spacing: { before: 0, after: 0, line: tableLineTwips },
                 children: [makeRun(hdr, { bold: true, size: halfPt })],
               }),
             ],
@@ -396,11 +498,11 @@ export async function generateWordReportDocx(
           new TableCell({
             columnSpan: 4,
             borders: NO_DOCX_BORDERS,
-            margins: { top: 90, bottom: 50, left: 45, right: 45 },
+            margins: { top: 38, bottom: 16, left: 22, right: 22 },
             children: [
               new Paragraph({
                 alignment: AlignmentType.CENTER,
-                spacing: { before: 40, after: 20 },
+                spacing: { before: 0, after: 0, line: tableLineTwips },
                 children: [makeRun(reportBanner, { bold: true, size: halfPt + 1, underline: true })],
               }),
             ],
@@ -417,10 +519,10 @@ export async function generateWordReportDocx(
             new TableCell({
               columnSpan: 4,
               borders: NO_DOCX_BORDERS,
-              margins: { top: 75, bottom: 25, left: 45, right: 45 },
+              margins: { top: 32, bottom: 10, left: 22, right: 22 },
               children: [
                 new Paragraph({
-                  spacing: { before: 20, after: 10 },
+                  spacing: { before: 0, after: 0, line: tableLineTwips },
                   children: [makeRun(cleanCat, { bold: true, size: halfPt, underline: true })],
                 }),
               ],
@@ -443,10 +545,10 @@ export async function generateWordReportDocx(
                 new TableCell({
                   columnSpan: 4,
                   borders: NO_DOCX_BORDERS,
-                  margins: { top: 55, bottom: 20, left: 45, right: 45 },
+                  margins: { top: 22, bottom: 6, left: 22, right: 22 },
                   children: [
                     new Paragraph({
-                      spacing: { before: 15, after: 10 },
+                      spacing: { before: 0, after: 0, line: tableLineTwips },
                       children: [makeRun(subHead, { bold: true, size: halfPt - 1, underline: true })],
                     }),
                   ],
@@ -468,14 +570,14 @@ export async function generateWordReportDocx(
 
         const nameParagraphs = [
           new Paragraph({
-            spacing: { line: lineSpacingDocx },
+            spacing: { before: 0, after: 0, line: tableLineTwips },
             children: [makeRun(dispName, { bold: isAdded })],
           }),
         ];
         if (pageConfig.showTestNotes && item.customNote?.trim() && !item.customNote.includes('ऑटो-कॅल्क्युलेटेड')) {
           nameParagraphs.push(
             new Paragraph({
-              spacing: { line: lineSpacingDocx },
+              spacing: { before: 0, after: 0, line: tableLineTwips },
               children: [makeRun(`Note: ${capitalizeProperly(item.customNote.trim())}`, { size: halfPt - 2, color: '111827' })],
             })
           );
@@ -497,7 +599,7 @@ export async function generateWordReportDocx(
                 margins: cellPad,
                 children: [
                   new Paragraph({
-                    spacing: { line: lineSpacingDocx },
+                    spacing: { before: 0, after: 0, line: tableLineTwips },
                     children: [
                       makeRun(
                         `${
@@ -516,7 +618,7 @@ export async function generateWordReportDocx(
                 width: { size: colPcts[2], type: WidthType.PERCENTAGE },
                 borders: NO_DOCX_BORDERS,
                 margins: cellPad,
-                children: [new Paragraph({ spacing: { line: lineSpacingDocx }, children: [makeRun(unitStr, { color: '111827' })] })],
+                children: [new Paragraph({ spacing: { before: 0, after: 0, line: tableLineTwips }, children: [makeRun(unitStr, { color: '111827' })] })],
               }),
               new TableCell({
                 width: { size: colPcts[3], type: WidthType.PERCENTAGE },
@@ -524,7 +626,7 @@ export async function generateWordReportDocx(
                 margins: cellPad,
                 children: [
                   new Paragraph({
-                    spacing: { line: lineSpacingDocx },
+                    spacing: { before: 0, after: 0, line: tableLineTwips },
                     children: [
                       makeRun(item.normalRangeBlank || master?.normalRangeBlank ? '' : displayRange || '-'),
                     ],
@@ -541,6 +643,7 @@ export async function generateWordReportDocx(
       new Table({
         width: { size: 100, type: WidthType.PERCENTAGE },
         layout: TableLayoutType.FIXED,
+        borders: NO_TABLE_BORDERS,
         rows: tableRows,
       })
     );
@@ -589,7 +692,7 @@ export async function generateWordReportDocx(
 
     children.push(
       new Paragraph({
-        spacing: { before: 220, after: 60 },
+        spacing: { before: 90, after: 30 },
         border:
           pageConfig.showFooterDivider === false
             ? undefined
@@ -597,79 +700,86 @@ export async function generateWordReportDocx(
         children: [],
       })
     );
-    children.push(
-      new Table({
-        width: { size: 100, type: WidthType.PERCENTAGE },
-        layout: TableLayoutType.FIXED,
-        rows: [
-          new TableRow({
-            children: [
-              new TableCell({
-                width: { size: 50, type: WidthType.PERCENTAGE },
-                borders: NO_DOCX_BORDERS,
-                margins: { top: 40, bottom: 20, left: 0, right: 80 },
-                children: leftSig
-                  ? [
-                      new Paragraph({
-                        spacing: { after: 30 },
-                        children: [makeRun(leaveBlankSignature ? '_____________________' : `[${leftSig.name}]`, { italics: true })],
-                      }),
-                      new Paragraph({ children: [makeRun(leftSig.name, { bold: true })] }),
-                      new Paragraph({
-                        children: [
-                          makeRun(`${leftSig.designation || ''} ${leftSig.qualification ? `(${leftSig.qualification})` : ''}`.trim(), {
-                            size: halfPt - 2,
-                          }),
-                        ],
-                      }),
-                    ]
-                  : [new Paragraph({ children: [] })],
-              }),
-              new TableCell({
-                width: { size: 50, type: WidthType.PERCENTAGE },
-                borders: NO_DOCX_BORDERS,
-                margins: { top: 40, bottom: 20, left: 80, right: 0 },
-                children: rightSig
-                  ? [
-                      new Paragraph({
-                        alignment: AlignmentType.RIGHT,
-                        spacing: { after: 30 },
-                        children: [makeRun(leaveBlankSignature ? '_____________________' : `[${rightSig.name}]`, { italics: true })],
-                      }),
-                      new Paragraph({ alignment: AlignmentType.RIGHT, children: [makeRun(rightSig.name, { bold: true })] }),
-                      new Paragraph({
-                        alignment: AlignmentType.RIGHT,
-                        children: [
-                          makeRun(
-                            `${rightSig.designation || ''} ${rightSig.qualification ? `(${rightSig.qualification})` : ''}`.trim(),
-                            { size: halfPt - 2 }
-                          ),
-                        ],
-                      }),
-                    ]
-                  : [new Paragraph({ children: [] })],
-              }),
-            ],
-          }),
-        ],
-      })
-    );
+    if (leftSig || rightSig) {
+      children.push(
+        new Table({
+          width: { size: 100, type: WidthType.PERCENTAGE },
+          layout: TableLayoutType.FIXED,
+          borders: NO_TABLE_BORDERS,
+          rows: [
+            new TableRow({
+              children: [
+                new TableCell({
+                  width: { size: 50, type: WidthType.PERCENTAGE },
+                  borders: NO_DOCX_BORDERS,
+                  margins: { top: 20, bottom: 10, left: 0, right: 80 },
+                  children: leftSig
+                    ? [
+                        new Paragraph({
+                          spacing: { before: 0, after: 20 },
+                          children: [makeRun(leaveBlankSignature ? '_____________________' : `[${leftSig.name}]`, { italics: true })],
+                        }),
+                        new Paragraph({ spacing: { before: 0, after: 0 }, children: [makeRun(leftSig.name, { bold: true })] }),
+                        new Paragraph({
+                          spacing: { before: 0, after: 0 },
+                          children: [
+                            makeRun(`${leftSig.designation || ''} ${leftSig.qualification ? `(${leftSig.qualification})` : ''}`.trim(), {
+                              size: halfPt - 2,
+                            }),
+                          ],
+                        }),
+                      ]
+                    : [new Paragraph({ spacing: { before: 0, after: 0 }, children: [] })],
+                }),
+                new TableCell({
+                  width: { size: 50, type: WidthType.PERCENTAGE },
+                  borders: NO_DOCX_BORDERS,
+                  margins: { top: 20, bottom: 10, left: 80, right: 0 },
+                  children: rightSig
+                    ? [
+                        new Paragraph({
+                          alignment: AlignmentType.RIGHT,
+                          spacing: { before: 0, after: 20 },
+                          children: [makeRun(leaveBlankSignature ? '_____________________' : `[${rightSig.name}]`, { italics: true })],
+                        }),
+                        new Paragraph({
+                          alignment: AlignmentType.RIGHT,
+                          spacing: { before: 0, after: 0 },
+                          children: [makeRun(rightSig.name, { bold: true })],
+                        }),
+                        new Paragraph({
+                          alignment: AlignmentType.RIGHT,
+                          spacing: { before: 0, after: 0 },
+                          children: [
+                            makeRun(
+                              `${rightSig.designation || ''} ${rightSig.qualification ? `(${rightSig.qualification})` : ''}`.trim(),
+                              { size: halfPt - 2 }
+                            ),
+                          ],
+                        }),
+                      ]
+                    : [new Paragraph({ spacing: { before: 0, after: 0 }, children: [] })],
+                }),
+              ],
+            }),
+          ],
+        })
+      );
+    }
+    if (pageConfig.showPageNumbers !== false) {
+      children.push(
+        new Paragraph({
+          alignment: pageConfig.pageNumberPosition === 'bottom-right' ? AlignmentType.RIGHT : AlignmentType.CENTER,
+          spacing: { before: 50, after: 0 },
+          children: [
+            makeRun(`Page ${pageIdx + 1} of ${resolvedPages.length}`, { bold: true, size: halfPt - 2 }),
+          ],
+        })
+      );
+    }
   });
 
   const footerChildren: Paragraph[] = [];
-  if (pageConfig.showPageNumbers !== false) {
-    footerChildren.push(
-      new Paragraph({
-        alignment: pageConfig.pageNumberPosition === 'bottom-right' ? AlignmentType.RIGHT : AlignmentType.CENTER,
-        children: [
-          makeRun('Page ', { bold: true, size: halfPt - 2 }),
-          new TextRun({ children: [PageNumber.CURRENT], bold: true, size: halfPt - 2, font: fontName }),
-          makeRun(' of ', { bold: true, size: halfPt - 2 }),
-          new TextRun({ children: [PageNumber.TOTAL_PAGES], bold: true, size: halfPt - 2, font: fontName }),
-        ],
-      })
-    );
-  }
   if (pageConfig.showDisclaimer) {
     footerChildren.push(
       new Paragraph({
@@ -696,10 +806,10 @@ export async function generateWordReportDocx(
               ...(isLandscape ? { orientation: PageOrientation.LANDSCAPE } : {}),
             },
             margin: {
-              top: Math.round((pageConfig.marginTopMm || 10) * 56.7),
-              bottom: Math.round((pageConfig.marginBottomMm || 10) * 56.7),
-              left: Math.round((pageConfig.marginLeftMm || 10) * 56.7),
-              right: Math.round((pageConfig.marginRightMm || 10) * 56.7),
+              top: Math.round(Math.max(9, pageConfig.marginTopMm || 10) * 56.7),
+              bottom: Math.round(Math.max(9, pageConfig.marginBottomMm || 10) * 56.7),
+              left: Math.round(Math.max(12, pageConfig.marginLeftMm || 12) * 56.7),
+              right: Math.round(Math.max(12, pageConfig.marginRightMm || 12) * 56.7),
             },
           },
         },
@@ -1206,6 +1316,8 @@ export async function generateWordBillDocx(params: {
       ? [
           new Table({
             width: { size: 100, type: WidthType.PERCENTAGE },
+            layout: TableLayoutType.FIXED,
+            borders: NO_TABLE_BORDERS,
             rows: [
               new TableRow({
                 children: [
@@ -1276,6 +1388,8 @@ export async function generateWordBillDocx(params: {
                           children: [
                             new Table({
                               width: { size: 100, type: WidthType.PERCENTAGE },
+                              layout: TableLayoutType.FIXED,
+                              borders: NO_TABLE_BORDERS,
                               rows: [
                                 new TableRow({
                                   children: [
@@ -1318,7 +1432,7 @@ export async function generateWordBillDocx(params: {
                                           alignment: AlignmentType.RIGHT,
                                           children: [
                                             new TextRun({
-                                              text: `Date: ${invoice.billDate || patient.reportDate || '-'}`,
+                                              text: `Date: ${formatDisplayDate(invoice.billDate || patient.reportDate || '-', settings.dateFormat || 'DD-MM-YYYY')}`,
                                               size: Math.max(7, halfPt - 2),
                                               font: fontName,
                                             }),
@@ -1345,7 +1459,7 @@ export async function generateWordBillDocx(params: {
             children: showBillBox
               ? [
                   new TextRun({
-                    text: `${settings.enableGst ? 'TAX BILL / RECEIPT' : 'BILL / RECEIPT'} — #${invoice.billNumber} (${invoice.billDate || patient.reportDate || '-'})`,
+                    text: `${settings.enableGst ? 'TAX BILL / RECEIPT' : 'BILL / RECEIPT'} — #${invoice.billNumber} (${formatDisplayDate(invoice.billDate || patient.reportDate || '-', settings.dateFormat || 'DD-MM-YYYY')})`,
                     bold: true,
                     size: halfPt,
                     font: fontName,
@@ -1419,29 +1533,44 @@ export async function generateWordBillDocx(params: {
     new Paragraph({ spacing: { after: 80 }, children: [] }),
     new Table({
       width: { size: 100, type: WidthType.PERCENTAGE },
+      layout: TableLayoutType.FIXED,
+      borders: NO_TABLE_BORDERS,
       rows: [
         new TableRow({
           children: [
             new TableCell({
               width: { size: 54, type: WidthType.PERCENTAGE },
               borders: noCellBorders,
+              margins: { top: 0, bottom: 0, left: 0, right: 80 },
               children: [
                 ...(showWords
                   ? [
                       new Table({
-                        width: { size: 96, type: WidthType.PERCENTAGE },
+                        width: { size: 100, type: WidthType.PERCENTAGE },
+                        layout: TableLayoutType.FIXED,
+                        borders: NO_TABLE_BORDERS,
                         rows: [
                           new TableRow({
                             children: [
                               new TableCell({
                                 shading: { fill: 'F8FAFC', type: ShadingType.CLEAR, color: 'auto' },
                                 borders: activeBorders(),
+                                margins: { top: 45, bottom: 45, left: 70, right: 70 },
                                 children: [
                                   new Paragraph({
+                                    spacing: { before: 0, after: 15 },
                                     children: [new TextRun({ text: 'AMOUNT IN WORDS:', bold: true, size: Math.max(7, halfPt - 3), font: fontName })],
                                   }),
                                   new Paragraph({
-                                    children: [new TextRun({ text: amountInWords, bold: true, size: Math.max(8, halfPt - 1), font: fontName })],
+                                    spacing: { before: 0, after: 0 },
+                                    children: [
+                                      new TextRun({
+                                        text: normalizeAmountInWords(amountInWords, netPayable),
+                                        bold: true,
+                                        size: Math.max(8, halfPt - 1),
+                                        font: fontName,
+                                      }),
+                                    ],
                                   }),
                                 ],
                               }),
@@ -1516,6 +1645,8 @@ export async function generateWordBillDocx(params: {
       : [
           new Table({
             width: { size: 100, type: WidthType.PERCENTAGE },
+            layout: TableLayoutType.FIXED,
+            borders: NO_TABLE_BORDERS,
             rows: [
               new TableRow({
                 children: [

@@ -27,6 +27,7 @@ export const AUTO_CAPITALIZE_RULE_KEY = 'patholab_autocap_rule_v1';
 export const PERMANENT_NO_AUTO_DELETE_RULE_KEY = 'patholab_rule_no_auto_delete_forever_v1';
 export const PERMANENT_NO_AUTO_DELETE_VALUE = 'NEVER_DELETE_REPORTS_OR_BILLS_FOREVER';
 export const UNLIMITED_SNAPSHOTS_IDB_KEY = 'patholab_unlimited_daily_snapshots_v1';
+export const OFFLINE_ERROR_QUEUE_KEY = 'patholab_offline_error_queue_v1';
 
 export const BASE_STORAGE_KEYS = {
   TESTS: 'patholab_tests_master_v1',
@@ -82,6 +83,9 @@ export const STANDALONE_STORAGE_KEYS = [
   DELETED_DEFAULT_TEST_IDS_KEY,
   AUTO_CAPITALIZE_RULE_KEY,
   PERMANENT_NO_AUTO_DELETE_RULE_KEY,
+  'patholab_barcode_system_config_v1',
+  'patholab_barcode_print_log_v1',
+  OFFLINE_ERROR_QUEUE_KEY,
 ] as const;
 
 export const SHADOW_KEYS: string[] = [
@@ -100,6 +104,8 @@ export const SHADOW_KEYS: string[] = [
   DELETED_DEFAULT_TEST_IDS_KEY,
   AUTO_CAPITALIZE_RULE_KEY,
   PERMANENT_NO_AUTO_DELETE_RULE_KEY,
+  'patholab_barcode_system_config_v1',
+  'patholab_barcode_print_log_v1',
 ];
 
 export const IDB_NAME = 'patholab_idb_backup';

@@ -101,6 +101,8 @@ import { LeftNavPanel, NavModuleId } from './components/LeftNavPanel';
 import { MultiScreenTabs, WorkspaceScreenTab } from './components/MultiScreenTabs';
 import { FastActionToolbar } from './components/FastActionToolbar';
 import { SpellingAssistBar } from './components/SpellingAssistBar';
+import { useBarcodeScanner } from './hooks/useBarcodeScanner';
+import { formatPatientBarcode, getStoredBarcodeConfig } from './utils/barcodeEngine';
 
 const PrintableReport = lazy(() =>
   import('./components/PrintableReport').then((m) => ({ default: m.PrintableReport }))
@@ -149,6 +151,9 @@ const OutsourceTracker = lazy(() =>
 );
 const BillSearchModal = lazy(() =>
   import('./components/BillSearchModal').then((m) => ({ default: m.BillSearchModal }))
+);
+const BarcodeStudioModal = lazy(() =>
+  import('./components/BarcodeStudioModal').then((m) => ({ default: m.BarcodeStudioModal }))
 );
 import {
   Save,
@@ -220,6 +225,9 @@ export default function App() {
   const [showGovernanceModal, setShowGovernanceModal] = useState(false);
   const [governanceInitialTab, setGovernanceInitialTab] = useState<GovernanceTabId>('backup');
   const [showGlobalBillSearch, setShowGlobalBillSearch] = useState(false);
+  const [showBarcodeStudio, setShowBarcodeStudio] = useState(false);
+  const [barcodeStudioTab, setBarcodeStudioTab] = useState<'stickers' | 'design' | 'log' | 'scanner'>('stickers');
+  const [scannerToast, setScannerToast] = useState<{ raw: string; report?: PatientLabReport } | null>(null);
 
   const [printView, setPrintView] = useState<'report' | 'invoice' | null>(null);
   const [reportToPrint, setReportToPrint] = useState<PatientLabReport | null>(null);
@@ -2542,7 +2550,8 @@ export default function App() {
     toggleSplit: () => setIsSplitView((prev) => !prev),
     toggleBillSearch: () => setShowGlobalBillSearch((prev) => !prev),
     closeTopOverlay: () => {
-      if (showGlobalBillSearch) setShowGlobalBillSearch(false);
+      if (showBarcodeStudio) setShowBarcodeStudio(false);
+      else if (showGlobalBillSearch) setShowGlobalBillSearch(false);
       else if (printView) setPrintView(null);
       else if (activeSubWindow) setActiveSubWindow(null);
       else if (showDoctorStatementModal) setShowDoctorStatementModal(false);
@@ -2559,7 +2568,8 @@ export default function App() {
     toggleSplit: () => setIsSplitView((prev) => !prev),
     toggleBillSearch: () => setShowGlobalBillSearch((prev) => !prev),
     closeTopOverlay: () => {
-      if (showGlobalBillSearch) setShowGlobalBillSearch(false);
+      if (showBarcodeStudio) setShowBarcodeStudio(false);
+      else if (showGlobalBillSearch) setShowGlobalBillSearch(false);
       else if (printView) setPrintView(null);
       else if (activeSubWindow) setActiveSubWindow(null);
       else if (showDoctorStatementModal) setShowDoctorStatementModal(false);
@@ -2568,6 +2578,32 @@ export default function App() {
     },
     inPrintView: Boolean(printView),
   };
+
+  useBarcodeScanner((parsed) => {
+    const rawUpper = parsed.raw.trim().toUpperCase();
+    const cfg = getStoredBarcodeConfig();
+    const match = reports.find((rep) => {
+      const customUpper = String(rep.customBarcode || '').trim().toUpperCase();
+      if (customUpper && customUpper === rawUpper) return true;
+      const formatted = formatPatientBarcode({
+        patientId: rep.patient.patientId,
+        dateStr: rep.patient.reportDate || rep.patient.sampleCollectionDate,
+        labName: settings.labName,
+        customBarcode: rep.customBarcode,
+        config: cfg,
+      }).value.toUpperCase();
+      if (formatted === rawUpper || formatted === parsed.normalized.toUpperCase()) return true;
+      if (
+        parsed.pidCandidate &&
+        String(rep.patient.patientId || '').replace(/^#/, '').replace(/^0+/, '') ===
+          parsed.pidCandidate.replace(/^0+/, '')
+      ) {
+        return true;
+      }
+      return false;
+    });
+    setScannerToast({ raw: parsed.raw, report: match });
+  }, !showBarcodeStudio);
 
   useEffect(() => {
     const handleGlobalKeyDown = (e: KeyboardEvent) => {
@@ -3760,6 +3796,10 @@ export default function App() {
           onToggleDesktopView={handleToggleDesktopView}
           onLockScreen={() => setIsScreenLocked(true)}
           onOpenBillSearch={() => setShowGlobalBillSearch(true)}
+          onOpenBarcodeStudio={() => {
+            setBarcodeStudioTab('stickers');
+            setShowBarcodeStudio(true);
+          }}
         />
 
         <div className={`flex-1 flex w-full ${isDesktopView ? 'overflow-hidden min-h-0' : 'overflow-hidden'}`}>
@@ -4297,6 +4337,10 @@ export default function App() {
                         language={language}
                         onOpenGovernance={handleOpenGovernance}
                         onOpenAiAssistant={() => setShowAiAssistantModal(true)}
+                        onOpenBarcodeStudio={(tab) => {
+                          setBarcodeStudioTab(tab || 'stickers');
+                          setShowBarcodeStudio(true);
+                        }}
                         effectiveLayouts={effectiveLayouts}
                         currentTheme={theme}
                         onToggleTheme={handleToggleTheme}
@@ -4475,6 +4519,82 @@ export default function App() {
             currentReportId={reportToPrint?.id || activeReportId}
           />
         </Suspense>
+      )}
+
+      {showBarcodeStudio && (
+        <Suspense fallback={null}>
+          <BarcodeStudioModal
+            isOpen={showBarcodeStudio}
+            onClose={() => setShowBarcodeStudio(false)}
+            language={language}
+            settings={effectiveSettings}
+            reports={reports}
+            initialReport={reportToPrint || reports.find((r) => r.id === activeReportId) || null}
+            initialTab={barcodeStudioTab}
+            onOpenReport={(rep) => {
+              setShowBarcodeStudio(false);
+              handleSelectReportFromHistory(rep, 'report');
+            }}
+            onReportsUpdated={() => {
+              setReports(getStoredReports());
+            }}
+          />
+        </Suspense>
+      )}
+
+      {scannerToast && (
+        <div className="no-print fixed bottom-16 right-4 z-[9999] max-w-sm bg-[#17324D] text-white border-2 border-teal-400 rounded-2xl shadow-2xl p-3.5 space-y-2">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <div className="text-[11px] font-bold uppercase tracking-wide text-teal-300">
+                {isMr ? 'बारकोड स्कॅन झाला' : 'Barcode Scanned'}
+              </div>
+              <div className="font-mono text-sm font-extrabold">{scannerToast.raw}</div>
+              {scannerToast.report ? (
+                <div className="text-xs text-slate-200 mt-0.5">
+                  {scannerToast.report.patient.fullName} · PID #{scannerToast.report.patient.patientId}
+                </div>
+              ) : (
+                <div className="text-xs text-amber-300 mt-0.5">
+                  {isMr ? 'हा बारकोड कोणत्याही रुग्णाशी जुळला नाही.' : 'No matching patient found.'}
+                </div>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setScannerToast(null)}
+              className="text-slate-300 hover:text-white text-xs font-bold px-1.5 py-0.5 cursor-pointer"
+            >
+              ✕
+            </button>
+          </div>
+          <div className="flex items-center gap-2">
+            {scannerToast.report && (
+              <button
+                type="button"
+                onClick={() => {
+                  const rep = scannerToast.report!;
+                  setScannerToast(null);
+                  handleSelectReportFromHistory(rep, 'report');
+                }}
+                className="flex-1 min-h-[34px] px-3 py-1.5 bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-bold rounded-lg cursor-pointer"
+              >
+                {isMr ? 'रिपोर्ट उघडा' : 'Open Report'}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setScannerToast(null);
+                setBarcodeStudioTab('scanner');
+                setShowBarcodeStudio(true);
+              }}
+              className="min-h-[34px] px-3 py-1.5 bg-slate-700 hover:bg-slate-600 text-white text-xs font-bold rounded-lg cursor-pointer"
+            >
+              {isMr ? 'स्कॅनर पॅनेल' : 'Scanner'}
+            </button>
+          </div>
+        </div>
       )}
 
       {Boolean(settings.enableLoginLock && isScreenLocked) && (

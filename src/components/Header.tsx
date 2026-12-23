@@ -20,6 +20,7 @@ import {
   Check,
   Lock,
   Search,
+  ScanLine,
 } from 'lucide-react';
 import { LabSettings } from '../types/pathology';
 import { UserGuideModal } from './UserGuideModal';
@@ -46,6 +47,7 @@ interface HeaderProps {
   onToggleDesktopView?: () => void;
   onLockScreen?: () => void;
   onOpenBillSearch?: () => void;
+  onOpenBarcodeStudio?: () => void;
 }
 
 interface DesktopUpdatePayload {
@@ -85,6 +87,7 @@ export const Header: React.FC<HeaderProps> = ({
   onToggleDesktopView,
   onLockScreen,
   onOpenBillSearch,
+  onOpenBarcodeStudio,
 }) => {
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showSetupMenu, setShowSetupMenu] = useState(false);
@@ -650,6 +653,21 @@ export const Header: React.FC<HeaderProps> = ({
             >
               <Search className="w-3.5 h-3.5 text-teal-100" />
               <span>{isMr ? 'बिल शोधा' : 'Search Bills'}</span>
+            </button>
+          )}
+          {onOpenBarcodeStudio && (
+            <button
+              type="button"
+              onClick={onOpenBarcodeStudio}
+              className="min-h-[34px] flex items-center gap-1.5 px-2.5 py-1 bg-[#1E3F60] hover:bg-[#264F77] text-white text-xs sm:text-sm font-bold rounded-lg border border-[#35618C] shadow-xs transition cursor-pointer whitespace-nowrap"
+              title={
+                isMr
+                  ? 'बारकोड, स्टिकर प्रिंट आणि स्कॅनर स्टुडिओ उघडा'
+                  : 'Open Barcode, Sticker Print & Scanner Studio'
+              }
+            >
+              <ScanLine className="w-3.5 h-3.5 text-teal-300" />
+              <span className="hidden md:inline">{isMr ? 'बारकोड' : 'Barcode'}</span>
             </button>
           )}
           <UserGuideModal language={language} />
