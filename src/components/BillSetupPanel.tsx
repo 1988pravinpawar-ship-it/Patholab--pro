@@ -1130,6 +1130,13 @@ export const BillSetupPanel: React.FC<BillSetupPanelProps> = ({
                       ? 'दोन्ही मोडसाठी: हे नाव बिलाच्या QR कार्डवर ठळक दिसेल व UPI स्कॅन करताना पेमेंट अ‍ॅपमध्येही पाठवले जाईल.'
                       : 'For both modes: shown boldly on the bill QR card & sent to UPI apps on scan.'}
                   </div>
+                  {setup.paymentQrUpiId && !(setup.paymentQrPayeeName || '').trim() && (
+                    <div className="text-[10px] font-bold text-amber-800 bg-amber-50 border border-amber-300 rounded px-1.5 py-0.5 mt-1">
+                      {isMr
+                        ? '⚠ बँक खात्यातील अचूक नाव इथे टाका, म्हणजे स्कॅन केल्यावर ते नाव पेमेंट अ‍ॅपमध्ये दिसेल.'
+                        : '⚠ Enter exact bank account holder name here so UPI apps show it on scan.'}
+                    </div>
+                  )}
                 </div>
               </div>
               <div className="flex flex-wrap gap-3 pt-1">
@@ -1178,30 +1185,54 @@ export const BillSetupPanel: React.FC<BillSetupPanelProps> = ({
                   </span>
                 </label>
               </div>
-              <div className="pt-1">
-                <label className="text-[11px] font-bold text-[#17324D] block mb-1">
-                  {isMr ? 'QR कोणत्या रकमेचा तयार व्हावा? (Amount Rule)' : 'QR Amount Rule'}
+              <div className="pt-1 space-y-1.5">
+                <label className="text-xs font-black text-[#152230] block">
+                  {isMr ? 'QR कोणत्या रकमेचा तयार व्हावा? (थेट बटणाने निवडा)' : 'QR Amount Rule (Choose Directly)'}
                 </label>
-                <select
-                  value={setup.paymentQrAmountBasis || 'net_payable'}
-                  onChange={(e) =>
-                    onChange({
-                      paymentQrAmountBasis: e.target.value as 'net_payable' | 'balance_due',
-                    })
-                  }
-                  className="w-full min-h-[38px] px-2.5 text-xs font-bold border border-blue-300 rounded-lg bg-white text-[#17324D]"
-                >
-                  <option value="net_payable">
-                    {isMr
-                      ? 'Net Payable (एकूण बिल रक्कम) — Paid/Unpaid वर QR, Balance Due वर QR बंद (Recommended)'
-                      : 'Net Payable (Bill Amount) — QR on Paid/Unpaid, NO QR on Partial Balance Due (Recommended)'}
-                  </option>
-                  <option value="balance_due">
-                    {isMr
-                      ? 'Balance Due Only (फक्त बाकी रक्कम) — Paid वर QR बंद, बाकीवर QR चालू'
-                      : 'Balance Due Only — QR only for unpaid balance, NO QR on Paid bills'}
-                  </option>
-                </select>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onChange({
+                        paymentQrAmountBasis: 'net_payable',
+                        showPaymentQr: true,
+                      })
+                    }
+                    className={`pl-btn-tactile min-h-[46px] px-3 py-2 rounded-xl border-2 text-left text-xs font-extrabold transition cursor-pointer ${
+                      (setup.paymentQrAmountBasis || 'net_payable') === 'net_payable'
+                        ? 'bg-[#0F766E] text-white border-[#0A4F49]'
+                        : 'bg-white text-[#152230] border-[#7C8B9E] hover:bg-[#F1F5F9]'
+                    }`}
+                  >
+                    <div className="font-black">
+                      {isMr ? '✓ एकूण बिल रक्कम (Net Payable)' : '✓ Net Payable (Bill Amount)'}
+                    </div>
+                    <div className={`text-[11px] font-semibold mt-0.5 ${(setup.paymentQrAmountBasis || 'net_payable') === 'net_payable' ? 'text-teal-100' : 'text-slate-600'}`}>
+                      {isMr ? 'Paid / Unpaid वर QR चालू (Recommended)' : 'QR on Paid / Unpaid bills (Recommended)'}
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onChange({
+                        paymentQrAmountBasis: 'balance_due',
+                        showPaymentQr: true,
+                      })
+                    }
+                    className={`pl-btn-tactile min-h-[46px] px-3 py-2 rounded-xl border-2 text-left text-xs font-extrabold transition cursor-pointer ${
+                      setup.paymentQrAmountBasis === 'balance_due'
+                        ? 'bg-[#1D4ED8] text-white border-[#1E3A8A]'
+                        : 'bg-white text-[#152230] border-[#7C8B9E] hover:bg-[#F1F5F9]'
+                    }`}
+                  >
+                    <div className="font-black">
+                      {isMr ? '✓ फक्त बाकी रक्कम (Balance Due)' : '✓ Balance Due Only'}
+                    </div>
+                    <div className={`text-[11px] font-semibold mt-0.5 ${setup.paymentQrAmountBasis === 'balance_due' ? 'text-blue-100' : 'text-slate-600'}`}>
+                      {isMr ? 'Paid वर QR बंद, बाकीवर QR चालू' : 'QR only when balance is due'}
+                    </div>
+                  </button>
+                </div>
               </div>
               {/* Clear Marathi + English Guide: How Generated from UPI ID Works */}
               <div className="bg-white/90 border border-blue-200 rounded-lg p-2.5 text-[11px] text-[#1E3A8A] space-y-1 leading-snug">
@@ -1252,14 +1283,16 @@ export const BillSetupPanel: React.FC<BillSetupPanelProps> = ({
 
               <div>
                 <label className="text-[11px] font-bold block mb-1">
-                  {isMr ? `QR साईज (${setup.paymentQrSizeMm ?? 24}mm)` : `QR Size (${setup.paymentQrSizeMm ?? 24}mm)`}
+                  {isMr
+                    ? `QR साईज (${Math.max(setup.paymentQrSizeMm ?? 24, 16)}mm — ऑटो-फिट)`
+                    : `QR Size (${Math.max(setup.paymentQrSizeMm ?? 24, 16)}mm — Auto-fit)`}
                 </label>
                 <input
                   type="range"
-                  min={14}
+                  min={16}
                   max={55}
                   step={1}
-                  value={setup.paymentQrSizeMm ?? 24}
+                  value={Math.max(setup.paymentQrSizeMm ?? 24, 16)}
                   onChange={(e) => onChange({ paymentQrSizeMm: Number(e.target.value) })}
                   className="w-full accent-[#0F766E] cursor-pointer"
                 />

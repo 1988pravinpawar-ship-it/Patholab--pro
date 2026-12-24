@@ -1,5 +1,5 @@
 @echo off
-title PathoLab Pro v4.1.7 - Desktop Setup & Upgrade
+title PathoLab Pro v4.1.9 - Desktop Setup & Upgrade
 cd /d "%~dp0"
 
 set "INSTALL_DIR=%LOCALAPPDATA%\PathoLabPro"
@@ -42,13 +42,13 @@ echo Set oLink = oWS.CreateShortcut(sLinkFile) >> "%VBS%"
 echo oLink.TargetPath = "%LNK_TARGET%" >> "%VBS%"
 if defined LNK_ARGS echo oLink.Arguments = %LNK_ARGS% >> "%VBS%"
 echo oLink.WorkingDirectory = "%INSTALL_DIR%" >> "%VBS%"
-echo oLink.Description = "PathoLab Pro v4.1.7 Desktop" >> "%VBS%"
+echo oLink.Description = "PathoLab Pro v4.1.9 Desktop" >> "%VBS%"
 if exist "%INSTALL_DIR%\icon.ico" echo oLink.IconLocation = "%INSTALL_DIR%\icon.ico, 0" >> "%VBS%"
 echo oLink.Save >> "%VBS%"
 cscript //nologo "%VBS%"
 del "%VBS%" 2>nul
 
-echo PathoLab Pro v4.1.7 installed/updated at %INSTALL_DIR%
+echo PathoLab Pro v4.1.9 installed/updated at %INSTALL_DIR%
 if exist "%TARGET_EXE%" (
     start "" "%TARGET_EXE%"
 ) else (

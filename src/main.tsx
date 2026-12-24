@@ -13,7 +13,9 @@ import {
 } from './utils/storageKeys';
 import { runCoreSelfCheckAndRepair } from './core/coreSystemPolicy';
 import {
+  buildDiagnosticReportText,
   downloadDiagnosticReportFile,
+  getErrorReportGuidance,
   installOfflineErrorListeners,
   recordOfflineError,
 } from './core/offlineErrorQueue';
@@ -69,34 +71,70 @@ class ErrorBoundary extends Component<Props, State> {
 
   public render() {
     if (this.state.hasError) {
+      let lang: 'mr' | 'en' = 'mr';
+      try {
+        if (typeof localStorage !== 'undefined' && localStorage.getItem('patholab_language_v1') === 'en') {
+          lang = 'en';
+        }
+      } catch {}
+      const guide = getErrorReportGuidance(lang);
       return (
-        <div className="min-h-screen bg-slate-900 text-white flex items-center justify-center p-6 font-['Mukta']">
-          <div className="max-w-md w-full bg-slate-800 p-6 rounded-2xl border border-slate-700 shadow-2xl space-y-4 text-center">
+        <div className="min-h-screen bg-slate-900 text-white flex items-center justify-center p-4 sm:p-6 font-['Mukta']">
+          <div className="max-w-lg w-full bg-slate-800 p-5 sm:p-6 rounded-2xl border border-slate-700 shadow-2xl space-y-4 text-center">
             <div className="w-12 h-12 mx-auto rounded-full bg-rose-500/20 text-rose-400 flex items-center justify-center font-bold text-xl">
               !
             </div>
-            <h2 className="text-lg font-bold">PathoLab Pro - ॲप लोड करण्यात अडचण आली</h2>
+            <h2 className="text-lg font-bold">
+              {lang === 'en'
+                ? `${guide.versionLabel} - Unable to load app`
+                : `${guide.versionLabel} - ॲप लोड करण्यात अडचण आली`}
+            </h2>
             <p className="text-xs text-slate-300">
-              कृपया खालील बटण दाबून ॲप रिफ्रेश करा. तुमचा आधीचा डेटा (रुग्ण व चाचण्या) सुरक्षित राहील.
+              {lang === 'en'
+                ? 'Please refresh below. All existing patient, test & billing data remains 100% safe.'
+                : 'कृपया खालील बटण दाबून ॲप रिफ्रेश करा. तुमचा आधीचा डेटा (रुग्ण, चाचण्या व बिले) १००% सुरक्षित राहील.'}
             </p>
             {this.state.error && (
-              <pre className="text-[10px] bg-slate-950 p-2.5 rounded-lg text-rose-300 font-mono text-left overflow-x-auto max-h-32">
+              <pre className="text-[10px] bg-slate-950 p-2.5 rounded-lg text-rose-300 font-mono text-left overflow-x-auto max-h-28">
                 {this.state.error.message}
               </pre>
             )}
-            <div className="space-y-2 pt-2">
+            <div className="bg-slate-900/80 border border-teal-500/40 rounded-xl p-3 text-left space-y-1.5">
+              <div className="text-xs font-extrabold text-teal-300">{guide.title}</div>
+              <div className="space-y-1 text-[11px] text-slate-200 leading-relaxed">
+                {guide.steps.map((s) => (
+                  <div key={s}>{s}</div>
+                ))}
+              </div>
+              <div className="text-[10px] text-emerald-300 pt-1">{guide.privacyNote}</div>
+            </div>
+            <div className="space-y-2 pt-1">
               <button
                 onClick={this.handleReset}
                 className="w-full py-2.5 bg-sky-600 hover:bg-sky-500 text-white font-bold text-xs rounded-xl transition cursor-pointer shadow-md"
               >
-                🔄 ॲप रिफ्रेश करा (Reload App)
+                {lang === 'en' ? '🔄 Reload App' : '🔄 ॲप रिफ्रेश करा (Reload App)'}
               </button>
-              <button
-                onClick={() => downloadDiagnosticReportFile()}
-                className="w-full py-2 bg-teal-700 hover:bg-teal-600 text-white font-semibold text-xs rounded-xl transition cursor-pointer"
-              >
-                📥 त्रुटी रिपोर्ट डाउनलोड करा (Diagnostics JSON)
-              </button>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <button
+                  onClick={() => {
+                    try {
+                      void navigator.clipboard?.writeText(buildDiagnosticReportText());
+                    } catch {
+                      downloadDiagnosticReportFile();
+                    }
+                  }}
+                  className="w-full py-2 bg-slate-700 hover:bg-slate-600 text-white font-semibold text-xs rounded-xl transition cursor-pointer"
+                >
+                  {lang === 'en' ? '📋 Copy Error Report' : '📋 एरर रिपोर्ट कॉपी'}
+                </button>
+                <button
+                  onClick={() => downloadDiagnosticReportFile()}
+                  className="w-full py-2 bg-teal-700 hover:bg-teal-600 text-white font-semibold text-xs rounded-xl transition cursor-pointer"
+                >
+                  {lang === 'en' ? '📥 Download JSON' : '📥 JSON डाउनलोड'}
+                </button>
+              </div>
               <button
                 onClick={() => {
                   try {

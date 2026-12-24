@@ -8,10 +8,10 @@ import shutil
 import struct
 import tempfile
 
-APP_VERSION = "4.1.7"
-APP_SHORT_VER = "v4.1.7"
+APP_VERSION = "4.1.9"
+APP_SHORT_VER = "v4.1.9"
 TITLE_BANNER = (
-    "PathoLab Pro v4.1.7 (Locked Core QR Rules + GST/Tally Audit Fixes + Bill Grouping + Offline Safe)"
+    "PathoLab Pro v4.1.9 (Doctor Ledger Audit Fixes + Excel Export + 16mm QR Auto-Size + Locked Core Rules)"
 )
 
 print(f"=== Generating Upgraded {TITLE_BANNER} Standalone Desktop & Offline Packages ===")
@@ -80,6 +80,7 @@ required_markers = [
     ("OFFLINE_FIRST_REQUIRED", "Core offline-first system policy lock"),
     ("CODE_128B", "ISO Code 128B barcode core lock"),
     ("patholab_offline_error_queue_v1", "Offline-first error queue & diagnostics"),
+    ("DEFAULT_RESULT_CORE_LOCK", "Locked Default Result auto-fill core rule"),
     (APP_VERSION, f"App version {APP_VERSION}"),
 ]
 for marker, label in required_markers:
@@ -89,7 +90,7 @@ for marker, label in required_markers:
 if re.search(r'\bimport\.meta\b', js_content):
     print("FATAL: Raw import.meta found in classic offline JS bundle!")
     raise SystemExit(1)
-print("Verified standalone JS bundle passes Node vm.Script check & contains all v4.1.7 core rules!")
+print("Verified standalone JS bundle passes Node vm.Script check & contains all v4.1.9 core rules!")
 
 # Remove external stylesheet, Google Fonts preconnect, manifest, PWA SW registration, and script references from HTML
 clean_html = re.sub(r'<link[^>]*rel="stylesheet"[^>]*>', '', html_content)
@@ -159,7 +160,7 @@ if not os.path.exists("public/icon.ico"):
 if os.path.exists("public/icon.ico") and os.path.exists("electron"):
     shutil.copy2("public/icon.ico", "electron/icon.ico")
 
-# 4. Update 100% Pure ASCII Windows CRLF Batch Launchers & Marathi Readme to v4.1.7
+# 4. Update 100% Pure ASCII Windows CRLF Batch Launchers & Marathi Readme to v4.1.9
 bat_content = f"""@echo off
 title PathoLab Pro {APP_SHORT_VER} Desktop Edition
 cd /d "%~dp0"
@@ -367,12 +368,12 @@ else:
 readme_update_note = (
     "१. १-क्लिक Setup.exe (सर्वात सोपा पर्याय):\n"
     "   - थेट 'PathoLab_Pro_Setup.exe' वर डबल-क्लिक करा.\n"
-    "   - काही सेकंदांत जुने सॉफ्टवेअर v4.1.7 वर अपडेट होईल (जुना रुग्णांचा डेटा आणि बॅकअप १००% सुरक्षित राहतात)."
+    "   - काही सेकंदांत जुने सॉफ्टवेअर v4.1.9 वर अपडेट होईल (जुना रुग्णांचा डेटा आणि बॅकअप १००% सुरक्षित राहतात)."
     if setup_exe_rebuilt
     else
     "१. १-क्लिक सुरक्षित अपडेट (SETUP_PATHOLAB_PRO.bat):\n"
     "   - ZIP फाईल Extract करून 'SETUP_PATHOLAB_PRO.bat' वर डबल-क्लिक करा.\n"
-    "   - तुमचा जुना Profile आणि बॅकअप डेटा न हलवता नवीन v4.1.7 फाईल अपडेट होईल."
+    "   - तुमचा जुना Profile आणि बॅकअप डेटा न हलवता नवीन v4.1.9 फाईल अपडेट होईल."
 )
 
 readme_content = f"""===============================================================
@@ -468,7 +469,7 @@ with zipfile.ZipFile(electron_kit_zip, "w", zipfile.ZIP_DEFLATED) as z:
         z.write(wf_path, arcname=".github/workflows/build-windows-setup.yml")
 print(f"Synced electron/renderer/ & rebuilt Electron Builder Kit ZIP: {electron_kit_zip} ({os.path.getsize(electron_kit_zip)} bytes)")
 
-# 8. Rebuild PathoLab_Pro_ProgramFiles_Portable.zip preserving VBS scripts & updating v4.1.7 files
+# 8. Rebuild PathoLab_Pro_ProgramFiles_Portable.zip preserving VBS scripts & updating v4.1.9 files
 portable_zip_path = os.path.join("public", "PathoLab_Pro_ProgramFiles_Portable.zip")
 preserved_entries = {}
 if os.path.exists(portable_zip_path):

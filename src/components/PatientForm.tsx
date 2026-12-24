@@ -65,6 +65,7 @@ interface PatientFormProps {
   onAdvanceStage?: () => void;
   useShortTestNames?: boolean;
   compactProMode?: boolean;
+  onNewPatientClick?: () => void;
 }
 
 export const PatientForm: React.FC<PatientFormProps> = ({
@@ -90,6 +91,7 @@ export const PatientForm: React.FC<PatientFormProps> = ({
   onAdvanceStage,
   useShortTestNames = true,
   compactProMode = false,
+  onNewPatientClick,
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<ShortcutCategoryId>('all');
@@ -398,6 +400,77 @@ export const PatientForm: React.FC<PatientFormProps> = ({
     return numberedProfiles.filter((prof) => matchProfileSearch(prof, prof.displayNumber, searchTerm));
   }, [numberedProfiles, searchTerm]);
 
+  const validTestIdSet = useMemo(
+    () => new Set(availableTests.map((t) => t.id)),
+    [availableTests]
+  );
+
+  // Track exact testIds currently owned by each explicitly selected package (unique prof.id)
+  const selectedPkgTestIdsByPkgId = useMemo(() => {
+    const map = new Map<string, Set<string>>();
+    (selectedResults || []).forEach((r) => {
+      if (r.sourcePackageId && r.testId) {
+        let set = map.get(r.sourcePackageId);
+        if (!set) {
+          set = new Set<string>();
+          map.set(r.sourcePackageId, set);
+        }
+        set.add(r.testId);
+      }
+    });
+    return map;
+  }, [selectedResults]);
+
+  const hasAnySourcePkg = selectedPkgTestIdsByPkgId.size > 0;
+
+  // Legacy fallback (ONLY when no sourcePackageId exists anywhere on the report):
+  // Find at most ONE exact 1-to-1 matching profile so duplicate-test profiles (e.g. CBC & CBC-PBS)
+  // never both highlight together.
+  const legacySingleExactMatchId = useMemo(() => {
+    if (hasAnySourcePkg) return null;
+    const uniqueSelectedIds = Array.from(new Set(selectedTestIds || [])).filter(Boolean);
+    if (uniqueSelectedIds.length === 0) return null;
+    const selectedSet = new Set(uniqueSelectedIds);
+    for (const p of numberedProfiles) {
+      const validProfIds = Array.from(new Set(p.testIds || [])).filter(
+        (id) => Boolean(id) && validTestIdSet.has(id)
+      );
+      if (
+        validProfIds.length > 0 &&
+        validProfIds.length === uniqueSelectedIds.length &&
+        validProfIds.every((id) => selectedSet.has(id))
+      ) {
+        return p.id;
+      }
+    }
+    return null;
+  }, [hasAnySourcePkg, numberedProfiles, selectedTestIds, validTestIdSet]);
+
+  const isExactProfileSelected = (prof: { id: string; testIds: string[] }): boolean => {
+    const validProfIds = Array.from(new Set(prof.testIds || [])).filter(
+      (id) => Boolean(id) && validTestIdSet.has(id)
+    );
+    if (validProfIds.length === 0) return false;
+
+    // 1. Primary rule: exact unique profile ID ownership via sourcePackageId.
+    //    - Selecting CBC NEVER highlights "CBC with PBS", "CBC + ESR", or "CBC + Blood Group".
+    //    - Selecting CBC + Sugar (or CBC + individual test ESR) keeps ALL actually clicked
+    //      packages and tests highlighted simultaneously.
+    //    - Removing even 1 test from a selected package immediately un-highlights that package.
+    const ownedIds = selectedPkgTestIdsByPkgId.get(prof.id);
+    if (ownedIds && ownedIds.size > 0) {
+      return validProfIds.every((id) => ownedIds.has(id));
+    }
+
+    // 2. If packages are tracked on this report, never falsely highlight another package.
+    if (hasAnySourcePkg) {
+      return false;
+    }
+
+    // 3. Fallback for legacy reports without sourcePackageId: at most one strict exact match.
+    return legacySingleExactMatchId === prof.id;
+  };
+
   const filteredTests = useMemo(() => {
     if (categoryFilter === 'profiles') return [];
     return availableTests.filter((test) => {
@@ -602,9 +675,22 @@ export const PatientForm: React.FC<PatientFormProps> = ({
               </div>
 
               {/* Sequential Patient ID */}
-              <span className={`${compactProMode ? 'min-h-[28px] px-2 py-0.5 text-xs rounded-lg' : 'min-h-[42px] px-3.5 py-1.5 text-base rounded-xl'} inline-flex items-center font-mono font-extrabold bg-white text-[#17324D] border border-[#CBD5E1] shadow-2xs`}>
+              <span className={`${compactProMode ? 'min-h-[30px] px-2.5 py-0.5 text-xs rounded-lg' : 'min-h-[42px] px-3.5 py-1.5 text-base rounded-xl'} inline-flex items-center font-mono font-extrabold bg-white text-[#152230] border-2 border-[#64748B] shadow-2xs`}>
                 PID #{patient.patientId}
               </span>
+
+              {onNewPatientClick && (
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  onClick={onNewPatientClick}
+                  className={`pl-btn-tactile ${compactProMode ? 'min-h-[30px] px-2.5 py-0.5 text-xs rounded-lg' : 'min-h-[42px] px-3.5 py-1.5 text-sm rounded-xl'} inline-flex items-center gap-1 font-extrabold bg-[#0F766E] hover:bg-[#115E59] text-white border border-[#0A4F49] cursor-pointer whitespace-nowrap`}
+                  title={isMr ? 'नवीन रुग्ण ID व फॉर्म उघडा (F3)' : 'Start New Patient with fresh PID & UHID (F3)'}
+                >
+                  <Plus className="w-3.5 h-3.5 shrink-0" />
+                  <span>{isMr ? 'नवीन रुग्ण' : 'New Pt'}</span>
+                </button>
+              )}
             </div>
           </div>
 
@@ -1628,8 +1714,7 @@ export const PatientForm: React.FC<PatientFormProps> = ({
 
                 <div className={`flex flex-wrap items-center ${compactProMode ? 'gap-1.5 max-h-[144px] overflow-y-auto pr-0.5' : 'gap-2'}`}>
                   {filteredProfiles.map((prof) => {
-                    const isFullySelected = prof.testIds.length > 0 && prof.testIds.every((id) => selectedTestIds.includes(id));
-                    const isPartiallySelected = !isFullySelected && prof.testIds.some((id) => selectedTestIds.includes(id));
+                    const isFullySelected = isExactProfileSelected(prof);
                     const profLabel = isMr ? prof.marathiName || prof.name : prof.name;
 
                     return (
@@ -1638,8 +1723,6 @@ export const PatientForm: React.FC<PatientFormProps> = ({
                         className={`inline-flex items-center border transition rounded-lg overflow-hidden ${
                           isFullySelected
                             ? 'bg-[#0F766E] text-white border-[#0F766E] shadow-2xs'
-                            : isPartiallySelected
-                            ? 'bg-[#EFF6FF] text-[#1D4ED8] border-[#1D4ED8]'
                             : 'bg-white hover:bg-[#F1F5F9] border-[#CBD5E1] text-[#263746]'
                         }`}
                       >
@@ -1656,7 +1739,7 @@ export const PatientForm: React.FC<PatientFormProps> = ({
                             }
                           }}
                           className={`${compactProMode ? 'min-h-[34px] py-1 pl-2 pr-1.5 text-xs gap-1.5' : 'min-h-[42px] py-1.5 pl-3 pr-2 text-sm gap-2'} cursor-pointer text-left flex items-center whitespace-nowrap ${
-                            isFullySelected || isPartiallySelected ? 'font-bold' : 'font-semibold'
+                            isFullySelected ? 'font-bold' : 'font-semibold'
                           }`}
                           title={isMr ? `#${prof.displayNumber} ${prof.description || ''} (दर: ₹${prof.packageRate})` : `#${prof.displayNumber} ${prof.description || ''} (Rate: ₹${prof.packageRate})`}
                         >
@@ -1773,11 +1856,18 @@ export const PatientForm: React.FC<PatientFormProps> = ({
                             setActiveTestMatchIdx((prev) => (prev <= 0 ? quickSearchMatches.length - 1 : prev - 1));
                             return;
                           }
-                          if (e.key === 'Enter' || (e.key === 'Tab' && searchTerm.trim().length >= 2)) {
+                          if (e.key === 'Tab') {
+                            setShowTestQuickDropdown(false);
+                            return;
+                          }
+                          if (e.key === 'Enter') {
                             e.preventDefault();
                             const hit = quickSearchMatches[activeTestMatchIdx] || quickSearchMatches[0];
                             if (hit) {
-                              const already = hit.testIds.every((id) => selectedTestIds.includes(id));
+                              const already =
+                                hit.kind === 'profile'
+                                  ? isExactProfileSelected({ id: hit.id, testIds: hit.testIds })
+                                  : hit.testIds.every((id) => selectedTestIds.includes(id));
                               if (hit.kind === 'profile' && onApplyProfile) {
                                 const profObj = profiles.find((p) => p.id === hit.id);
                                 if (profObj) {
@@ -1838,7 +1928,10 @@ export const PatientForm: React.FC<PatientFormProps> = ({
                           </button>
                         </div>
                         {quickSearchMatches.map((m, idx) => {
-                          const allAdded = m.testIds.every((id) => selectedTestIds.includes(id));
+                          const allAdded =
+                            m.kind === 'profile'
+                              ? isExactProfileSelected({ id: m.id, testIds: m.testIds })
+                              : m.testIds.every((id) => selectedTestIds.includes(id));
                           return (
                             <button
                               key={`${m.kind}-${m.id}`}
@@ -1884,9 +1977,9 @@ export const PatientForm: React.FC<PatientFormProps> = ({
                   </div>
                 </div>
 
-                {/* Streamlined 10 Shortcut Category Tabs + Customize Button */}
+                {/* Streamlined 10 Shortcut Category Tabs + Customize Button (auto-wraps cleanly, zero horizontal scroll) */}
                 {selectionCatalogFilter !== 'packages' && (
-                  <div className="flex items-center gap-1 overflow-x-auto pb-0.5 scrollbar-thin max-w-full">
+                  <div className="flex flex-wrap items-center gap-1.5 max-w-full">
                     {SHORTCUT_CATEGORIES.map((sc) => {
                       const isCatActive = categoryFilter === sc.id;
                       return (
@@ -2010,7 +2103,7 @@ export const PatientForm: React.FC<PatientFormProps> = ({
                 {selectionCatalogFilter !== 'packages' && categoryFilter === 'profiles' && (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 p-2.5 max-h-72 overflow-y-auto bg-[#F8FAFC] rounded-xl border border-[#CBD5E1]">
                     {filteredProfiles.map((prof) => {
-                      const isFull = prof.testIds.length > 0 && prof.testIds.every((id) => selectedTestIds.includes(id));
+                      const isFull = isExactProfileSelected(prof);
                       const profLabel = isMr ? prof.marathiName || prof.name : prof.name;
                       return (
                         <div

@@ -307,17 +307,39 @@ export function computeBillAutoScale(
 
   const autoScaleEnabled = setup?.autoScaleToFit !== false;
 
-  // Estimate vertical pressure for fixed-height pages (especially tiny custom sizes!)
-  const extraQrMm = setup?.showPaymentQr ? clamp(Number(setup?.paymentQrSizeMm) || 22, 10, 50) * 0.45 : 0;
+  // Estimate real vertical height for fixed-height pages (A5, A4, custom) including full QR card text
+  const rawQrMm = clamp(Number(setup?.paymentQrSizeMm) || 24, 10, 55);
+  const clampedQrMm = Math.min(rawQrMm, Math.max(10, dims.contentWidthMm * 0.34));
+  const qrCardExtraTextMm =
+    (setup?.paymentQrTitle !== '' ? 4 : 0) +
+    (setup?.paymentQrShowAmountText !== false ? 4.2 : 0) +
+    (setup?.paymentQrShowPayeeName !== false ? 6.5 : 0) +
+    (setup?.paymentQrShowUpiText !== false && setup?.paymentQrUpiId ? 4 : 0) +
+    (setup?.paymentQrSubtext ? 3.8 : 0) +
+    7;
+  const realQrCardHeightMm = setup?.showPaymentQr ? clampedQrMm + qrCardExtraTextMm : 0;
+  const baseSigHeightMm =
+    setup?.showSignature !== false
+      ? (setup?.showSignatureImage ? clamp(Number(setup?.signatureImageHeightMm) || 14, 8, 28) : 0) +
+        (setup?.leaveBlankSignatureSpace ? clamp(Number(setup?.signatureSpaceMm) || 12, 4, 24) : 0) +
+        12
+      : 0;
+  const isQrCentered = setup?.paymentQrPosition === 'bottom-center';
+  const footerHeightEstimateMm =
+    (isQrCentered
+      ? realQrCardHeightMm + baseSigHeightMm
+      : Math.max(realQrCardHeightMm, baseSigHeightMm)) +
+    (setup?.showThankYou !== false ? 6 : 0) +
+    4;
   const headerReserveMm = setup?.showLabHeader === false ? clamp(Number(setup?.headerHeightMm) || 0, 0, 70) : 0;
   const footerReserveMm = clamp(Number(setup?.footerHeightMm) || 0, 0, 50);
   const estimatedNeededMm =
-    (setup?.showLabHeader === false ? headerReserveMm : 32 * clamp(widthScale, 0.45, 1.15)) +
-    18 * clamp(widthScale, 0.45, 1.1) +
-    Math.max(1, itemCount) * 7.2 * clamp(widthScale, 0.42, 1.05) +
-    42 * clamp(widthScale, 0.42, 1.1) +
-    22 * clamp(widthScale, 0.42, 1.1) +
-    extraQrMm +
+    (setup?.showLabHeader === false ? headerReserveMm : 34 * clamp(widthScale, 0.45, 1.15)) +
+    17 * clamp(widthScale, 0.45, 1.1) +
+    7.5 +
+    Math.max(1, itemCount) * 6.8 * clamp(widthScale, 0.42, 1.05) +
+    36 * clamp(widthScale, 0.42, 1.1) +
+    footerHeightEstimateMm * clamp(widthScale, 0.5, 1.05) +
     footerReserveMm;
 
   const availableH = Math.max(24, dims.contentHeightMm);
@@ -361,9 +383,16 @@ export function computeBillAutoScale(
   const borderPx = setup?.borderStyle === 'none' ? 0 : strictVertScale < 0.55 ? 0.75 : 1;
 
   // Keep consistent column proportions across ALL page sizes
-  const maxQrByWidth = Math.max(10, dims.contentWidthMm * 0.34);
-  const requestedQrMm = clamp(Number(setup?.paymentQrSizeMm) || 24, 12, 55);
-  const qrSizeMm = Number(clamp(Math.min(requestedQrMm, maxQrByWidth), 10, 55).toFixed(1));
+  // QR auto-scales down gently when vertical height is tight, never below 16 mm scannable floor (12 mm on ultra-narrow thermal rolls < 52mm)
+  const minScannableQrMm = dims.contentWidthMm < 52 ? 12 : 16;
+  const maxQrByWidth = Math.max(minScannableQrMm, dims.contentWidthMm * 0.34);
+  const requestedQrMm = clamp(Number(setup?.paymentQrSizeMm) || 24, minScannableQrMm, 55);
+  const vertQrFactor =
+    !setup?.autoHeight && autoScaleEnabled && heightScale < 0.96
+      ? clamp(heightScale / 0.96, 0.72, 1)
+      : 1;
+  const autoSizedQrMm = requestedQrMm * vertQrFactor;
+  const qrSizeMm = Number(clamp(Math.min(autoSizedQrMm, maxQrByWidth), minScannableQrMm, 55).toFixed(1));
 
   // Barcode proportional to right header column (~34% of printable width)
   const rightColPx = dims.contentWidthMm * 3.7795 * 0.35;
@@ -404,6 +433,249 @@ export function computeBillAutoScale(
   };
 }
 
+export interface BillPageSlice<T extends { name: string; amount: number }> {
+  pageNumber: number;
+  totalPages: number;
+  rows: T[];
+  isFirstPage: boolean;
+  isLastPage: boolean;
+  broughtForwardAmount: number;
+  carriedForwardAmount: number;
+}
+
+export interface PaginatedBillResult<T extends { name: string; amount: number }> {
+  metrics: BillAutoScaleMetrics;
+  pages: BillPageSlice<T>[];
+  isMultiPage: boolean;
+}
+
+const PX_TO_MM = 0.264583;
+const PT_TO_MM = 0.352778;
+
+function estimateQrFooterHeightMm(
+  setup: Partial<BillPageSetup> | undefined,
+  dims: { contentWidthMm: number },
+  scale: number
+): number {
+  const minScannableQrMm = dims.contentWidthMm < 52 ? 12 : 16;
+  const rawQrMm = clamp(Number(setup?.paymentQrSizeMm) || 24, minScannableQrMm, 55);
+  const clampedQrMm = Math.min(rawQrMm, Math.max(minScannableQrMm, dims.contentWidthMm * 0.34));
+  const qrCardExtraTextMm =
+    (setup?.paymentQrTitle !== '' ? 4 : 0) +
+    (setup?.paymentQrShowAmountText !== false ? 4.2 : 0) +
+    (setup?.paymentQrShowPayeeName !== false ? 6.5 : 0) +
+    (setup?.paymentQrShowUpiText !== false && setup?.paymentQrUpiId ? 4 : 0) +
+    (setup?.paymentQrSubtext ? 3.8 : 0) +
+    7;
+  const realQrCardHeightMm = setup?.showPaymentQr ? clampedQrMm + qrCardExtraTextMm : 0;
+  const baseSigHeightMm =
+    setup?.showSignature !== false
+      ? (setup?.showSignatureImage ? clamp(Number(setup?.signatureImageHeightMm) || 14, 8, 28) : 0) +
+        (setup?.leaveBlankSignatureSpace ? clamp(Number(setup?.signatureSpaceMm) || 12, 4, 24) : 0) +
+        12
+      : 0;
+  const isQrCentered = setup?.paymentQrPosition === 'bottom-center';
+  const footerH =
+    (isQrCentered
+      ? realQrCardHeightMm + baseSigHeightMm
+      : Math.max(realQrCardHeightMm, baseSigHeightMm)) +
+    (setup?.showThankYou !== false ? 6 : 0) +
+    5;
+  return footerH * clamp(scale, 0.5, 1.08);
+}
+
+function estimateSingleRowHeightMm(
+  name: string,
+  metrics: BillAutoScaleMetrics
+): number {
+  const nameColPct = Math.max(30, 100 - metrics.srColWidthPct - metrics.amtColWidthPct);
+  const nameColWidthMm = Math.max(
+    18,
+    metrics.contentWidthMm * (nameColPct / 100) - metrics.cellPadXpx * 2 * PX_TO_MM
+  );
+  const fontMm = metrics.effectiveFontPt * PT_TO_MM * 0.92;
+  const charsPerLine = Math.max(12, Math.floor(nameColWidthMm / Math.max(1, fontMm * 0.56)));
+  const cleanName = String(name || '');
+  const lineCount = Math.max(1, Math.ceil(cleanName.length / charsPerLine));
+  return (
+    lineCount * (fontMm * metrics.lineHeight * 1.15) +
+    metrics.cellPadYpx * 2 * PX_TO_MM +
+    1.1
+  );
+}
+
+/**
+ * Splits long bills cleanly across multiple fixed-size pages (A5, A4, A6, Custom)
+ * so text stays comfortably readable, tables close cleanly on every page with zero
+ * half-cut borders, and Totals + QR + Signature always stay together on the final page.
+ * Single-page bills and thermal roll formats (80mm/58mm/autoHeight) stay on 1 page.
+ */
+export function computePaginatedBill<T extends { name: string; amount: number }>(
+  setup: Partial<BillPageSetup> | undefined,
+  rows: T[]
+): PaginatedBillResult<T> {
+  const safeRows = Array.isArray(rows) ? rows : [];
+  const totalAmount = Math.round(safeRows.reduce((s, r) => s + (Number(r.amount) || 0), 0) * 100) / 100;
+  const isRollOrAuto =
+    Boolean(setup?.autoHeight) || setup?.format === '80mm' || setup?.format === '58mm';
+
+  // First check whether the whole bill comfortably fits on 1 page without shrinking or clipping
+  const singleMetrics = computeBillAutoScale(setup, Math.max(1, safeRows.length));
+  if (isRollOrAuto || safeRows.length <= 3 || singleMetrics.heightScale >= 0.98) {
+    return {
+      metrics: singleMetrics,
+      isMultiPage: false,
+      pages: [
+        {
+          pageNumber: 1,
+          totalPages: 1,
+          rows: safeRows,
+          isFirstPage: true,
+          isLastPage: true,
+          broughtForwardAmount: 0,
+          carriedForwardAmount: totalAmount,
+        },
+      ],
+    };
+  }
+
+  // Multi-page readable sizing: lock comfortable font/padding similar to a crisp 4-row bill
+  const pageMetrics = computeBillAutoScale(setup, 4);
+  const dims = getEffectiveBillDimensions(setup);
+  const safeAvailableH = Math.max(40, dims.contentHeightMm - 6); // 6mm safety guard vs driver drift
+  const s = clamp(pageMetrics.scale, 0.45, 1.15);
+
+  const firstHeaderH =
+    (setup?.showLabHeader === false
+      ? clamp(Number(setup?.headerHeightMm) || 0, 0, 70)
+      : 34 * s) +
+    17 * clamp(s, 0.45, 1.1) +
+    pageMetrics.sectionGapPx * PX_TO_MM * 2;
+  const contHeaderH =
+    (setup?.showLabHeader === false
+      ? clamp(Number(setup?.headerHeightMm) || 0, 0, 70) * 0.45
+      : 16 * s) +
+    10 * s +
+    pageMetrics.sectionGapPx * PX_TO_MM;
+  const tableHeaderH = 7.8 * clamp(s, 0.5, 1.1);
+  const contFooterH = 12.5; // Closed divider + Carried Forward + Continued on Page X + Page k of N
+  const broughtForwardBarH = 7.2; // Slim Brought Forward summary bar above continuation table
+  const summaryAndTotalsH = 38 * clamp(s, 0.48, 1.12);
+  const finalQrFooterH =
+    estimateQrFooterHeightMm(setup, dims, s) +
+    clamp(Number(setup?.footerHeightMm) || 0, 0, 50) +
+    4; // page number line
+  const finalTailH = summaryAndTotalsH + finalQrFooterH;
+
+  const rowHeights = safeRows.map((r) => estimateSingleRowHeightMm(r.name, pageMetrics));
+  const sumHeights = (start: number, end: number) => {
+    let total = 0;
+    for (let i = start; i < end; i++) total += rowHeights[i];
+    return total;
+  };
+
+  // Double-check with real wrapped row heights: if everything truly fits on 1 page, keep 1 page!
+  if (firstHeaderH + tableHeaderH + sumHeights(0, safeRows.length) + finalTailH <= safeAvailableH) {
+    return {
+      metrics: pageMetrics,
+      isMultiPage: false,
+      pages: [
+        {
+          pageNumber: 1,
+          totalPages: 1,
+          rows: safeRows,
+          isFirstPage: true,
+          isLastPage: true,
+          broughtForwardAmount: 0,
+          carriedForwardAmount: totalAmount,
+        },
+      ],
+    };
+  }
+
+  // Slice rows across pages cleanly
+  const chunks: T[][] = [];
+  let cursor = 0;
+  let pageIdx = 0;
+  const maxPages = 30;
+
+  while (cursor < safeRows.length && pageIdx < maxPages) {
+    const isFirst = pageIdx === 0;
+    const overheadTop = (isFirst ? firstHeaderH : contHeaderH + broughtForwardBarH) + tableHeaderH;
+    const remainingH = sumHeights(cursor, safeRows.length);
+
+    // If ALL remaining rows + Totals + QR fit cleanly on this page, finish!
+    if (overheadTop + remainingH + finalTailH <= safeAvailableH) {
+      chunks.push(safeRows.slice(cursor));
+      cursor = safeRows.length;
+      break;
+    }
+
+    // Otherwise fill this page leaving room for a clean continuation footer bar
+    const rowBudget = Math.max(12, safeAvailableH - overheadTop - contFooterH);
+    let used = 0;
+    let end = cursor;
+    while (end < safeRows.length) {
+      const h = rowHeights[end];
+      if (end > cursor && used + h > rowBudget) break;
+      used += h;
+      end += 1;
+    }
+
+    // Prevent orphan empty final page (always move at least 1–2 rows to accompany Totals + QR)
+    if (end >= safeRows.length && safeRows.length - cursor >= 2) {
+      end = Math.max(cursor + 1, safeRows.length - Math.min(2, safeRows.length - cursor - 1));
+    }
+
+    // Guard against infinite loop if a single row exceeds page height
+    if (end === cursor) end = cursor + 1;
+
+    chunks.push(safeRows.slice(cursor, end));
+    cursor = end;
+    pageIdx += 1;
+  }
+
+  // If the last non-final page accidentally exhausted rows while finalTailH didn't fit,
+  // rebalance by shifting the last 1-2 rows onto a clean final page with Totals + QR.
+  const lastChunk = chunks[chunks.length - 1];
+  const lastIsFirst = chunks.length === 1;
+  const lastOverhead =
+    (lastIsFirst ? firstHeaderH : contHeaderH + broughtForwardBarH) + tableHeaderH;
+  const lastRowsH = lastChunk.reduce((acc, r) => acc + estimateSingleRowHeightMm(r.name, pageMetrics), 0);
+  if (lastOverhead + lastRowsH + finalTailH > safeAvailableH && lastChunk.length >= 2) {
+    const moveCount = lastChunk.length >= 4 ? 2 : 1;
+    const moved = lastChunk.splice(lastChunk.length - moveCount, moveCount);
+    chunks.push(moved);
+  } else if (lastOverhead + lastRowsH + finalTailH > safeAvailableH && lastChunk.length === 1) {
+    // Extremely tall single row: still keep Totals + QR cleanly on an attached final summary page
+    // rather than cutting the box half-way through print!
+    chunks.push([]);
+  }
+
+  const totalPages = chunks.length;
+  let runningTotal = 0;
+  const pages: BillPageSlice<T>[] = chunks.map((slice, idx) => {
+    const bf = Math.round(runningTotal * 100) / 100;
+    const sliceSum = slice.reduce((acc, r) => acc + (Number(r.amount) || 0), 0);
+    runningTotal = Math.round((runningTotal + sliceSum) * 100) / 100;
+    return {
+      pageNumber: idx + 1,
+      totalPages,
+      rows: slice,
+      isFirstPage: idx === 0,
+      isLastPage: idx === totalPages - 1,
+      broughtForwardAmount: bf,
+      carriedForwardAmount: runningTotal,
+    };
+  });
+
+  return {
+    metrics: pageMetrics,
+    isMultiPage: totalPages > 1,
+    pages,
+  };
+}
+
 export function buildUpiPaymentUri(params: {
   upiId: string;
   payeeName?: string;
@@ -412,20 +684,27 @@ export function buildUpiPaymentUri(params: {
 }): string {
   const upi = String(params.upiId || '').trim();
   if (!upi) return '';
-  const query = new URLSearchParams();
-  query.set('pa', upi);
-  if (params.payeeName && params.payeeName.trim()) {
-    query.set('pn', params.payeeName.trim().slice(0, 50));
+  // Use strict RFC 3986 encoding (%20 for spaces, NOT URLSearchParams '+') so GPay, PhonePe,
+  // Paytm & BHIM always display the full Payee / Bank Account Name properly on scan.
+  const parts: string[] = [`pa=${encodeURIComponent(upi)}`];
+  const cleanName = String(params.payeeName || '').replace(/\s+/g, ' ').trim().slice(0, 50);
+  if (cleanName) {
+    parts.push(`pn=${encodeURIComponent(cleanName)}`);
   }
   const cleanAmount = sanitizeQrAmountForUpi(params.amount);
   if (cleanAmount) {
-    query.set('am', cleanAmount);
+    parts.push(`am=${encodeURIComponent(cleanAmount)}`);
   }
-  query.set('cu', 'INR');
-  if (params.note && params.note.trim()) {
-    query.set('tn', params.note.trim().slice(0, 40));
+  parts.push('cu=INR');
+  const cleanNote = String(params.note || '')
+    .replace(/[#/?&=+%]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 40);
+  if (cleanNote) {
+    parts.push(`tn=${encodeURIComponent(cleanNote)}`);
   }
-  return `upi://pay?${query.toString()}`;
+  return `upi://pay?${parts.join('&')}`;
 }
 
 export async function generateUpiQrDataUrl(
@@ -568,6 +847,42 @@ export async function resolveBillPaymentQrDataUrl(
     });
     const dataUrl = await generateUpiQrDataUrl(uri, {
       highContrast: setup.paymentQrHighContrast !== false,
+      sizePx: 360,
+    });
+    return { dataUrl, source: dataUrl ? 'upi' : 'none', upiUri: uri };
+  }
+
+  return { dataUrl: '', source: 'none', upiUri: '' };
+}
+
+/**
+ * Resolves a regular/static Payment QR code for Pathology Reports (NO amount lock — `am=` is
+ * strictly omitted so patients scan and enter the payment amount themselves). Completely
+ * independent of the locked Bill QR payment policy.
+ */
+export async function resolveStaticReportQrDataUrl(params: {
+  mode?: 'auto' | 'image' | 'upi';
+  imageDataUrl?: string;
+  upiId?: string;
+  payeeName?: string;
+  highContrast?: boolean;
+}): Promise<{ dataUrl: string; source: 'image' | 'upi' | 'none'; upiUri: string }> {
+  const mode = params.mode || 'auto';
+  const hasImage = Boolean(params.imageDataUrl && params.imageDataUrl.startsWith('data:image/'));
+  const hasUpi = Boolean(params.upiId && params.upiId.trim().includes('@'));
+
+  if ((mode === 'image' || mode === 'auto') && hasImage) {
+    return { dataUrl: params.imageDataUrl!, source: 'image', upiUri: '' };
+  }
+
+  if ((mode === 'upi' || mode === 'auto') && hasUpi) {
+    const uri = buildUpiPaymentUri({
+      upiId: params.upiId!,
+      payeeName: params.payeeName,
+      amount: undefined, // Always static (no amount) on Reports
+    });
+    const dataUrl = await generateUpiQrDataUrl(uri, {
+      highContrast: params.highContrast !== false,
       sizePx: 360,
     });
     return { dataUrl, source: dataUrl ? 'upi' : 'none', upiUri: uri };

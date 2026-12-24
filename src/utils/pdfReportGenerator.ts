@@ -33,6 +33,7 @@ import {
   computeStrictBillQrPolicy,
   dataUrlToUint8Array as decodeDataUrlBytes,
   resolveBillPaymentQrDataUrl,
+  resolveStaticReportQrDataUrl,
 } from './billQr';
 
 /**
@@ -88,18 +89,36 @@ export function resolveBarcodeValue(
 }
 
 export function resolvePdfCssFontStack(fontFamily?: PrintPageSettings['fontFamily']): string {
+  const devanagariTail = '"Noto Sans Devanagari", "Mukta", "Nirmala UI", "Mangal", "Aparajita", "Kokila", sans-serif';
   switch (fontFamily) {
     case 'Noto Sans Devanagari':
-      return '"Noto Sans Devanagari", "Mukta", "Nirmala UI", Arial, sans-serif';
+      return `${devanagariTail}, Arial`;
     case 'Georgia':
-      return 'Georgia, "Times New Roman", "Noto Serif", serif';
+      return `Georgia, "Times New Roman", "Noto Serif", ${devanagariTail}`;
     case 'Calibri':
-      return 'Calibri, "Segoe UI", Arial, "Noto Sans", sans-serif';
+      return `Calibri, "Segoe UI", Arial, ${devanagariTail}`;
     case 'Times New Roman':
-      return '"Times New Roman", Times, Georgia, serif';
+      return `"Times New Roman", Times, Georgia, ${devanagariTail}`;
     case 'Arial':
     default:
-      return 'Arial, Helvetica, "Segoe UI", "Noto Sans", "Noto Sans Devanagari", sans-serif';
+      return `Arial, Helvetica, "Segoe UI", "Noto Sans", ${devanagariTail}`;
+  }
+}
+
+async function ensurePdfFontsLoaded(): Promise<void> {
+  if (typeof document === 'undefined' || !('fonts' in document)) return;
+  try {
+    await Promise.race([
+      Promise.allSettled([
+        document.fonts.load('400 16px "Noto Sans Devanagari"'),
+        document.fonts.load('700 16px "Noto Sans Devanagari"'),
+        document.fonts.load('400 16px "Mukta"'),
+        document.fonts.ready,
+      ]),
+      new Promise<void>((resolve) => window.setTimeout(resolve, 900)),
+    ]);
+  } catch {
+    // Offline fallback uses local Windows Mangal / Nirmala UI
   }
 }
 
@@ -538,6 +557,26 @@ export async function generateVectorPdfReport(
   const rightPx = Math.max(12, pageConfig.marginRightMm || 12) * 6;
   const contentW = pxW - leftPx - rightPx;
 
+  // Pre-resolve independent static Report Payment QR (NO amount lock)
+  let staticReportQrImg: HTMLImageElement | null = null;
+  if (pageConfig.reportPaymentQrEnabled) {
+    const resolved = await resolveStaticReportQrDataUrl({
+      mode: pageConfig.reportPaymentQrMode || 'auto',
+      imageDataUrl: pageConfig.reportPaymentQrImageDataUrl,
+      upiId: pageConfig.reportPaymentQrUpiId,
+      payeeName: pageConfig.reportPaymentQrPayeeName || settings.labName,
+      highContrast: pageConfig.reportPaymentQrHighContrast !== false,
+    });
+    if (resolved.dataUrl) {
+      staticReportQrImg = await new Promise<HTMLImageElement | null>((resolve) => {
+        const img = new Image();
+        img.onload = () => resolve(img);
+        img.onerror = () => resolve(null);
+        img.src = resolved.dataUrl;
+      });
+    }
+  }
+
   const headerScale =
     pageConfig.headerFontScale === 'compact'
       ? 0.88
@@ -602,6 +641,8 @@ export async function generateVectorPdfReport(
       }),
     };
   }
+
+  await ensurePdfFontsLoaded();
 
   for (let i = 0; i < pages.length; i++) {
     const page = pages[i];
@@ -693,26 +734,27 @@ export async function generateVectorPdfReport(
       y += 36;
     }
 
-    const rawName = pageConfig.testNameColWidthPct || 25;
-    const rawRes = pageConfig.resultColWidthPct || 25;
-    const rawUnit = pageConfig.unitColWidthPct || 12;
-    const rawRange = pageConfig.rangeColWidthPct || 38;
+    const rawName = pageConfig.testNameColWidthPct || 36;
+    const rawRes = pageConfig.resultColWidthPct || 16;
+    const rawUnit = pageConfig.unitColWidthPct || 13;
+    const rawRange = pageConfig.rangeColWidthPct || 35;
     const isPrevDefault =
       (rawName === 42 && rawRes === 16 && rawUnit === 15 && rawRange === 27) ||
-      (rawName === 27 && rawRes === 29 && rawUnit === 11 && rawRange === 33);
-    const wName = (isPrevDefault ? 25 : rawName) / 100;
-    const wRes = (isPrevDefault ? 25 : rawRes) / 100;
-    const wUnit = (isPrevDefault ? 12 : rawUnit) / 100;
-    const wTot = wName + wRes + wUnit + (isPrevDefault ? 38 : rawRange) / 100;
+      (rawName === 27 && rawRes === 29 && rawUnit === 11 && rawRange === 33) ||
+      (rawName === 25 && rawRes === 25 && rawUnit === 12 && rawRange === 38);
+    const wName = (isPrevDefault ? 36 : rawName) / 100;
+    const wRes = (isPrevDefault ? 16 : rawRes) / 100;
+    const wUnit = (isPrevDefault ? 13 : rawUnit) / 100;
+    const wTot = wName + wRes + wUnit + (isPrevDefault ? 35 : rawRange) / 100;
 
     const colNameW = Math.round((wName / wTot) * contentW);
     const colResW = Math.round((wRes / wTot) * contentW);
     const colUnitW = Math.round((wUnit / wTot) * contentW);
 
     const xName = leftPx;
-    const xRes = leftPx + colNameW + 4;
-    const xUnit = leftPx + colNameW + colResW + 6;
-    const xRange = leftPx + colNameW + colResW + colUnitW + 6;
+    const xRes = leftPx + colNameW + 10;
+    const xUnit = leftPx + colNameW + colResW + 10;
+    const xRange = leftPx + colNameW + colResW + colUnitW + 8;
 
     const barcodeCfg = getStoredBarcodeConfig();
     const shouldRenderBarcode =
@@ -874,19 +916,20 @@ export async function generateVectorPdfReport(
     ctx.stroke();
     y += 10;
 
-    ctx.fillStyle = '#000000';
-    ctx.font = `700 20px ${mainFont}`;
+    ctx.fillStyle = '#0F172A';
+    ctx.font = `700 18px ${mainFont}`;
     ctx.textAlign = 'center';
     const centerX = leftPx + contentW / 2;
-    ctx.fillText(reportBanner, centerX, y);
-    const bannerW = ctx.measureText(reportBanner).width;
-    ctx.beginPath();
-    ctx.lineWidth = 1.5;
-    ctx.moveTo(centerX - bannerW / 2, y + 23);
-    ctx.lineTo(centerX + bannerW / 2, y + 23);
-    ctx.stroke();
+    ctx.fillText(reportBanner, centerX, y + 2);
     ctx.textAlign = 'left';
-    y += 30;
+    y += 28;
+    ctx.strokeStyle = '#E2E8F0';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(leftPx, y);
+    ctx.lineTo(leftPx + contentW, y);
+    ctx.stroke();
+    y += 4;
 
     for (const block of page.profiles) {
       if (y > footerLimitY - 45) break;
@@ -894,16 +937,20 @@ export async function generateVectorPdfReport(
         .replace(/\s*\(CBC\)\s*/i, '')
         .trim()
         .toUpperCase();
-      ctx.fillStyle = '#000000';
-      ctx.font = `700 18px ${mainFont}`;
-      ctx.fillText(catTitle, xName + 2, y);
-      const catW = ctx.measureText(catTitle).width;
+      ctx.fillStyle = '#F1F5F9';
+      ctx.fillRect(leftPx, y, contentW, 24);
+      ctx.strokeStyle = '#CBD5E1';
+      ctx.lineWidth = 1;
       ctx.beginPath();
-      ctx.lineWidth = 1.2;
-      ctx.moveTo(xName + 2, y + 21);
-      ctx.lineTo(xName + 2 + catW, y + 21);
+      ctx.moveTo(leftPx, y);
+      ctx.lineTo(leftPx + contentW, y);
+      ctx.moveTo(leftPx, y + 24);
+      ctx.lineTo(leftPx + contentW, y + 24);
       ctx.stroke();
-      y += 26;
+      ctx.fillStyle = '#0F172A';
+      ctx.font = `700 16px ${mainFont}`;
+      ctx.fillText(catTitle, xName + 6, y + 4);
+      y += 28;
 
       let lastSubHead: string | null = null;
       for (const item of block.tests) {
@@ -920,74 +967,80 @@ export async function generateVectorPdfReport(
 
         if (subHead && subHead !== lastSubHead) {
           lastSubHead = subHead;
-          y += 4;
-          ctx.fillStyle = '#000000';
-          ctx.font = `700 17px ${mainFont}`;
-          drawTrackedText(ctx, subHead, xName + 2, y, trackingPx);
-          const subW = ctx.measureText(subHead).width;
+          y += 5;
+          ctx.fillStyle = '#334155';
+          ctx.font = `700 15px ${mainFont}`;
+          drawTrackedText(ctx, subHead, xName + 4, y, trackingPx);
+          y += 20;
+          ctx.strokeStyle = '#CBD5E1';
+          ctx.lineWidth = 0.8;
           ctx.beginPath();
-          ctx.lineWidth = 1.1;
-          ctx.moveTo(xName + 2, y + 19);
-          ctx.lineTo(xName + 2 + subW, y + 19);
+          ctx.moveTo(leftPx, y - 2);
+          ctx.lineTo(leftPx + contentW, y - 2);
           ctx.stroke();
-          y += 24;
         }
 
         const isAdded = Boolean(item.addedInsideProfile && pageConfig.markAddedProfileTests !== false);
-        ctx.fillStyle = '#000000';
-        ctx.font = isAdded ? `700 ${nameFontPx}px ${mainFont}` : `600 ${nameFontPx}px ${mainFont}`;
+        ctx.fillStyle = isAdded ? '#000000' : '#1E293B';
+        ctx.font = isAdded ? `700 ${nameFontPx}px ${mainFont}` : `400 ${nameFontPx}px ${mainFont}`;
         const dispTest = `${capitalizeProperly(getDisplayTestName(item.testId, item.testName, useShort) || '-')}${
           isAdded ? ' *' : ''
         }${item.isOutsourced ? ' (Outsourced)' : ''}`;
-        const nameLines = wrapCanvasText(ctx, dispTest, colNameW - 10);
+        const nameLines = wrapCanvasText(ctx, dispTest, colNameW - 14);
         nameLines.forEach((line, idx) => {
-          drawTrackedText(ctx, line, xName + 2, y + idx * rowStepPx, trackingPx);
+          drawTrackedText(ctx, line, xName + 4, y + idx * rowStepPx, trackingPx);
         });
 
-        ctx.fillStyle = isAbn ? '#000000' : '#111827';
-        ctx.font = isAbn ? `900 ${resFontPx}px ${mainFont}` : `400 ${nameFontPx}px ${mainFont}`;
+        ctx.fillStyle = isAbn ? '#000000' : '#0F172A';
+        ctx.font = isAbn ? `800 ${resFontPx}px ${mainFont}` : `600 ${nameFontPx}px ${mainFont}`;
         const formattedRes = item.result
           ? formatResultMatchingRange(item.result, rangeStr)
           : '-';
         const resDisplay = `${formattedRes}${flag ? `  ${flag}` : ''}`;
         drawTrackedText(ctx, resDisplay, xRes, y, trackingPx);
 
-        ctx.fillStyle = '#111827';
+        ctx.fillStyle = '#334155';
         ctx.font = `400 ${unitFontPx}px ${mainFont}`;
         const unitDisplay =
           item.unit && item.unit !== '-' ? item.unit : item.testId.startsWith('cbc-pbs') ? '' : '-';
         ctx.fillText(unitDisplay, xUnit, y);
 
-        ctx.fillStyle = '#000000';
+        ctx.fillStyle = '#334155';
         ctx.font = `400 ${unitFontPx}px ${mainFont}`;
         const finalRangeText =
           item.normalRangeBlank || master?.normalRangeBlank ? '' : rangeStr || '-';
         const rangeLines = finalRangeText
-          ? wrapCanvasText(ctx, finalRangeText, contentW - (xRange - leftPx) - 4)
+          ? wrapCanvasText(ctx, finalRangeText, contentW - (xRange - leftPx) - 6)
           : [];
         rangeLines.slice(0, 2).forEach((line, idx) => {
           ctx.fillText(line, xRange, y + idx * Math.round(20 * fontScale * lineScale));
         });
 
-        let rowH = Math.max(nameLines.length, Math.min(2, rangeLines.length)) * rowStepPx + Math.max(2, Math.round(3 * lineScale));
+        let rowH = Math.max(nameLines.length, Math.min(2, rangeLines.length)) * rowStepPx + Math.max(3, Math.round(4 * lineScale));
 
         if (
           pageConfig.showTestNotes &&
           item.customNote?.trim() &&
           !item.customNote.includes('ऑटो-कॅल्क्युलेटेड')
         ) {
-          ctx.fillStyle = '#111827';
-          ctx.font = `400 ${Math.round(15 * fontScale)}px ${mainFont}`;
+          ctx.fillStyle = '#475569';
+          ctx.font = `400 ${Math.round(14 * fontScale)}px ${mainFont}`;
           const noteLines = wrapCanvasText(
             ctx,
             `Note: ${capitalizeProperly(item.customNote.trim())}`,
-            colNameW - 10
+            colNameW - 14
           );
           noteLines.slice(0, 2).forEach((line, idx) => {
-            ctx.fillText(line, xName + 2, y + rowH + idx * 18);
+            ctx.fillText(line, xName + 4, y + rowH + idx * 17);
           });
-          rowH += Math.min(2, noteLines.length) * 18 + 3;
+          rowH += Math.min(2, noteLines.length) * 17 + 3;
         }
+        ctx.strokeStyle = '#E5E7EB';
+        ctx.lineWidth = 0.7;
+        ctx.beginPath();
+        ctx.moveTo(leftPx, y + rowH - 2);
+        ctx.lineTo(leftPx + contentW, y + rowH - 2);
+        ctx.stroke();
         y += rowH;
       }
       y += 6;
@@ -1034,6 +1087,73 @@ export async function generateVectorPdfReport(
 
     const footerHeightPx = Math.max(8, pageConfig.footerHeightMm ?? 16) * 6;
     const footerLineY = pxH - (pageConfig.marginBottomMm || 8) * 6 - footerHeightPx - 32;
+
+    // Draw independent static Report Payment QR neatly above footerLineY (auto-shrinks, never adds a page)
+    if (
+      staticReportQrImg &&
+      pageConfig.reportPaymentQrEnabled &&
+      (pageConfig.reportPaymentQrPages === 'every-page' || isLast)
+    ) {
+      const availSpacePx = Math.max(0, footerLineY - y - 10);
+      const minQrPx = 16 * 6; // Locked 16mm minimum scannable floor
+      const reqQrPx = Math.min(Math.max(pageConfig.reportPaymentQrSizeMm || 22, 16), 40) * 6;
+      const showTitle = Boolean((pageConfig.reportPaymentQrTitle ?? 'Scan & Pay').trim());
+      const payeeText = (pageConfig.reportPaymentQrPayeeName || '').trim() || settings.labName;
+      const showPayee = pageConfig.reportPaymentQrShowPayeeName !== false && Boolean(payeeText);
+      const showUpi = pageConfig.reportPaymentQrShowUpiText !== false && Boolean(pageConfig.reportPaymentQrUpiId?.trim());
+      const subText = (pageConfig.reportPaymentQrSubtext || '').trim();
+      const extraTextPx = (showTitle ? 18 : 0) + (showPayee ? 18 : 0) + (showUpi ? 16 : 0) + (subText ? 14 : 0) + 18;
+      const autoShrink = pageConfig.reportPaymentQrAutoShrink !== false;
+      const drawQrPx = autoShrink ? Math.min(reqQrPx, availSpacePx - extraTextPx) : reqQrPx;
+      if (!autoShrink || drawQrPx >= minQrPx) {
+        const finalQrPx = Math.max(minQrPx, Math.round(drawQrPx));
+        const cardW = Math.max(finalQrPx + 24, 150);
+        const cardH = finalQrPx + extraTextPx;
+        const pos = pageConfig.reportPaymentQrPosition || 'left';
+        const baseCardX =
+          pos === 'center'
+            ? leftPx + (contentW - cardW) / 2
+            : pos === 'right'
+            ? leftPx + contentW - cardW
+            : leftPx;
+        const cardX = baseCardX + (pageConfig.reportPaymentQrOffsetXmm || 0) * 6;
+        const cardY = Math.max(y + 6, footerLineY - cardH - 8) + (pageConfig.reportPaymentQrOffsetYmm || 0) * 6;
+
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(cardX, cardY, cardW, cardH);
+        if (pageConfig.reportPaymentQrShowBorder !== false) {
+          ctx.strokeStyle = '#000000';
+          ctx.lineWidth = 1.5;
+          ctx.strokeRect(cardX, cardY, cardW, cardH);
+        }
+        let cy = cardY + 8;
+        ctx.textAlign = 'center';
+        ctx.fillStyle = '#000000';
+        if (showTitle) {
+          ctx.font = `700 13px ${mainFont}`;
+          ctx.fillText((pageConfig.reportPaymentQrTitle ?? 'Scan & Pay').toUpperCase(), cardX + cardW / 2, cy);
+          cy += 18;
+        }
+        ctx.drawImage(staticReportQrImg, cardX + (cardW - finalQrPx) / 2, cy, finalQrPx, finalQrPx);
+        cy += finalQrPx + 6;
+        if (showPayee) {
+          ctx.font = `700 12px ${mainFont}`;
+          ctx.fillText(payeeText.slice(0, 32), cardX + cardW / 2, cy);
+          cy += 16;
+        }
+        if (showUpi) {
+          ctx.font = `700 11px ${monoFont}`;
+          ctx.fillText((pageConfig.reportPaymentQrUpiId || '').trim(), cardX + cardW / 2, cy);
+          cy += 15;
+        }
+        if (subText) {
+          ctx.font = `600 10px ${mainFont}`;
+          ctx.fillStyle = '#111827';
+          ctx.fillText(subText.slice(0, 36), cardX + cardW / 2, cy);
+        }
+        ctx.textAlign = 'left';
+      }
+    }
 
     if (pageConfig.showFooterDivider !== false) {
       ctx.strokeStyle = '#000000';
@@ -1365,6 +1485,8 @@ export async function generateInvoicePdf(params: {
       }),
     };
   }
+
+  await ensurePdfFontsLoaded();
 
   const canvas = document.createElement('canvas');
   canvas.width = pxW;
@@ -1850,7 +1972,8 @@ export async function generateInvoicePdf(params: {
 
       let curQrY = qy + Math.round(16 * Math.max(0.65, fontScale)) + qrSizePx;
       if (qrAmountDisplay) {
-        ctx.font = `900 ${Math.max(5.5, Math.round(8.8 * fontScale))}px ${mainFont}`;
+        ctx.fillStyle = '#000000';
+        ctx.font = `900 ${Math.max(5.8, Math.round(9.4 * fontScale))}px ${mainFont}`;
         ctx.fillText(fitText(qrAmountDisplay, boxW - 4), qx + boxW / 2, curQrY);
         curQrY += qrLineH;
       }

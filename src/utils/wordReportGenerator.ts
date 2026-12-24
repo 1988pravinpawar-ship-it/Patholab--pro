@@ -45,6 +45,7 @@ import {
   computeStrictBillQrPolicy,
   dataUrlToUint8Array,
   resolveBillPaymentQrDataUrl,
+  resolveStaticReportQrDataUrl,
 } from './billQr';
 import { formatResultMatchingRange, normalizeAmountInWords } from './numberFormat';
 import { formatDisplayDate } from './dateFormat';
@@ -115,8 +116,8 @@ function renderBarcodePngBytes(value: string, label: string): Uint8Array | null 
     label: cfg.showTextLabel && label ? label : undefined,
     orientation: cfg.orientation,
     color: cfg.barColor || '#000000',
-    barLengthPx: 250,
-    barHeightPx: Math.round(Math.max(24, (cfg.barHeightMm || 9) * 4)),
+    barLengthPx: 360,
+    barHeightPx: Math.round(Math.max(28, (cfg.barHeightMm || 9) * 4.5)),
     shapeStyle: cfg.shapeStyle,
     quietZoneModules: cfg.quietZoneModules,
   });
@@ -164,6 +165,21 @@ export async function generateWordReportDocx(
   const pageWidthMm = isA5 ? (isLandscape ? 210 : 148) : isLandscape ? 297 : 210;
   const pageHeightMm = isA5 ? (isLandscape ? 148 : 210) : isLandscape ? 210 : 297;
 
+  // Pre-resolve independent static Report Payment QR (NO amount lock)
+  let staticReportQrBytes: Uint8Array | null = null;
+  if (pageConfig.reportPaymentQrEnabled) {
+    const resolvedQr = await resolveStaticReportQrDataUrl({
+      mode: pageConfig.reportPaymentQrMode || 'auto',
+      imageDataUrl: pageConfig.reportPaymentQrImageDataUrl,
+      upiId: pageConfig.reportPaymentQrUpiId,
+      payeeName: pageConfig.reportPaymentQrPayeeName || settings.labName,
+      highContrast: pageConfig.reportPaymentQrHighContrast !== false,
+    });
+    if (resolvedQr.dataUrl) {
+      staticReportQrBytes = dataUrlToUint8Array(resolvedQr.dataUrl);
+    }
+  }
+
   const fontName = mapDocxFont(pageConfig.fontFamily);
   const basePt = Number(
     pageConfig.fontSizePt ||
@@ -176,44 +192,64 @@ export async function generateWordReportDocx(
         : 10.5)
   );
   const halfPt = Math.max(16, Math.round(basePt * 2));
-  const lineSpacingDocx = Math.max(220, Math.round(Number(pageConfig.lineSpacingRatio || 1.28) * 240));
-  const tableLineTwips = Math.min(lineSpacingDocx, 224);
+  const lineSpacingDocx = Math.max(204, Math.round(Number(pageConfig.lineSpacingRatio || 1.24) * 240));
+  const tableLineTwips = Math.min(lineSpacingDocx, 208);
   const trackingTwips = Math.round(Number(pageConfig.letterSpacingPx || 0) * 20);
   const patientAgeYears = parsePatientAgeYears(patient.age, patient.ageUnit);
   const useShort = settings.useShortTestNames !== false;
-  const rawName = pageConfig.testNameColWidthPct || 25;
-  const rawRes = pageConfig.resultColWidthPct || 25;
-  const rawUnit = pageConfig.unitColWidthPct || 12;
-  const rawRange = pageConfig.rangeColWidthPct || 38;
+  const rawName = pageConfig.testNameColWidthPct || 36;
+  const rawRes = pageConfig.resultColWidthPct || 16;
+  const rawUnit = pageConfig.unitColWidthPct || 13;
+  const rawRange = pageConfig.rangeColWidthPct || 35;
   const isPrevDefault =
     (rawName === 42 && rawRes === 16 && rawUnit === 15 && rawRange === 27) ||
-    (rawName === 27 && rawRes === 29 && rawUnit === 11 && rawRange === 33);
-  const wNameRaw = isPrevDefault ? 25 : rawName;
-  const wResRaw = isPrevDefault ? 25 : rawRes;
-  const wUnitRaw = isPrevDefault ? 12 : rawUnit;
-  const wRangeRaw = isPrevDefault ? 38 : rawRange;
+    (rawName === 27 && rawRes === 29 && rawUnit === 11 && rawRange === 33) ||
+    (rawName === 25 && rawRes === 25 && rawUnit === 12 && rawRange === 38);
+  const wNameRaw = isPrevDefault ? 36 : rawName;
+  const wResRaw = isPrevDefault ? 16 : rawRes;
+  const wUnitRaw = isPrevDefault ? 13 : rawUnit;
+  const wRangeRaw = isPrevDefault ? 35 : rawRange;
   const wSum = Math.max(1, wNameRaw + wResRaw + wUnitRaw + wRangeRaw);
   const pctName = Math.round((wNameRaw / wSum) * 100);
   const pctRes = Math.round((wResRaw / wSum) * 100);
   const pctUnit = Math.round((wUnitRaw / wSum) * 100);
   const pctRange = Math.max(12, 100 - pctName - pctRes - pctUnit);
   const colPcts = [pctName, pctRes, pctUnit, pctRange];
-  const cellPad = { top: 6, bottom: 6, left: 22, right: 22 };
+  const cellPad = { top: 4, bottom: 4, left: 26, right: 26 };
+  const rowHairlineBorders = {
+    top: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+    bottom: { style: BorderStyle.SINGLE, size: 2, color: 'E5E7EB' },
+    left: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+    right: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+  };
+  const catBandBorders = {
+    top: { style: BorderStyle.SINGLE, size: 4, color: 'CBD5E1' },
+    bottom: { style: BorderStyle.SINGLE, size: 4, color: 'CBD5E1' },
+    left: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+    right: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+  };
 
   const makeRun = (
     text: string,
     opts?: { bold?: boolean; italics?: boolean; size?: number; color?: string; font?: string; underline?: boolean }
-  ) =>
-    new TextRun({
+  ) => {
+    const baseFont = opts?.font ?? fontName;
+    return new TextRun({
       text,
       bold: opts?.bold,
       italics: opts?.italics,
       size: opts?.size ?? halfPt,
       color: opts?.color ?? '000000',
-      font: opts?.font ?? fontName,
+      font: {
+        ascii: baseFont,
+        hAnsi: baseFont,
+        cs: 'Nirmala UI',
+        eastAsia: baseFont,
+      },
       characterSpacing: trackingTwips || undefined,
       underline: opts?.underline ? { type: UnderlineType.SINGLE } : undefined,
     });
+  };
 
   const resolvedPages: PaginatedReportPage[] =
     pages && pages.length > 0
@@ -377,8 +413,8 @@ export async function generateWordReportDocx(
                                 data: barcodePngBytes,
                                 transformation:
                                   barcodeCfg.orientation === 'vertical'
-                                    ? { width: 42, height: 118 }
-                                    : { width: 155, height: pageConfig.showBarcodeLabel === false || !barcodeCfg.showTextLabel ? 30 : 44 },
+                                    ? { width: 32, height: 96 }
+                                    : { width: 138, height: pageConfig.showBarcodeLabel === false || !barcodeCfg.showTextLabel ? 24 : 36 },
                               }),
                             ],
                           }),
@@ -497,13 +533,13 @@ export async function generateWordReportDocx(
         children: [
           new TableCell({
             columnSpan: 4,
-            borders: NO_DOCX_BORDERS,
-            margins: { top: 38, bottom: 16, left: 22, right: 22 },
+            borders: rowHairlineBorders,
+            margins: { top: 24, bottom: 14, left: 22, right: 22 },
             children: [
               new Paragraph({
                 alignment: AlignmentType.CENTER,
                 spacing: { before: 0, after: 0, line: tableLineTwips },
-                children: [makeRun(reportBanner, { bold: true, size: halfPt + 1, underline: true })],
+                children: [makeRun(reportBanner, { bold: true, size: halfPt + 1, color: '0F172A' })],
               }),
             ],
           }),
@@ -518,12 +554,13 @@ export async function generateWordReportDocx(
           children: [
             new TableCell({
               columnSpan: 4,
-              borders: NO_DOCX_BORDERS,
-              margins: { top: 32, bottom: 10, left: 22, right: 22 },
+              borders: catBandBorders,
+              shading: { type: ShadingType.CLEAR, color: 'auto', fill: 'F1F5F9' },
+              margins: { top: 20, bottom: 12, left: 26, right: 26 },
               children: [
                 new Paragraph({
                   spacing: { before: 0, after: 0, line: tableLineTwips },
-                  children: [makeRun(cleanCat, { bold: true, size: halfPt, underline: true })],
+                  children: [makeRun(cleanCat, { bold: true, size: Math.max(15, halfPt - 1), color: '0F172A' })],
                 }),
               ],
             }),
@@ -544,12 +581,17 @@ export async function generateWordReportDocx(
               children: [
                 new TableCell({
                   columnSpan: 4,
-                  borders: NO_DOCX_BORDERS,
-                  margins: { top: 22, bottom: 6, left: 22, right: 22 },
+                  borders: {
+                    top: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+                    bottom: { style: BorderStyle.SINGLE, size: 3, color: 'CBD5E1' },
+                    left: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+                    right: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+                  },
+                  margins: { top: 18, bottom: 6, left: 26, right: 26 },
                   children: [
                     new Paragraph({
                       spacing: { before: 0, after: 0, line: tableLineTwips },
-                      children: [makeRun(subHead, { bold: true, size: halfPt - 1, underline: true })],
+                      children: [makeRun(subHead, { bold: true, size: Math.max(14, halfPt - 2), color: '334155' })],
                     }),
                   ],
                 }),
@@ -589,13 +631,13 @@ export async function generateWordReportDocx(
             children: [
               new TableCell({
                 width: { size: colPcts[0], type: WidthType.PERCENTAGE },
-                borders: NO_DOCX_BORDERS,
+                borders: rowHairlineBorders,
                 margins: cellPad,
                 children: nameParagraphs,
               }),
               new TableCell({
                 width: { size: colPcts[1], type: WidthType.PERCENTAGE },
-                borders: NO_DOCX_BORDERS,
+                borders: rowHairlineBorders,
                 margins: cellPad,
                 children: [
                   new Paragraph({
@@ -606,8 +648,8 @@ export async function generateWordReportDocx(
                           item.result ? formatResultMatchingRange(item.result, displayRange) : '-'
                         }${flag ? `  ${flag}` : ''}`,
                         {
-                          bold: isAbnormal,
-                          color: isAbnormal ? '000000' : '111827',
+                          bold: true,
+                          color: isAbnormal ? '000000' : '0F172A',
                         }
                       ),
                     ],
@@ -616,19 +658,21 @@ export async function generateWordReportDocx(
               }),
               new TableCell({
                 width: { size: colPcts[2], type: WidthType.PERCENTAGE },
-                borders: NO_DOCX_BORDERS,
+                borders: rowHairlineBorders,
                 margins: cellPad,
-                children: [new Paragraph({ spacing: { before: 0, after: 0, line: tableLineTwips }, children: [makeRun(unitStr, { color: '111827' })] })],
+                children: [new Paragraph({ spacing: { before: 0, after: 0, line: tableLineTwips }, children: [makeRun(unitStr, { color: '334155' })] })],
               }),
               new TableCell({
                 width: { size: colPcts[3], type: WidthType.PERCENTAGE },
-                borders: NO_DOCX_BORDERS,
+                borders: rowHairlineBorders,
                 margins: cellPad,
                 children: [
                   new Paragraph({
                     spacing: { before: 0, after: 0, line: tableLineTwips },
                     children: [
-                      makeRun(item.normalRangeBlank || master?.normalRangeBlank ? '' : displayRange || '-'),
+                      makeRun(item.normalRangeBlank || master?.normalRangeBlank ? '' : displayRange || '-', {
+                        color: '334155',
+                      }),
                     ],
                   }),
                 ],
@@ -765,6 +809,74 @@ export async function generateWordReportDocx(
           ],
         })
       );
+    }
+    if (
+      staticReportQrBytes &&
+      pageConfig.reportPaymentQrEnabled &&
+      (pageConfig.reportPaymentQrPages === 'every-page' || pageIdx === resolvedPages.length - 1)
+    ) {
+      const qrMm = Math.min(
+        Math.max(pageConfig.reportPaymentQrSizeMm || 22, 16),
+        pageConfig.reportPaymentQrAutoShrink !== false ? 22 : 36
+      );
+      const qrPx = Math.round(qrMm * 3.7795);
+      const qrAlign =
+        pageConfig.reportPaymentQrPosition === 'center'
+          ? AlignmentType.CENTER
+          : pageConfig.reportPaymentQrPosition === 'right'
+          ? AlignmentType.RIGHT
+          : AlignmentType.LEFT;
+      const qrPayee = (pageConfig.reportPaymentQrPayeeName || '').trim() || settings.labName;
+      const qrTitle = (pageConfig.reportPaymentQrTitle ?? 'Scan & Pay').trim();
+      const qrUpi = (pageConfig.reportPaymentQrUpiId || '').trim();
+      const qrSub = (pageConfig.reportPaymentQrSubtext || '').trim();
+      if (qrTitle) {
+        children.push(
+          new Paragraph({
+            alignment: qrAlign,
+            spacing: { before: 80, after: 10 },
+            children: [makeRun(qrTitle.toUpperCase(), { bold: true, size: 15 })],
+          })
+        );
+      }
+      children.push(
+        new Paragraph({
+          alignment: qrAlign,
+          spacing: { before: 0, after: 10 },
+          children: [
+            new ImageRun({
+              type: 'png',
+              data: staticReportQrBytes,
+              transformation: { width: qrPx, height: qrPx },
+            }),
+          ],
+        })
+      );
+      const infoLines: TextRun[] = [];
+      if (pageConfig.reportPaymentQrShowPayeeName !== false && qrPayee) {
+        infoLines.push(makeRun(qrPayee, { bold: true, size: 15 }));
+      }
+      if (pageConfig.reportPaymentQrShowUpiText !== false && qrUpi) {
+        infoLines.push(makeRun(infoLines.length ? `  |  ${qrUpi}` : qrUpi, { bold: true, size: 14 }));
+      }
+      if (infoLines.length > 0) {
+        children.push(
+          new Paragraph({
+            alignment: qrAlign,
+            spacing: { before: 0, after: 10 },
+            children: infoLines,
+          })
+        );
+      }
+      if (qrSub) {
+        children.push(
+          new Paragraph({
+            alignment: qrAlign,
+            spacing: { before: 0, after: 20 },
+            children: [makeRun(qrSub, { size: 12, color: '111827' })],
+          })
+        );
+      }
     }
     if (pageConfig.showPageNumbers !== false) {
       children.push(
@@ -1180,7 +1292,8 @@ export async function generateWordBillDocx(params: {
             new TextRun({
               text: `Pay: Rs. ${strictQrPolicy.amount} (${strictQrPolicy.label})`,
               bold: true,
-              size: Math.max(7.5, halfPt - 3.5),
+              color: '000000',
+              size: Math.max(8, halfPt - 3),
               font: fontName,
             }),
           ],

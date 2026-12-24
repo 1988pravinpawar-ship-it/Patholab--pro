@@ -25,6 +25,7 @@ import {
   saveSingleReport,
   deleteReport,
   getNextSequentialPatientId,
+  getNextSequentialUhid,
   getStoredLanguage,
   saveStoredLanguage,
   checkAndRunDailyAutoBackup,
@@ -39,6 +40,7 @@ import {
   getStoredDoctorProfiles,
   getStoredDoctors,
   addDoctorProfileRecord,
+  updateDoctorProfileRecord,
   deleteDoctorProfileRecord,
   isDoctorNameSelf,
   doesDoctorNameMatch,
@@ -386,16 +388,20 @@ export default function App() {
   }, [isDesktopView]);
 
   const [activeSessionId, setActiveSessionId] = useState<string>('session-1');
-  const [workspaceTabs, setWorkspaceTabs] = useState<WorkspaceScreenTab[]>([
-    {
-      id: 'session-1',
-      title: 'नवीन रुग्ण (Patient #1)',
-      type: 'patient-session',
-      patientId: '1',
-      patientName: '',
-      isDirty: false,
-    },
-  ]);
+  const [workspaceTabs, setWorkspaceTabs] = useState<WorkspaceScreenTab[]>(() => {
+    const initialReports = getStoredReports();
+    const initialPid = getNextSequentialPatientId(initialReports);
+    return [
+      {
+        id: 'session-1',
+        title: `नवीन रुग्ण (Patient #${initialPid})`,
+        type: 'patient-session',
+        patientId: initialPid,
+        patientName: '',
+        isDirty: false,
+      },
+    ];
+  });
   const [patientSessions, setPatientSessions] = useState<Record<string, PatientSessionData>>({});
 
   const handleToggleTheme = (
@@ -522,13 +528,20 @@ export default function App() {
     [inventory]
   );
 
-  const generateNewId = () => getNextSequentialPatientId(getStoredReports());
+  const generateNewId = () => {
+    const reservedIds = [
+      patient?.patientId || '',
+      ...workspaceTabs.map((t) => t.patientId || ''),
+      ...Object.values(patientSessions).map((s) => s.patient?.patientId || ''),
+    ].filter(Boolean);
+    return getNextSequentialPatientId(getStoredReports(), reservedIds);
+  };
 
   const [activeReportId, setActiveReportId] = useState<string>(`rep-${Date.now()}`);
   const [patient, setPatient] = useState<PatientInfo>(() => ({
     id: `pid-${Date.now()}`,
     patientId: getNextSequentialPatientId(reports),
-    uhid: '',
+    uhid: getNextSequentialUhid(reports),
     isSelfPatient: true,
     fullName: '',
     age: '',
@@ -627,6 +640,47 @@ export default function App() {
           : r
       )
     );
+  };
+
+  const handleSaveParameterDefaultResult = (
+    testId: string,
+    testName: string,
+    nextDefault: string
+  ) => {
+    const cleanDefault = nextDefault.trim();
+    const cleanName = testName.trim().toLowerCase();
+    const updatedMasters = testMasters.map((m) =>
+      m.id === testId || m.name.trim().toLowerCase() === cleanName
+        ? {
+            ...m,
+            defaultResult: cleanDefault || undefined,
+            ...(cleanDefault ? {} : { defaultAutofillValue: undefined }),
+          }
+        : m
+    );
+    setTestMasters(updatedMasters);
+    saveTests(updatedMasters);
+    // For the active blank row only: show the newly saved default immediately without overwriting any filled result
+    if (cleanDefault) {
+      const targetMaster = updatedMasters.find(
+        (m) => m.id === testId || m.name.trim().toLowerCase() === cleanName
+      );
+      const ageYrs = parsePatientAgeYears(patient.age, patient.ageUnit);
+      setResults((prev) =>
+        prev.map((r) => {
+          if (r.testId !== testId && r.testName.trim().toLowerCase() !== cleanName) return r;
+          if (String(r.result || '').trim() !== '') return r;
+          const numClean = cleanDefault.replace(/,/g, '');
+          const parsedNum = /^-?\d+(\.\d+)?$/.test(numClean) ? parseFloat(numClean) : null;
+          return {
+            ...r,
+            result: cleanDefault,
+            numericResult: parsedNum !== null && Number.isFinite(parsedNum) ? parsedNum : null,
+            status: evaluateResultStatus(cleanDefault, targetMaster, patient.gender, ageYrs),
+          };
+        })
+      );
+    }
   };
 
   const handleSyncParameterRange = (
@@ -1083,8 +1137,34 @@ export default function App() {
 
     const draft = loadDraftSession<DraftSessionPayload>();
     if (draft && (draft.patient?.fullName?.trim() || (draft.results && draft.results.length > 0))) {
-      setActiveReportId(draft.reportId || `rep-${Date.now()}`);
-      setPatient(draft.patient);
+      const storedReps = getStoredReports();
+      const draftReportId = draft.reportId || `rep-${Date.now()}`;
+      const isExistingSaved = storedReps.some((r) => r.id === draftReportId);
+      let safeDraftPatient = draft.patient;
+      if (!isExistingSaved) {
+        const pidTaken = storedReps.some(
+          (r) => String(r.patient?.patientId || '').trim() === String(draft.patient?.patientId || '').trim()
+        );
+        const uhidTaken =
+          Boolean((draft.patient?.uhid || '').trim()) &&
+          storedReps.some(
+            (r) =>
+              String(r.patient?.uhid || '').trim().toUpperCase() ===
+              String(draft.patient?.uhid || '').trim().toUpperCase()
+          );
+        if (pidTaken || uhidTaken || !String(draft.patient?.uhid || '').trim()) {
+          safeDraftPatient = {
+            ...draft.patient,
+            patientId: pidTaken ? getNextSequentialPatientId(storedReps) : draft.patient.patientId,
+            uhid:
+              uhidTaken || !String(draft.patient?.uhid || '').trim()
+                ? getNextSequentialUhid(storedReps)
+                : draft.patient.uhid,
+          };
+        }
+      }
+      setActiveReportId(draftReportId);
+      setPatient(safeDraftPatient);
       setResults(draft.results || []);
       if (draft.billing) setBilling(draft.billing);
       if (draft.overallInterpretation !== undefined) setOverallInterpretation(draft.overallInterpretation);
@@ -1402,17 +1482,32 @@ export default function App() {
               : []
             : master.dropdownOptions || getParameterDropdownOptions(master, master.name);
 
+          const defaultVal = String(master.defaultResult ?? master.defaultAutofillValue ?? '').trim();
+          const defaultNumClean = defaultVal.replace(/,/g, '');
+          const defaultNum =
+            defaultVal && /^-?\d+(\.\d+)?$/.test(defaultNumClean)
+              ? parseFloat(defaultNumClean)
+              : null;
+          const defaultStatus = defaultVal
+            ? evaluateResultStatus(
+                defaultVal,
+                master,
+                patient.gender,
+                parsePatientAgeYears(patient.age, patient.ageUnit)
+              )
+            : 'pending';
+
           updatedResults.push({
             testId: master.id,
             testName: master.name,
             marathiName: master.marathiName,
             category: master.category,
-            result: '',
-            numericResult: null,
+            result: defaultVal,
+            numericResult: defaultNum !== null && Number.isFinite(defaultNum) ? defaultNum : null,
             unit: master.unit,
             normalRange: master.normalRangeBlank ? '' : master.normalRange,
             normalRangeBlank: master.normalRangeBlank,
-            status: 'pending',
+            status: defaultStatus,
             fee: assignedFee,
             cost: assignedCost,
             indicationsNotes: isMr ? master.indicationsHighMarathi : master.indicationsHigh,
@@ -1457,7 +1552,10 @@ export default function App() {
     if (validIds.length === 0) return;
 
     if (mode === 'remove') {
-      const next = results.filter((r) => !validIds.includes(r.testId));
+      const hasOwnedRows = results.some((r) => r.sourcePackageId === profile.id);
+      const next = hasOwnedRows
+        ? results.filter((r) => r.sourcePackageId !== profile.id)
+        : results.filter((r) => !validIds.includes(r.testId));
       setResults(next);
       setBilling((prevBilling) => {
         const totals = calculateReportTotals(next, prevBilling.cbcPackageFee, prevBilling.groupCbcInBilling);
@@ -1531,17 +1629,32 @@ export default function App() {
             ? master.dropdownOptions
             : []
           : master.dropdownOptions || getParameterDropdownOptions(master, master.name);
+        const defaultVal = String(master.defaultResult ?? master.defaultAutofillValue ?? '').trim();
+        const defaultNumClean = defaultVal.replace(/,/g, '');
+        const defaultNum =
+          defaultVal && /^-?\d+(\.\d+)?$/.test(defaultNumClean)
+            ? parseFloat(defaultNumClean)
+            : null;
+        const defaultStatus = defaultVal
+          ? evaluateResultStatus(
+              defaultVal,
+              master,
+              patient.gender,
+              parsePatientAgeYears(patient.age, patient.ageUnit)
+            )
+          : 'pending';
+
         updatedResults.push({
           testId: master.id,
           testName: master.name,
           marathiName: master.marathiName,
           category: master.category,
-          result: '',
-          numericResult: null,
+          result: defaultVal,
+          numericResult: defaultNum !== null && Number.isFinite(defaultNum) ? defaultNum : null,
           unit: master.unit,
           normalRange: master.normalRangeBlank ? '' : master.normalRange,
           normalRangeBlank: master.normalRangeBlank,
-          status: 'pending',
+          status: defaultStatus,
           fee: pkgFee,
           cost: pkgCost,
           sourcePackageId: profile.id,
@@ -1835,12 +1948,17 @@ export default function App() {
       ...workspaceTabs.map((t) => t.patientId || ''),
       ...Object.values(patientSessions).map((s) => s.patient?.patientId || ''),
     ].filter(Boolean);
+    const reservedUhids = [
+      patient.uhid || '',
+      ...Object.values(patientSessions).map((s) => s.patient?.uhid || ''),
+    ].filter(Boolean);
     const nextSeq = getNextSequentialPatientId(getStoredReports(), reservedIds);
+    const nextUhid = getNextSequentialUhid(getStoredReports(), reservedUhids);
     const newSessionId = `session-${Date.now()}`;
     const newPatient: PatientInfo = {
       id: `pid-${Date.now()}`,
       patientId: nextSeq,
-      uhid: '',
+      uhid: nextUhid,
       isSelfPatient: true,
       fullName: '',
       age: '',
@@ -1941,11 +2059,18 @@ export default function App() {
       case 'dashboard':
         setActiveTab('dashboard');
         break;
-      case 'new-report':
-        setWorkflowStage(1);
-        setCurrentStep(1);
-        setActiveTab('new-report');
+      case 'new-report': {
+        const currentAlreadySaved = reports.some((r) => r.id === activeReportId);
+        const currentHasData = Boolean(patient.fullName.trim() || results.length > 0);
+        if (currentAlreadySaved || (activeTab === 'new-report' && currentHasData)) {
+          handleStartNewPatientScreen();
+        } else {
+          setWorkflowStage(1);
+          setCurrentStep(1);
+          setActiveTab('new-report');
+        }
         break;
+      }
       case 'pending-reports':
         setHistoryStatusFilter('Draft');
         setActiveTab('patient-history');
@@ -2278,8 +2403,46 @@ export default function App() {
       effectiveSettings.enableGst && effectiveSettings.gstRate ? effectiveSettings.gstRate : 0
     );
 
+    const freshStoredList = getStoredReports();
+    const isBrandNewReport = !freshStoredList.some((r) => r.id === activeReportId);
+    let finalPid = currentReportObject.patient.patientId;
+    let finalUhid = currentReportObject.patient.uhid;
+    let bumpedIdNotice = false;
+    if (isBrandNewReport) {
+      const reservedIds = [
+        ...workspaceTabs.map((t) => t.patientId || ''),
+        ...Object.values(patientSessions)
+          .filter((s) => s.reportId !== activeReportId)
+          .map((s) => s.patient?.patientId || ''),
+      ].filter(Boolean);
+      const reservedUhids = Object.values(patientSessions)
+        .filter((s) => s.reportId !== activeReportId)
+        .map((s) => s.patient?.uhid || '')
+        .filter(Boolean);
+      const pidCollision =
+        !String(finalPid || '').trim() ||
+        freshStoredList.some((r) => String(r.patient?.patientId || '').trim() === String(finalPid || '').trim());
+      if (pidCollision) {
+        finalPid = getNextSequentialPatientId(freshStoredList, reservedIds);
+        bumpedIdNotice = true;
+      }
+      const uhidCollision =
+        !String(finalUhid || '').trim() ||
+        freshStoredList.some(
+          (r) =>
+            String(r.patient?.uhid || '').trim().toUpperCase() ===
+            String(finalUhid || '').trim().toUpperCase()
+        );
+      if (uhidCollision) {
+        finalUhid = getNextSequentialUhid(freshStoredList, reservedUhids);
+        bumpedIdNotice = true;
+      }
+    }
+
     const normalizedPatientOnSave: PatientInfo = {
       ...currentReportObject.patient,
+      patientId: finalPid,
+      uhid: finalUhid,
       isSelfPatient: isDoctorNameSelf(currentReportObject.patient.referringDoctor),
     };
     const reportToSave: PatientLabReport = {
@@ -2295,6 +2458,9 @@ export default function App() {
     try {
       const updatedReports = saveSingleReport(reportToSave);
       setReports(updatedReports);
+      if (bumpedIdNotice) {
+        setPatient((prev) => ({ ...prev, patientId: finalPid, uhid: finalUhid }));
+      }
       setIncompleteSaveWarning(null);
       executeDailyBackup(false);
       clearDraftSession();
@@ -2312,7 +2478,15 @@ export default function App() {
           );
         }
       });
-      showToast(isMr ? '✅ रुग्ण रिपोर्ट व बिल यशस्वीरीत्या जतन केले!' : '✅ Report & Bill successfully saved!');
+      showToast(
+        bumpedIdNotice
+          ? isMr
+            ? `✅ नवीन ID (#${finalPid} · ${finalUhid}) देऊन रिपोर्ट जतन केले!`
+            : `✅ Saved with fresh ID (#${finalPid} · ${finalUhid})!`
+          : isMr
+            ? '✅ रुग्ण रिपोर्ट व बिल यशस्वीरीत्या जतन केले!'
+            : '✅ Report & Bill successfully saved!'
+      );
       return true;
     } catch (err) {
       showStorageWriteError(err);
@@ -2384,12 +2558,17 @@ export default function App() {
         ? !docLower.trim() || docLower.includes('self') || docLower.includes('स्वतः')
         : rep.patient.isSelfPatient;
 
+    const dupReservedUhids = [
+      patient.uhid || '',
+      ...Object.values(patientSessions).map((s) => s.patient?.uhid || ''),
+    ].filter(Boolean);
     setActiveReportId(`rep-${Date.now()}`);
     setPatient({
       ...rep.patient,
       isSelfPatient: isSelf,
       id: `pid-${Date.now()}`,
       patientId: generateNewId(),
+      uhid: getNextSequentialUhid(getStoredReports(), dupReservedUhids),
       sampleCollectionDate: new Date().toISOString().split('T')[0],
       reportDate: new Date().toISOString().split('T')[0],
       registrationTime: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
@@ -2452,14 +2631,25 @@ export default function App() {
         return next;
       });
       if (activeReportId === id) {
-        const nextPid = getNextSequentialPatientId(updated);
+        const reservedIds = [
+          ...workspaceTabs.map((t) => t.patientId || ''),
+          ...Object.values(patientSessions)
+            .filter((s) => s.reportId !== id)
+            .map((s) => s.patient?.patientId || ''),
+        ].filter(Boolean);
+        const reservedUhids = Object.values(patientSessions)
+          .filter((s) => s.reportId !== id)
+          .map((s) => s.patient?.uhid || '')
+          .filter(Boolean);
+        const nextPid = getNextSequentialPatientId(updated, reservedIds);
+        const nextUhid = getNextSequentialUhid(updated, reservedUhids);
         const freshReportId = `rep-${Date.now()}`;
         setActiveReportId(freshReportId);
         setWorkflowStage(1);
         setPatient({
           id: `pid-${Date.now()}`,
           patientId: nextPid,
-          uhid: '',
+          uhid: nextUhid,
           isSelfPatient: true,
           fullName: '',
           age: '',
@@ -2826,11 +3016,11 @@ export default function App() {
               </button>
             </div>
 
-            <div className="grid grid-cols-4 md:flex md:items-center gap-1 w-full md:w-auto shrink-0">
+            <div className="grid grid-cols-4 md:flex md:items-center gap-2 w-full md:w-auto shrink-0">
               <button
                 type="button"
                 onClick={handleStartNewPatientScreen}
-                className="min-h-[34px] md:min-h-[32px] flex items-center justify-center gap-1 px-1.5 sm:px-2.5 py-1 bg-[#F1F5F9] hover:bg-slate-200 text-[#17324D] border border-[#CBD5E1] rounded-lg text-[11px] sm:text-xs font-bold transition cursor-pointer whitespace-nowrap"
+                className="pl-btn-tactile min-h-[36px] md:min-h-[34px] flex items-center justify-center gap-1.5 px-2 sm:px-3 py-1 bg-white hover:bg-[#F1F5F9] text-[#152230] border border-[#64748B] rounded-lg text-[11px] sm:text-xs font-extrabold cursor-pointer whitespace-nowrap"
                 title="F3"
               >
                 <UserPlus className="w-3.5 h-3.5 text-[#0F766E] shrink-0" />
@@ -2840,7 +3030,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => handleSaveReport()}
-                className="min-h-[34px] md:min-h-[32px] flex items-center justify-center gap-1 px-1.5 sm:px-2.5 py-1 bg-[#0F766E] hover:bg-[#115E59] text-white rounded-lg text-[11px] sm:text-xs font-bold transition cursor-pointer whitespace-nowrap"
+                className="pl-btn-tactile min-h-[36px] md:min-h-[34px] flex items-center justify-center gap-1.5 px-2 sm:px-3 py-1 bg-[#0F766E] hover:bg-[#115E59] text-white border border-[#0A4F49] rounded-lg text-[11px] sm:text-xs font-extrabold cursor-pointer whitespace-nowrap"
                 title="F2"
               >
                 <Save className="w-3.5 h-3.5 shrink-0" />
@@ -2850,7 +3040,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={handleOpenPrintInvoice}
-                className="min-h-[34px] md:min-h-[32px] flex items-center justify-center gap-1 px-1.5 sm:px-2.5 py-1 bg-[#1D4ED8] hover:bg-blue-800 text-white rounded-lg text-[11px] sm:text-xs font-bold transition cursor-pointer whitespace-nowrap"
+                className="pl-btn-tactile min-h-[36px] md:min-h-[34px] flex items-center justify-center gap-1.5 px-2 sm:px-3 py-1 bg-[#1D4ED8] hover:bg-[#1E40AF] text-white border border-[#1E3A8A] rounded-lg text-[11px] sm:text-xs font-extrabold cursor-pointer whitespace-nowrap"
                 title="F10"
               >
                 <Receipt className="w-3.5 h-3.5 shrink-0" />
@@ -2860,7 +3050,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={handleOpenPrintReport}
-                className="min-h-[34px] md:min-h-[32px] flex items-center justify-center gap-1 px-1.5 sm:px-2.5 py-1 bg-[#17324D] hover:bg-slate-800 text-white rounded-lg text-[11px] sm:text-xs font-bold transition cursor-pointer whitespace-nowrap"
+                className="pl-btn-tactile min-h-[36px] md:min-h-[34px] flex items-center justify-center gap-1.5 px-2 sm:px-3 py-1 bg-[#334155] hover:bg-[#1E293B] text-white border border-[#0F172A] rounded-lg text-[11px] sm:text-xs font-extrabold cursor-pointer whitespace-nowrap"
                 title="F9"
               >
                 <Printer className="w-3.5 h-3.5 shrink-0" />
@@ -2895,6 +3085,7 @@ export default function App() {
                   testSelectionLayout={effectiveLayouts.testSelection}
                   useShortTestNames={settings.useShortTestNames !== false}
                   compactProMode={true}
+                  onNewPatientClick={handleStartNewPatientScreen}
                   onAdvanceStage={() => document.getElementById('quick-test-search-input')?.focus()}
                 />
 
@@ -3015,6 +3206,7 @@ export default function App() {
                 screenLayout={effectiveLayouts.resultEntry}
                 useShortTestNames={settings.useShortTestNames !== false}
                 onSaveParameterOptions={handleSaveParameterOptions}
+                onSaveParameterDefaultResult={handleSaveParameterDefaultResult}
                 onSyncParameterRange={handleSyncParameterRange}
                 onSyncParameterRangeMulti={handleSyncParameterRangeMulti}
                 onSyncParameterUnit={handleSyncParameterUnit}
@@ -3416,6 +3608,7 @@ export default function App() {
               registrationLayout={effectiveLayouts.registration}
               testSelectionLayout={effectiveLayouts.testSelection}
               useShortTestNames={settings.useShortTestNames !== false}
+              onNewPatientClick={handleStartNewPatientScreen}
               onAdvanceStage={() => {
                 setWorkflowStage(2);
                 setCurrentStep(2);
@@ -3493,6 +3686,7 @@ export default function App() {
               screenLayout={effectiveLayouts.resultEntry}
               useShortTestNames={settings.useShortTestNames !== false}
               onSaveParameterOptions={handleSaveParameterOptions}
+              onSaveParameterDefaultResult={handleSaveParameterDefaultResult}
               onSyncParameterRange={handleSyncParameterRange}
               onSyncParameterRangeMulti={handleSyncParameterRangeMulti}
               onSyncParameterUnit={handleSyncParameterUnit}
@@ -4021,13 +4215,13 @@ export default function App() {
                                 : 'xl:col-span-6'
                           } sticky top-2 space-y-2 max-h-[calc(100vh-110px)] flex flex-col min-w-0`}
                         >
-                          <div className="bg-slate-900 text-white p-2 rounded-xl shadow-md flex flex-wrap items-center justify-between gap-2 shrink-0">
-                            <div className="flex items-center gap-1.5">
-                              <Eye className="w-4 h-4 text-emerald-400" />
-                              <span className="text-xs font-bold text-white">
+                          <div className="pl-chrome-bar border-2 p-2 rounded-xl shadow-xs flex flex-wrap items-center justify-between gap-2 shrink-0">
+                            <div className="flex items-center gap-2">
+                              <Eye className="w-4 h-4 text-[#0F766E]" />
+                              <span className="text-xs font-extrabold text-[#152230]">
                                 {isMr ? 'थेट प्रिव्ह्यू' : 'Live Preview'}
                               </span>
-                              <div className="hidden sm:flex items-center gap-0.5 ml-1 bg-slate-800 p-0.5 rounded-lg">
+                              <div className="hidden sm:flex items-center gap-1 ml-1 bg-[#E7ECF2] border border-[#7C8B9E] p-0.5 rounded-lg">
                                 {(
                                   [
                                     { id: '60-40', label: '40%' },
@@ -4039,10 +4233,10 @@ export default function App() {
                                     key={opt.id}
                                     type="button"
                                     onClick={() => setSplitRatio(opt.id)}
-                                    className={`px-1.5 py-0.5 rounded text-[11px] font-bold cursor-pointer ${
+                                    className={`pl-btn-tactile px-2 py-0.5 rounded text-[11px] font-extrabold cursor-pointer border ${
                                       splitRatio === opt.id
-                                        ? 'bg-[#0F766E] text-white'
-                                        : 'text-slate-300 hover:bg-slate-700'
+                                        ? 'bg-[#0F766E] text-white border-[#0A4F49]'
+                                        : 'bg-white text-[#152230] border-[#94A3B8] hover:bg-[#F1F5F9]'
                                     }`}
                                     title={isMr ? `प्रिव्ह्यू रुंदी ${opt.label}` : `Preview Width ${opt.label}`}
                                   >
@@ -4051,9 +4245,9 @@ export default function App() {
                                 ))}
                               </div>
                             </div>
-                            <div className="flex items-center flex-wrap gap-1">
+                            <div className="flex items-center flex-wrap gap-1.5">
                               {splitRightMode === 'report' && (
-                                <div className="flex items-center gap-0.5 bg-slate-800 p-0.5 rounded-lg mr-1">
+                                <div className="flex items-center gap-1 bg-[#E7ECF2] border border-[#7C8B9E] p-0.5 rounded-lg mr-1">
                                   {(
                                     [
                                       { z: 'fit', label: 'Fit' },
@@ -4066,10 +4260,10 @@ export default function App() {
                                       key={String(item.z)}
                                       type="button"
                                       onClick={() => setPreviewZoom(item.z)}
-                                      className={`px-1.5 py-0.5 rounded text-[11px] font-bold cursor-pointer ${
+                                      className={`pl-btn-tactile px-2 py-0.5 rounded text-[11px] font-extrabold cursor-pointer border ${
                                         previewZoom === item.z
-                                          ? 'bg-sky-500 text-white'
-                                          : 'text-slate-300 hover:bg-slate-700'
+                                          ? 'bg-[#1D4ED8] text-white border-[#1E3A8A]'
+                                          : 'bg-white text-[#152230] border-[#94A3B8] hover:bg-[#F1F5F9]'
                                       }`}
                                     >
                                       {item.label}
@@ -4080,10 +4274,10 @@ export default function App() {
                               <button
                                 type="button"
                                 onClick={() => setSplitRightMode('report')}
-                                className={`px-2 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
+                                className={`pl-btn-tactile px-2.5 py-1 rounded-lg text-xs font-extrabold transition cursor-pointer border ${
                                   splitRightMode === 'report'
-                                    ? 'bg-sky-500 text-white shadow-xs'
-                                    : 'text-slate-300 hover:bg-slate-800'
+                                    ? 'bg-[#1D4ED8] text-white border-[#1E3A8A] shadow-xs'
+                                    : 'bg-white text-[#152230] border-[#64748B] hover:bg-[#F1F5F9]'
                                 }`}
                               >
                                 {isMr ? 'A4 रिपोर्ट' : 'A4 Report'}
@@ -4091,10 +4285,10 @@ export default function App() {
                               <button
                                 type="button"
                                 onClick={() => setSplitRightMode('invoice')}
-                                className={`px-2 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
+                                className={`pl-btn-tactile px-2.5 py-1 rounded-lg text-xs font-extrabold transition cursor-pointer border ${
                                   splitRightMode === 'invoice'
-                                    ? 'bg-emerald-600 text-white shadow-xs'
-                                    : 'text-slate-300 hover:bg-slate-800'
+                                    ? 'bg-[#0F766E] text-white border-[#0A4F49] shadow-xs'
+                                    : 'bg-white text-[#152230] border-[#64748B] hover:bg-[#F1F5F9]'
                                 }`}
                               >
                                 {isMr ? 'पावती' : 'Bill'}
@@ -4103,7 +4297,7 @@ export default function App() {
                                 type="button"
                                 onClick={() => setIsPreviewMinimized(true)}
                                 title={isMr ? 'प्रिव्ह्यू छोटे करा (Minimize)' : 'Minimize Preview'}
-                                className="px-2 py-1 text-slate-300 hover:text-white hover:bg-slate-800 rounded-md transition cursor-pointer text-xs font-bold"
+                                className="pl-btn-tactile px-2.5 py-1 bg-white hover:bg-[#F1F5F9] text-[#152230] border border-[#64748B] rounded-lg transition cursor-pointer text-xs font-extrabold"
                               >
                                 _
                               </button>
@@ -4114,7 +4308,7 @@ export default function App() {
                                   setIsPreviewMinimized(false);
                                 }}
                                 title={isMr ? 'स्प्लिट स्क्रीन बंद करा' : 'Close Split View'}
-                                className="p-1 text-slate-400 hover:text-white hover:bg-slate-800 rounded-md transition cursor-pointer"
+                                className="pl-btn-tactile px-2 py-1 bg-white hover:bg-red-50 text-[#991B1B] border border-[#DC2626]/60 rounded-lg transition cursor-pointer text-xs font-extrabold"
                               >
                                 ✕
                               </button>
@@ -4159,15 +4353,15 @@ export default function App() {
                     ) : (
                       <div className="pb-6 space-y-2">
                         {isSplitView && isPreviewMinimized && (
-                          <div className="bg-slate-900 text-white px-3.5 py-2 rounded-xl flex items-center justify-between gap-2 shadow-sm">
-                            <span className="text-xs font-bold">
+                          <div className="pl-chrome-bar border-2 px-3.5 py-2 rounded-xl flex items-center justify-between gap-2 shadow-xs">
+                            <span className="text-xs font-extrabold text-[#152230]">
                               {isMr ? 'थेट A4 प्रिव्ह्यू पॅनेल लपवले आहे' : 'Live A4 Preview is minimized'}
                             </span>
                             <div className="flex items-center gap-2">
                               <button
                                 type="button"
                                 onClick={() => setIsPreviewMinimized(false)}
-                                className="px-3 py-1 bg-sky-500 hover:bg-sky-400 text-white text-xs font-bold rounded-lg cursor-pointer"
+                                className="pl-btn-tactile px-3 py-1 bg-[#0F766E] hover:bg-[#115E59] text-white border border-[#0A4F49] text-xs font-extrabold rounded-lg cursor-pointer"
                               >
                                 {isMr ? 'प्रिव्ह्यू पुन्हा दाखवा (Restore)' : 'Restore Preview'}
                               </button>
@@ -4372,9 +4566,9 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => setActiveTab('new-report')}
-                        className="flex items-center gap-2 px-6 py-3 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs rounded-xl shadow-md transition cursor-pointer"
+                        className="pl-btn-tactile flex items-center gap-2 px-6 py-2.5 bg-[#0F766E] hover:bg-[#115E59] text-white border border-[#0A4F49] font-extrabold text-sm rounded-xl shadow-xs cursor-pointer"
                       >
-                        <ArrowLeft className="w-4 h-4 text-rose-400" />
+                        <ArrowLeft className="w-4 h-4 text-teal-100" />
                         <span>{isMr ? '← मुख्य फॉर्मकडे परत जा (नवीन रुग्ण व बिल तयार करा)' : '← Back to Main Patient Form'}</span>
                       </button>
                     </div>
@@ -4384,13 +4578,13 @@ export default function App() {
             </main>
 
             {activeTab !== 'new-report' && (
-              <footer className="no-print mt-auto py-2 bg-[#17324D] text-slate-200 text-center text-xs border-t border-slate-700">
+              <footer className="no-print mt-auto py-2 pl-chrome-bar-deep text-center text-xs border-t-2 font-bold">
                 <div className="w-full px-4 flex flex-col sm:flex-row items-center justify-between gap-2">
-                  <p>
+                  <p className="text-[#152230]">
                     PathoLab Pro Master Desktop · {settings.labName} ·{' '}
                     {isMr ? 'विंडोज कॉम्प्युटर व ब्राउझरवर १००% ऑफलाइन कार्यक्षम' : '100% Offline Ready on Windows PC'}
                   </p>
-                  <p className="font-mono text-xs text-emerald-300">
+                  <p className="font-mono text-xs px-2 py-0.5 rounded bg-white text-[#0F524C] border border-[#0F766E] font-extrabold">
                     v{APP_VERSION}
                   </p>
                 </div>
@@ -4426,6 +4620,11 @@ export default function App() {
               const updated = addDoctorProfileRecord(newDoc);
               setDoctorProfiles(updated);
               showToast(isMr ? 'नवीन डॉक्टर यशस्वीरीत्या जोडले!' : 'Doctor profile added!');
+            }}
+            onUpdateDoctor={(doctorId, patch) => {
+              const updated = updateDoctorProfileRecord(doctorId, patch);
+              setDoctorProfiles(updated);
+              showToast(isMr ? 'डॉक्टर कमिशन / माहिती अद्ययावत केली!' : 'Doctor profile updated!');
             }}
             onDeleteDoctor={(doctorId) => {
               const target = doctorProfiles.find((d) => d.id === doctorId);

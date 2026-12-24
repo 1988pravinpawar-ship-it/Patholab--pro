@@ -162,6 +162,56 @@ export function downloadDiagnosticReportFile(): void {
   }
 }
 
+export interface ErrorReportGuidance {
+  title: string;
+  versionLabel: string;
+  fileNameHint: string;
+  steps: string[];
+  privacyNote: string;
+}
+
+/**
+ * Returns simple, step-by-step error reporting instructions in Marathi or English
+ * dynamically matched to the current APP_VERSION and exact button/file names.
+ */
+export function getErrorReportGuidance(language: 'mr' | 'en' = 'mr'): ErrorReportGuidance {
+  const stamp = new Date().toISOString().slice(0, 10);
+  const fileNameHint = `PathoLab_Diagnostics_${stamp}.json`;
+  const versionLabel = `PathoLab Pro v${APP_VERSION}`;
+
+  if (language === 'en') {
+    return {
+      title: `How to send this error report (${versionLabel})`,
+      versionLabel,
+      fileNameHint,
+      steps: [
+        `1. Click "Copy Error Report" (easiest) — or click "Download JSON" to save "${fileNameHint}".`,
+        `2. Note the app version shown here: ${versionLabel}.`,
+        `3. When internet is available, open your PathoLab Pro support chat / Google AI Studio chat.`,
+        `4. Paste the copied text directly into the message — OR attach the downloaded "${fileNameHint}" file.`,
+        `5. Briefly mention which screen or button you clicked (for example: Print Report, Bill QR, or Barcode Studio) and send it for a fast fix.`,
+      ],
+      privacyNote:
+        'Patient names, phone numbers, emails, and report values are automatically removed before saving or exporting.',
+    };
+  }
+
+  return {
+    title: `हा एरर रिपोर्ट कसा पाठवायचा? (${versionLabel})`,
+    versionLabel,
+    fileNameHint,
+    steps: [
+      `१. सर्वात सोपी पद्धत: "एरर रिपोर्ट कॉपी" बटणावर क्लिक करा — किंवा "JSON डाउनलोड" दाबून "${fileNameHint}" फाईल सेव्ह करा.`,
+      `२. सॉफ्टवेअरचे सध्याचे नाव व आवृत्ती येथे मॅच करा: ${versionLabel}.`,
+      `३. इंटरनेट सुरू झाल्यावर तुमची PathoLab Pro मदत चॅट / Google AI Studio चॅट उघडा.`,
+      `४. कॉपी केलेला मजकूर थेट मेसेजमध्ये पेस्ट करा — किंवा डाउनलोड केलेली "${fileNameHint}" फाईल जोडून पाठवा.`,
+      `५. कोणती स्क्रीन किंवा बटण दाबताना अडचण आली ते एका ओळीत लिहा (उदा. प्रिंट रिपोर्ट, बिल QR, बारकोड स्टुडिओ) व मेसेज पाठवा.`,
+    ],
+    privacyNote:
+      'रुग्णाचे नाव, फोन नंबर, ईमेल आणि रिपोर्ट रिझल्ट हे फाईलमध्ये आपोआप काढून टाकले जातात (डेटा १००% सुरक्षित).',
+  };
+}
+
 /**
  * Best-effort optional sync when online.
  * Only attempts HTTP POST when running over http/https (never on file:/// offline PCs)

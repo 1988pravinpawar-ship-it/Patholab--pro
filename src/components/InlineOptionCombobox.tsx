@@ -9,8 +9,8 @@ interface InlineOptionComboboxProps {
   onChange: (value: string) => void;
   onSelectOption: (value: string) => void;
   onUpdateOptions: (nextOptions: string[]) => void;
-  onAdvanceNext?: () => void;
-  onAdvancePrev?: () => void;
+  onAdvanceNext?: () => boolean | void;
+  onAdvancePrev?: () => boolean | void;
   onFocusScroll?: (el: HTMLElement | null) => void;
   autoOpenOnFocus?: boolean;
   placeholder?: string;
@@ -21,6 +21,8 @@ interface InlineOptionComboboxProps {
   title?: string;
   rightAdornment?: React.ReactNode;
   allowTextEdit?: boolean;
+  defaultResult?: string;
+  onSaveDefaultResult?: (nextDefault: string) => void;
 }
 
 export const InlineOptionCombobox: React.FC<InlineOptionComboboxProps> = ({
@@ -42,6 +44,8 @@ export const InlineOptionCombobox: React.FC<InlineOptionComboboxProps> = ({
   title,
   rightAdornment,
   allowTextEdit = true,
+  defaultResult = '',
+  onSaveDefaultResult,
 }) => {
   const inputRef = useRef<HTMLInputElement | HTMLTextAreaElement>(null);
   const popupRef = useRef<HTMLDivElement>(null);
@@ -49,6 +53,11 @@ export const InlineOptionCombobox: React.FC<InlineOptionComboboxProps> = ({
   const [isOpen, setIsOpen] = useState(false);
   const [highlightIdx, setHighlightIdx] = useState<number>(-1);
   const [newOptText, setNewOptText] = useState('');
+  const [showDefaultSection, setShowDefaultSection] = useState(false);
+  const [defaultDraft, setDefaultDraft] = useState(defaultResult);
+  const [defaultSavedTick, setDefaultSavedTick] = useState(false);
+  const [isEditingDefault, setIsEditingDefault] = useState(false);
+  const [confirmDeleteDefault, setConfirmDeleteDefault] = useState(false);
   const [editingIdx, setEditingIdx] = useState<number | null>(null);
   const [editingText, setEditingText] = useState('');
   const [pendingOptChange, setPendingOptChange] = useState<{
@@ -115,13 +124,19 @@ export const InlineOptionCombobox: React.FC<InlineOptionComboboxProps> = ({
       window.removeEventListener('scroll', handleReposition, true);
       window.removeEventListener('resize', handleReposition);
     };
-  }, [isOpen, options.length, editingIdx]);
+  }, [isOpen, options.length, editingIdx, showDefaultSection, isEditingDefault, confirmDeleteDefault]);
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      setShowDefaultSection(false);
+      setIsEditingDefault(false);
+      setConfirmDeleteDefault(false);
+      return;
+    }
+    setDefaultDraft(defaultResult || '');
     const idx = options.findIndex((o) => o === value);
     setHighlightIdx(idx >= 0 ? idx : options.length > 0 ? 0 : -1);
-  }, [isOpen]);
+  }, [isOpen, defaultResult]);
 
   useEffect(() => {
     if (!isOpen || highlightIdx < 0 || !listRef.current) return;
@@ -239,11 +254,16 @@ export const InlineOptionCombobox: React.FC<InlineOptionComboboxProps> = ({
     if (e.key === 'Tab') {
       setIsOpen(false);
       setEditingIdx(null);
-      e.preventDefault();
       if (e.shiftKey) {
-        onAdvancePrev?.();
+        const moved = onAdvancePrev?.();
+        if (moved !== false) {
+          e.preventDefault();
+        }
       } else {
-        onAdvanceNext?.();
+        const moved = onAdvanceNext?.();
+        if (moved !== false) {
+          e.preventDefault();
+        }
       }
     }
   };
@@ -575,34 +595,210 @@ export const InlineOptionCombobox: React.FC<InlineOptionComboboxProps> = ({
               </div>
             ) : (
               /* Inline Add Option bar right inside the dropdown popup */
-              <div className="p-1.5 bg-[#F1F5F9] border-t border-[#CBD5E1] flex items-center gap-1 shrink-0">
-                <input
-                  type="text"
-                  value={newOptText}
-                  onChange={(e) => setNewOptText(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      handleAddOption();
-                    } else if (e.key === 'Escape') {
-                      e.preventDefault();
-                      setIsOpen(false);
-                      inputRef.current?.focus({ preventScroll: true });
-                    }
-                  }}
-                  placeholder={isMr ? '+ नवीन पर्याय जोडा...' : '+ Add option...'}
-                  className="flex-1 min-w-0 h-6 px-1.5 bg-white border border-[#94A3B8] rounded text-[11px] font-medium text-[#17324D] focus:outline-none focus:border-[#1D4ED8]"
-                />
-                <button
-                  type="button"
-                  onClick={handleAddOption}
-                  className="h-6 px-2 inline-flex items-center gap-0.5 rounded bg-[#0F766E] hover:bg-[#115E59] text-white text-[11px] font-bold cursor-pointer shrink-0"
-                  title={isMr ? 'पर्याय जोडा' : 'Add option'}
-                >
-                  <Plus className="w-3 h-3" />
-                  <span>{isMr ? 'जोडा' : 'Add'}</span>
-                </button>
+              <div className="shrink-0">
+                <div className="p-1.5 bg-[#F1F5F9] border-t border-[#CBD5E1] flex items-center gap-1">
+                  <input
+                    type="text"
+                    value={newOptText}
+                    onChange={(e) => setNewOptText(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        handleAddOption();
+                      } else if (e.key === 'Escape') {
+                        e.preventDefault();
+                        setIsOpen(false);
+                        inputRef.current?.focus({ preventScroll: true });
+                      }
+                    }}
+                    placeholder={isMr ? '+ नवीन पर्याय जोडा...' : '+ Add option...'}
+                    className="flex-1 min-w-0 h-6 px-1.5 bg-white border border-[#94A3B8] rounded text-[11px] font-medium text-[#17324D] focus:outline-none focus:border-[#1D4ED8]"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddOption}
+                    className="h-6 px-2 inline-flex items-center gap-0.5 rounded bg-[#0F766E] hover:bg-[#115E59] text-white text-[11px] font-bold cursor-pointer shrink-0"
+                    title={isMr ? 'पर्याय जोडा' : 'Add option'}
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>{isMr ? 'जोडा' : 'Add'}</span>
+                  </button>
+                </div>
+
+                {onSaveDefaultResult && (
+                  <div className="border-t border-[#CBD5E1] bg-[#F8FAFC]">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setShowDefaultSection((prev) => {
+                          const next = !prev;
+                          if (next) {
+                            setDefaultDraft(defaultResult || '');
+                            setIsEditingDefault(false);
+                            setConfirmDeleteDefault(false);
+                          }
+                          return next;
+                        });
+                      }}
+                      className="w-full px-2 py-1 flex items-center justify-between text-[11px] font-bold text-[#17324D] hover:bg-[#E2E8F0] transition cursor-pointer"
+                    >
+                      <span className="truncate">
+                        {isMr ? 'डिफॉल्ट रिझल्ट सेटिंग (Show/Hide)' : 'Default Result (Show/Hide)'}
+                      </span>
+                      <span className="text-[10px] text-[#0F766E] font-extrabold shrink-0 ml-1">
+                        {showDefaultSection ? '▲' : '▼'}
+                      </span>
+                    </button>
+
+                    {showDefaultSection && (
+                      <div className="px-1.5 pb-1.5 pt-0.5 space-y-1">
+                        {/* Saved Default Result Row with Edit (Pencil) & Delete (Trash2) matching sibling option lines */}
+                        {defaultResult && !isEditingDefault && (
+                          confirmDeleteDefault ? (
+                            <div className="px-2 py-1.5 bg-[#FFFBEB] border border-[#D97706] rounded flex items-center justify-between gap-1.5">
+                              <span className="text-[11px] font-bold text-[#92400E] truncate">
+                                {isMr ? 'डिफॉल्ट रिझल्ट हटवायचा?' : 'Delete default result?'}
+                              </span>
+                              <div className="flex items-center gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setConfirmDeleteDefault(false);
+                                  }}
+                                  className="h-6 px-2 rounded bg-white hover:bg-slate-100 text-[#475569] border border-[#CBD5E1] text-[10px] font-bold cursor-pointer"
+                                >
+                                  {isMr ? 'नाही' : 'No'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setDefaultDraft('');
+                                    setConfirmDeleteDefault(false);
+                                    setIsEditingDefault(true);
+                                    onSaveDefaultResult('');
+                                  }}
+                                  className="h-6 px-2 rounded bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-bold cursor-pointer"
+                                >
+                                  {isMr ? 'हो' : 'Yes'}
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="flex items-center justify-between gap-1 px-2 py-1 bg-[#DCFCE7]/70 border border-[#86EFAC] rounded text-[11px]">
+                              <span className="font-bold text-[#166534] whitespace-pre-wrap break-words leading-snug min-w-0 flex-1">
+                                {defaultResult}
+                              </span>
+                              <span className="inline-flex items-center gap-0.5 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setDefaultDraft(defaultResult);
+                                    setConfirmDeleteDefault(false);
+                                    setIsEditingDefault(true);
+                                  }}
+                                  className="p-1 rounded text-slate-600 hover:text-[#1D4ED8] hover:bg-blue-50 cursor-pointer"
+                                  title={isMr ? 'डिफॉल्ट बदला (Edit)' : 'Edit default'}
+                                >
+                                  <Pencil className="w-3 h-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setConfirmDeleteDefault(true);
+                                  }}
+                                  className="p-1 rounded text-slate-600 hover:text-[#B91C1C] hover:bg-red-50 cursor-pointer"
+                                  title={isMr ? 'डिफॉल्ट डिलीट करा (Delete)' : 'Delete default'}
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                </button>
+                              </span>
+                            </div>
+                          )
+                        )}
+
+                        {/* Input / Edit Row (shown when empty or editing) */}
+                        {(!defaultResult || isEditingDefault) && (
+                          <div className="flex items-center gap-1">
+                            <input
+                              type="text"
+                              autoFocus={isEditingDefault}
+                              value={defaultDraft}
+                              onChange={(e) => setDefaultDraft(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  onSaveDefaultResult(defaultDraft.trim());
+                                  setIsEditingDefault(false);
+                                  setDefaultSavedTick(true);
+                                  setTimeout(() => setDefaultSavedTick(false), 1500);
+                                } else if (e.key === 'Escape') {
+                                  e.preventDefault();
+                                  if (isEditingDefault) {
+                                    setDefaultDraft(defaultResult || '');
+                                    setIsEditingDefault(false);
+                                  } else {
+                                    setShowDefaultSection(false);
+                                  }
+                                }
+                              }}
+                              placeholder={isMr ? 'उदा. Absent / 00' : 'e.g. Absent / 00'}
+                              className="flex-1 min-w-0 h-6 px-1.5 bg-white border border-[#94A3B8] rounded text-[11px] font-semibold text-[#17324D] focus:outline-none focus:border-[#0F766E]"
+                            />
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onSaveDefaultResult(defaultDraft.trim());
+                                setIsEditingDefault(false);
+                                setDefaultSavedTick(true);
+                                setTimeout(() => setDefaultSavedTick(false), 1500);
+                              }}
+                              className="h-6 px-2 rounded bg-[#17324D] hover:bg-[#1E4163] text-white text-[10px] font-bold cursor-pointer shrink-0 inline-flex items-center gap-0.5"
+                              title={isMr ? 'सेव्ह करा' : 'Save default'}
+                            >
+                              {defaultSavedTick ? <Check className="w-3 h-3" /> : isMr ? 'सेव्ह' : 'Save'}
+                            </button>
+                            {isEditingDefault && defaultResult && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setDefaultDraft(defaultResult);
+                                  setIsEditingDefault(false);
+                                }}
+                                className="h-6 w-6 flex items-center justify-center rounded bg-slate-200 hover:bg-slate-300 text-slate-700 cursor-pointer shrink-0"
+                                title={isMr ? 'रद्द करा' : 'Cancel'}
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            )}
+                            {(defaultResult || defaultDraft) && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setDefaultDraft('');
+                                  onSaveDefaultResult('');
+                                }}
+                                className="h-6 px-1.5 rounded bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[10px] font-bold cursor-pointer shrink-0"
+                                title={isMr ? 'डिफॉल्ट काढा' : 'Clear default'}
+                              >
+                                {isMr ? 'काढा' : 'Clear'}
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             )}
           </div>,

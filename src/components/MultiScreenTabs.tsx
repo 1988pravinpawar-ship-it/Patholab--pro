@@ -67,34 +67,34 @@ export const MultiScreenTabs: React.FC<MultiScreenTabsProps> = ({
   void onToggleExperienceMode;
 
   return (
-    <div className="no-print bg-[#102438] border-b border-[#2B4C6F] px-2.5 py-1 flex flex-wrap items-center justify-between gap-1.5 select-none">
-      <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none min-w-0 flex-1">
+    <div className="no-print pl-chrome-bar-deep border-b-2 px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2 select-none">
+      <div className="flex items-center gap-2 overflow-x-auto scrollbar-none min-w-0 flex-1 py-0.5">
         {tabs.map((tab) => {
           const isActive = tab.id === activeTabId;
           return (
             <div
               key={tab.id}
               onClick={() => onSelectTab(tab.id)}
-              className={`min-h-[28px] group flex items-center gap-1 px-2 py-0.5 rounded-lg text-xs font-bold transition cursor-pointer border whitespace-nowrap shrink-0 ${
+              className={`pl-btn-tactile min-h-[32px] group flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-extrabold cursor-pointer border whitespace-nowrap shrink-0 ${
                 isActive
-                  ? 'bg-[#0F766E] text-white border-teal-300 shadow-xs'
-                  : 'bg-[#17324D] text-slate-200 hover:text-white hover:bg-[#1E3F60] border-[#2B4C6F]'
+                  ? 'bg-[#0F766E] text-white border-[#0A4F49]'
+                  : 'bg-white text-[#152230] hover:bg-[#F1F5F9] border-[#64748B]'
               }`}
               title={tab.title}
             >
               {tab.type === 'patient-session' ? (
-                <UserCheck className={`w-3.5 h-3.5 ${isActive ? 'text-white' : 'text-teal-300'}`} />
+                <UserCheck className={`w-3.5 h-3.5 ${isActive ? 'text-white' : 'text-[#0F766E]'}`} />
               ) : tab.moduleId === 'dashboard' ? (
-                <BarChart3 className={`w-3.5 h-3.5 ${isActive ? 'text-white' : 'text-sky-300'}`} />
+                <BarChart3 className={`w-3.5 h-3.5 ${isActive ? 'text-white' : 'text-[#1D4ED8]'}`} />
               ) : tab.moduleId === 'doctor-commission' ? (
-                <Stethoscope className={`w-3.5 h-3.5 ${isActive ? 'text-white' : 'text-indigo-300'}`} />
+                <Stethoscope className={`w-3.5 h-3.5 ${isActive ? 'text-white' : 'text-[#4338CA]'}`} />
               ) : (
-                <Layers className={`w-3.5 h-3.5 ${isActive ? 'text-white' : 'text-amber-300'}`} />
+                <Layers className={`w-3.5 h-3.5 ${isActive ? 'text-white' : 'text-[#B45309]'}`} />
               )}
-              <span className="truncate max-w-[120px] sm:max-w-[155px]">{tab.title}</span>
+              <span className="truncate max-w-[130px] sm:max-w-[165px]">{tab.title}</span>
               {tab.isDirty && (
                 <span
-                  className="px-1 rounded bg-amber-400 text-[#17324D] text-[10px] font-extrabold"
+                  className="px-1 rounded bg-amber-300 text-[#152230] border border-amber-600/40 text-[10px] font-extrabold"
                   title={isMr ? 'अनसेव्हड बदल' : 'Unsaved changes'}
                 >
                   •
@@ -107,10 +107,14 @@ export const MultiScreenTabs: React.FC<MultiScreenTabsProps> = ({
                     e.stopPropagation();
                     onCloseTab(tab.id);
                   }}
-                  className="p-0.5 hover:bg-[#B91C1C] rounded text-slate-200 hover:text-white transition"
+                  className={`p-0.5 rounded transition cursor-pointer ${
+                    isActive
+                      ? 'hover:bg-[#B91C1C] text-teal-100 hover:text-white'
+                      : 'hover:bg-[#FEE2E2] text-[#475569] hover:text-[#B91C1C]'
+                  }`}
                   title={isMr ? 'स्क्रीन टॅब बंद करा' : 'Close Screen Tab'}
                 >
-                  <X className="w-3 h-3" />
+                  <X className="w-3.5 h-3.5" />
                 </button>
               )}
             </div>
@@ -120,36 +124,36 @@ export const MultiScreenTabs: React.FC<MultiScreenTabsProps> = ({
         <button
           type="button"
           onClick={onNewPatientTab}
-          className="min-h-[28px] px-2 rounded-lg bg-[#17324D] hover:bg-[#1E3F60] text-white transition cursor-pointer border border-[#35618C] shrink-0 flex items-center gap-1 text-xs font-bold whitespace-nowrap"
+          className="pl-btn-tactile min-h-[32px] px-2.5 rounded-lg bg-[#0F766E] hover:bg-[#115E59] text-white cursor-pointer border border-[#0A4F49] shrink-0 flex items-center gap-1 text-xs font-extrabold whitespace-nowrap"
           title={isMr ? 'नवीन रुग्ण टॅब जोडा (+)' : 'Add Patient Tab (+)'}
         >
-          <Plus className="w-3.5 h-3.5" />
+          <Plus className="w-4 h-4" />
         </button>
       </div>
 
-      {/* Compact Self-Service Workspace Sizing, Scale & v4.1.7 Badge */}
-      <div className="flex items-center flex-wrap gap-1 shrink-0">
+      {/* Compact Self-Service Workspace Sizing, Scale & v4.1.9 Badge */}
+      <div className="flex items-center flex-wrap gap-2 shrink-0 py-0.5">
         {/* Per-Screen Width Selector */}
         {!isSplitView && (
           <div
-            className="flex items-center bg-[#17324D] border border-[#2B4C6F] rounded-lg p-0.5 gap-0.5"
+            className="flex items-center bg-[#E7ECF2] border border-[#7C8B9E] rounded-lg p-0.5 gap-1"
             title={isMr ? 'या स्क्रीनची रुंदी बदला (Compact / Med / Full)' : 'Set width for this screen'}
           >
             {(
               [
-                { id: 'compact', label: isMr ? 'छोटी' : 'Compact', short: isMr ? 'S' : 'S' },
-                { id: 'medium', label: isMr ? 'मध्यम' : 'Med', short: isMr ? 'M' : 'M' },
-                { id: 'full', label: isMr ? 'पूर्ण' : 'Full', short: isMr ? 'L' : 'L' },
+                { id: 'compact', label: isMr ? 'छोटी' : 'Compact', short: 'S' },
+                { id: 'medium', label: isMr ? 'मध्यम' : 'Med', short: 'M' },
+                { id: 'full', label: isMr ? 'पूर्ण' : 'Full', short: 'L' },
               ] as const
             ).map((opt) => (
               <button
                 key={opt.id}
                 type="button"
                 onClick={() => onChangeScreenWidth(opt.id)}
-                className={`min-h-[24px] px-1.5 py-0.5 rounded text-[11px] font-bold transition cursor-pointer whitespace-nowrap shrink-0 ${
+                className={`pl-btn-tactile min-h-[26px] px-2 py-0.5 rounded text-[11px] font-extrabold cursor-pointer whitespace-nowrap shrink-0 border ${
                   screenWidth === opt.id
-                    ? 'bg-[#0F766E] text-white'
-                    : 'text-slate-300 hover:text-white hover:bg-[#1E3F60]'
+                    ? 'bg-[#0F766E] text-white border-[#0A4F49]'
+                    : 'bg-white text-[#152230] border-[#94A3B8] hover:bg-[#F1F5F9]'
                 }`}
                 title={opt.label}
               >
@@ -163,14 +167,14 @@ export const MultiScreenTabs: React.FC<MultiScreenTabsProps> = ({
         {/* Per-Screen Scale Stepper */}
         {!isSplitView && (
           <div
-            className="flex items-center bg-[#17324D] border border-[#2B4C6F] rounded-lg p-0.5 gap-0.5"
+            className="flex items-center bg-[#E7ECF2] border border-[#7C8B9E] rounded-lg p-0.5 gap-1"
             title={isMr ? 'या स्क्रीनचा आकार / झूम कमी-जास्त करा (75% - 105%)' : 'Adjust scale for this screen (75% - 105%)'}
           >
             <button
               type="button"
               onClick={() => onStepScreenScale(-1)}
               disabled={screenScale <= 75}
-              className="min-h-[24px] px-1 rounded text-slate-200 hover:bg-[#1E3F60] disabled:opacity-40 cursor-pointer"
+              className="pl-btn-tactile min-h-[26px] px-1.5 rounded bg-white text-[#152230] border border-[#94A3B8] hover:bg-[#F1F5F9] disabled:opacity-40 cursor-pointer"
               title={isMr ? 'स्क्रीन लहान करा (-)' : 'Decrease screen scale'}
             >
               <Minus className="w-3 h-3" />
@@ -178,7 +182,7 @@ export const MultiScreenTabs: React.FC<MultiScreenTabsProps> = ({
             <button
               type="button"
               onClick={() => onStepScreenScale(0)}
-              className="min-h-[24px] px-1 rounded text-[11px] font-mono font-bold text-slate-100 hover:bg-[#1E3F60] tabular-nums cursor-pointer whitespace-nowrap"
+              className="min-h-[26px] px-1.5 rounded text-[11px] font-mono font-extrabold text-[#152230] hover:bg-white tabular-nums cursor-pointer whitespace-nowrap"
               title={isMr ? '१००% वर रिसेट करा' : 'Reset scale to 100%'}
             >
               {screenScale}%
@@ -187,7 +191,7 @@ export const MultiScreenTabs: React.FC<MultiScreenTabsProps> = ({
               type="button"
               onClick={() => onStepScreenScale(1)}
               disabled={screenScale >= 105}
-              className="min-h-[24px] px-1 rounded text-slate-200 hover:bg-[#1E3F60] disabled:opacity-40 cursor-pointer"
+              className="pl-btn-tactile min-h-[26px] px-1.5 rounded bg-white text-[#152230] border border-[#94A3B8] hover:bg-[#F1F5F9] disabled:opacity-40 cursor-pointer"
               title={isMr ? 'स्क्रीन मोठी करा (+)' : 'Increase screen scale'}
             >
               <Plus className="w-3 h-3" />
@@ -195,12 +199,12 @@ export const MultiScreenTabs: React.FC<MultiScreenTabsProps> = ({
           </div>
         )}
 
-        {/* Single Active Version Badge (v4.1.7 Only) */}
+        {/* Single Active Version Badge */}
         <div
-          className="min-h-[26px] flex items-center gap-1 px-2 py-0.5 rounded-lg bg-[#0F766E] border border-teal-300 text-white text-[11px] font-extrabold font-mono whitespace-nowrap shrink-0"
-          title={isMr ? `PathoLab Pro v${APP_VERSION}` : `PathoLab Pro v${APP_VERSION}`}
+          className="min-h-[28px] flex items-center gap-1 px-2 py-0.5 rounded-lg bg-[#E6F4F1] border border-[#0F766E] text-[#0F524C] text-[11px] font-extrabold font-mono whitespace-nowrap shrink-0"
+          title={`PathoLab Pro v${APP_VERSION}`}
         >
-          <Sparkles className="w-3 h-3 text-teal-200 shrink-0" />
+          <Sparkles className="w-3 h-3 text-[#0F766E] shrink-0" />
           <span>v{APP_VERSION}</span>
         </div>
 
@@ -208,16 +212,16 @@ export const MultiScreenTabs: React.FC<MultiScreenTabsProps> = ({
         <button
           type="button"
           onClick={onToggleSplitView}
-          className={`min-h-[28px] flex items-center gap-1 px-2 py-0.5 rounded-lg text-xs font-bold transition cursor-pointer border whitespace-nowrap shrink-0 ${
+          className={`pl-btn-tactile min-h-[32px] flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-extrabold cursor-pointer border whitespace-nowrap shrink-0 ${
             isSplitView
-              ? 'bg-[#0F766E] border-teal-300 text-white'
-              : 'bg-[#17324D] border-[#35618C] text-white hover:bg-[#1E3F60]'
+              ? 'bg-[#FEF3C7] border-[#B45309] text-[#78350F]'
+              : 'bg-white border-[#64748B] text-[#152230] hover:bg-[#F1F5F9]'
           }`}
           title={isMr ? 'ड्युएल / स्प्लिट स्क्रीन मोड' : 'Toggle Dual Split-Screen'}
         >
-          <Columns2 className="w-3.5 h-3.5" />
+          <Columns2 className={`w-3.5 h-3.5 ${isSplitView ? 'text-[#92400E]' : 'text-[#0F766E]'}`} />
           <span className="hidden lg:inline">
-            {isSplitView ? (isMr ? 'स्प्लिट' : 'Split') : isMr ? 'स्प्लिट' : 'Split'}
+            {isSplitView ? (isMr ? 'स्प्लिट चालू' : 'Split ON') : isMr ? 'स्प्लिट' : 'Split'}
           </span>
         </button>
       </div>

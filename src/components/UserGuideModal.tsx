@@ -37,10 +37,10 @@ export const UserGuideModal: React.FC<UserGuideModalProps> = ({ language }) => {
       {/* Help Button in Navigation */}
       <button
         onClick={() => setIsOpen(true)}
-        className="flex items-center gap-1.5 px-3 py-1.5 bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 hover:text-white text-xs font-semibold rounded-lg border border-amber-400/30 transition cursor-pointer"
+        className="pl-btn-tactile min-h-[36px] flex items-center gap-1.5 px-3 py-1 bg-[#FEF3C7] hover:bg-amber-200 text-[#78350F] text-xs sm:text-sm font-extrabold rounded-lg border border-[#B45309] cursor-pointer whitespace-nowrap"
         title={isMr ? "वापर कसा करावा? (मार्गदर्शक)" : "User Guide & Help"}
       >
-        <HelpCircle className="w-4 h-4 text-amber-300" />
+        <HelpCircle className="w-4 h-4 text-[#92400E]" />
         <span className="hidden md:inline">{isMr ? 'मदत व वापर कसा करावा?' : 'User Guide'}</span>
       </button>
 

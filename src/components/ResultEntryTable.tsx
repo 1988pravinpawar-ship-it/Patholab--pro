@@ -85,6 +85,7 @@ interface ResultEntryTableProps {
   screenLayout?: ScreenLayoutMode;
   useShortTestNames?: boolean;
   onSaveParameterOptions?: (testId: string, testName: string, options: string[]) => void;
+  onSaveParameterDefaultResult?: (testId: string, testName: string, defaultResult: string) => void;
   onSyncParameterRange?: (
     testId: string,
     testName: string,
@@ -125,6 +126,7 @@ export const ResultEntryTable: React.FC<ResultEntryTableProps> = ({
   screenLayout = 'compact',
   useShortTestNames = true,
   onSaveParameterOptions,
+  onSaveParameterDefaultResult,
   onSyncParameterRange,
   onSyncParameterRangeMulti,
   onSyncParameterUnit,
@@ -375,16 +377,25 @@ export const ResultEntryTable: React.FC<ResultEntryTableProps> = ({
       (e.key === 'Tab' && !e.shiftKey) ||
       e.key === 'ArrowDown'
     ) {
-      e.preventDefault();
-      if (!focusStepInput(currentIndex, 1)) {
+      if (focusStepInput(currentIndex, 1)) {
+        e.preventDefault();
+      } else {
         const saveBtn =
           document.getElementById('bottom-save-button') ||
           document.getElementById('fast-save-button');
-        if (saveBtn) saveBtn.focus();
+        if (saveBtn) {
+          e.preventDefault();
+          saveBtn.focus();
+        } else if (e.key !== 'Tab') {
+          e.preventDefault();
+        }
       }
     } else if ((e.key === 'Tab' && e.shiftKey) || e.key === 'ArrowUp') {
-      e.preventDefault();
-      focusStepInput(currentIndex, -1);
+      if (focusStepInput(currentIndex, -1)) {
+        e.preventDefault();
+      } else if (e.key !== 'Tab') {
+        e.preventDefault();
+      }
     }
   };
 
@@ -1339,6 +1350,14 @@ export const ResultEntryTable: React.FC<ResultEntryTableProps> = ({
                                   onSaveParameterOptions(item.testId, item.testName, nextOpts);
                                 }
                               };
+                              const rowDefaultResult = String(
+                                master?.defaultResult ?? master?.defaultAutofillValue ?? ''
+                              ).trim();
+                              const persistDefaultForRow = onSaveParameterDefaultResult
+                                ? (nextDefault: string) => {
+                                    onSaveParameterDefaultResult(item.testId, item.testName, nextDefault);
+                                  }
+                                : undefined;
                               const prevResult =
                                 patientIdOrName && savedReports
                                   ? findPreviousResultForParameter(
@@ -1363,22 +1382,25 @@ export const ResultEntryTable: React.FC<ResultEntryTableProps> = ({
                                           id={`result-input-${index}`}
                                           value={displayedNumericValue}
                                           options={numericCustomOpts}
+                                          defaultResult={rowDefaultResult}
+                                          onSaveDefaultResult={persistDefaultForRow}
                                           isNumeric={true}
                                           inputMode="decimal"
                                           isMr={isMr}
                                           autoOpenOnFocus={numericCustomOpts.length > 0}
                                           onFocusScroll={scrollFieldIntoCenterView}
                                           onAdvanceNext={() => {
-                                            if (!focusStepInput(index, 1)) {
-                                              const saveBtn =
-                                                document.getElementById('bottom-save-button') ||
-                                                document.getElementById('fast-save-button');
-                                              if (saveBtn) saveBtn.focus();
+                                            if (focusStepInput(index, 1)) return true;
+                                            const saveBtn =
+                                              document.getElementById('bottom-save-button') ||
+                                              document.getElementById('fast-save-button');
+                                            if (saveBtn) {
+                                              saveBtn.focus();
+                                              return true;
                                             }
+                                            return false;
                                           }}
-                                          onAdvancePrev={() => {
-                                            focusStepInput(index, -1);
-                                          }}
+                                          onAdvancePrev={() => focusStepInput(index, -1)}
                                           onSelectOption={(picked) => applyQuickResult(index, picked)}
                                           onUpdateOptions={persistOptionsForRow}
                                           onChange={(rawVal) => {
@@ -1476,20 +1498,23 @@ export const ResultEntryTable: React.FC<ResultEntryTableProps> = ({
                                         id={`result-input-${index}`}
                                         value={item.result}
                                         options={masterCustomOpts}
+                                        defaultResult={rowDefaultResult}
+                                        onSaveDefaultResult={persistDefaultForRow}
                                         isMr={isMr}
                                         autoOpenOnFocus={true}
                                         onFocusScroll={scrollFieldIntoCenterView}
                                         onAdvanceNext={() => {
-                                          if (!focusStepInput(index, 1)) {
-                                            const saveBtn =
-                                              document.getElementById('bottom-save-button') ||
-                                              document.getElementById('fast-save-button');
-                                            if (saveBtn) saveBtn.focus();
+                                          if (focusStepInput(index, 1)) return true;
+                                          const saveBtn =
+                                            document.getElementById('bottom-save-button') ||
+                                            document.getElementById('fast-save-button');
+                                          if (saveBtn) {
+                                            saveBtn.focus();
+                                            return true;
                                           }
+                                          return false;
                                         }}
-                                        onAdvancePrev={() => {
-                                          focusStepInput(index, -1);
-                                        }}
+                                        onAdvancePrev={() => focusStepInput(index, -1)}
                                         onChange={(val) =>
                                           handleResultChange(index, normalizeLiveInput(val))
                                         }
@@ -1585,20 +1610,23 @@ export const ResultEntryTable: React.FC<ResultEntryTableProps> = ({
                                           id={`result-input-${index}`}
                                           value={item.result}
                                           options={masterCustomOpts}
+                                          defaultResult={rowDefaultResult}
+                                          onSaveDefaultResult={persistDefaultForRow}
                                           isMr={isMr}
                                           autoOpenOnFocus={masterCustomOpts.length > 0}
                                           onFocusScroll={scrollFieldIntoCenterView}
                                           onAdvanceNext={() => {
-                                            if (!focusStepInput(index, 1)) {
-                                              const saveBtn =
-                                                document.getElementById('bottom-save-button') ||
-                                                document.getElementById('fast-save-button');
-                                              if (saveBtn) saveBtn.focus();
+                                            if (focusStepInput(index, 1)) return true;
+                                            const saveBtn =
+                                              document.getElementById('bottom-save-button') ||
+                                              document.getElementById('fast-save-button');
+                                            if (saveBtn) {
+                                              saveBtn.focus();
+                                              return true;
                                             }
+                                            return false;
                                           }}
-                                          onAdvancePrev={() => {
-                                            focusStepInput(index, -1);
-                                          }}
+                                          onAdvancePrev={() => focusStepInput(index, -1)}
                                           onChange={(val) =>
                                             handleResultChange(index, normalizeLiveInput(val))
                                           }

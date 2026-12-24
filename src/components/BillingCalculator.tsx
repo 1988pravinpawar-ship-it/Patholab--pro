@@ -220,18 +220,22 @@ export const BillingCalculator: React.FC<BillingCalculatorProps> = ({
 
   return (
     <div
-      className={`bg-white rounded-2xl shadow-sm border border-[#D4DEE6] text-base text-[#263746] ${
-        compactLayout ? 'p-2 space-y-1.5' : 'p-4 sm:p-5 space-y-4'
+      className={`bg-[#EBF4F2] rounded-2xl shadow-sm border-2 border-[#5D8E88] text-base text-[#152230] ${
+        compactLayout ? 'p-2.5 space-y-2' : 'p-4 sm:p-5 space-y-3.5'
       }`}
     >
       {/* Top Header & Quick Financial Ribbon */}
-      <div className={`flex flex-wrap items-center justify-between border-b border-[#E9EEF2] ${compactLayout ? 'gap-1.5 pb-1.5' : 'gap-2.5 pb-3'}`}>
-        <div className="flex items-center gap-1.5 shrink-0">
-          <div className={`${compactLayout ? 'p-1' : 'p-1.5'} bg-[#E6F4F1] text-[#0F766E] rounded-lg border border-[#0F766E]/25`}>
-            <Calculator className={compactLayout ? 'w-4 h-4' : 'w-4 h-4 sm:w-5 sm:h-5'} />
+      <div
+        className={`flex flex-wrap items-center justify-between bg-[#D8EAE6] border-2 border-[#6C9E98] rounded-xl ${
+          compactLayout ? 'px-2.5 py-1.5 gap-2' : 'px-3.5 py-2.5 gap-3'
+        }`}
+      >
+        <div className="flex items-center gap-2 shrink-0">
+          <div className={`${compactLayout ? 'p-1.5' : 'p-2'} bg-white text-[#0F766E] rounded-lg border-2 border-[#0F766E]/40 shadow-2xs`}>
+            <Calculator className={compactLayout ? 'w-4 h-4' : 'w-5 h-5'} />
           </div>
           <div>
-            <h2 className={`font-extrabold text-[#17324D] leading-tight ${compactLayout ? 'text-sm sm:text-base' : 'text-lg sm:text-xl'}`}>
+            <h2 className={`font-black text-[#152230] leading-tight ${compactLayout ? 'text-sm sm:text-base' : 'text-lg sm:text-xl'}`}>
               {compactLayout
                 ? isMr
                   ? 'बिलिंग आणि पेमेंट'
@@ -241,7 +245,7 @@ export const BillingCalculator: React.FC<BillingCalculatorProps> = ({
                   : 'Billing & Accounts'}
             </h2>
             {!compactLayout && (
-              <p className="text-sm text-[#4B5563] font-medium">
+              <p className="text-xs sm:text-sm text-[#334155] font-semibold">
                 {isMr
                   ? 'सवलत, जमा रक्कम आणि निव्वळ नफा झटपट हिशोब'
                   : 'Fast charges, discounts, payments & profit summary'}
@@ -250,79 +254,90 @@ export const BillingCalculator: React.FC<BillingCalculatorProps> = ({
           </div>
         </div>
 
-        {/* High Contrast Financial Badges */}
-        <div className={`flex flex-wrap items-center ${compactLayout ? 'gap-1' : 'gap-2'}`}>
-          <div className={`${compactLayout ? 'px-2 py-0.5 text-xs rounded-lg' : 'px-3 py-1.5 text-sm sm:text-base rounded-xl'} bg-[#F8FAFC] border border-[#CBD5E1] text-[#263746]`}>
-            <span className="text-[#4B5563] font-semibold mr-1">
+        {/* High Contrast Financial Summary Boxes */}
+        <div className={`flex flex-wrap items-center ${compactLayout ? 'gap-1.5' : 'gap-2'}`}>
+          <div className={`${compactLayout ? 'px-2.5 py-1 text-xs rounded-lg' : 'px-3 py-1.5 text-sm rounded-xl'} bg-white border-2 border-[#64748B] text-[#152230] font-bold`}>
+            <span className="text-[#475569] mr-1">
               {isMr ? 'एकूण:' : 'Gross:'}
             </span>
-            <strong className="font-mono font-extrabold text-[#17324D] tabular-nums">
+            <strong className="font-mono font-black text-[#152230] tabular-nums">
               {formatINR(billing.grossAmount)}
             </strong>
           </div>
 
           {!compactLayout && totalTestCostCalculated > 0 && (
             <div
-              className="px-3 py-1.5 rounded-xl bg-[#FEF3C7] border border-[#92400E]/30 text-sm sm:text-base text-[#92400E]"
+              className="px-3 py-1.5 rounded-xl bg-[#FEF3C7] border-2 border-[#B45309]/60 text-sm text-[#78350F] font-bold"
               title={
                 isMr
                   ? 'टेस्ट रिएजंट खर्च एकूण बिलातून आपोआप वजा होतो'
                   : 'Reagent cost auto-deducted'
               }
             >
-              <span className="font-semibold mr-1.5">
+              <span className="mr-1">
                 {isMr ? 'खर्च:' : 'Cost:'}
               </span>
-              <strong className="font-mono font-extrabold">
+              <strong className="font-mono font-black">
                 -₹{totalTestCostCalculated}
               </strong>
             </div>
           )}
 
           {billing.discountAmount > 0 && (
-            <div className={`${compactLayout ? 'px-2 py-0.5 text-xs rounded-lg' : 'px-3 py-1.5 text-sm sm:text-base rounded-xl'} bg-[#EFF6FF] border border-[#1D4ED8]/30 text-[#1D4ED8]`}>
-              <span className="font-semibold mr-1">
+            <div className={`${compactLayout ? 'px-2.5 py-1 text-xs rounded-lg' : 'px-3 py-1.5 text-sm rounded-xl'} bg-[#EFF6FF] border-2 border-[#1D4ED8]/60 text-[#1E3A8A] font-bold`}>
+              <span className="mr-1">
                 {isMr ? 'सवलत:' : 'Disc:'}
               </span>
-              <strong className="font-mono font-extrabold tabular-nums">
+              <strong className="font-mono font-black tabular-nums">
                 -₹{billing.discountAmount}
               </strong>
             </div>
           )}
 
           {(billing.concessionAmount || 0) > 0 && (
-            <div className={`${compactLayout ? 'px-2 py-0.5 text-xs rounded-lg' : 'px-3 py-1.5 text-sm sm:text-base rounded-xl'} bg-purple-100 border border-purple-400 text-purple-950`}>
-              <span className="font-semibold mr-1">
+            <div className={`${compactLayout ? 'px-2.5 py-1 text-xs rounded-lg' : 'px-3 py-1.5 text-sm rounded-xl'} bg-purple-100 border-2 border-purple-500 text-purple-950 font-bold`}>
+              <span className="mr-1">
                 {isMr ? 'माफ:' : 'Waived:'}
               </span>
-              <strong className="font-mono font-extrabold tabular-nums">
+              <strong className="font-mono font-black tabular-nums">
                 -₹{billing.concessionAmount}
               </strong>
             </div>
           )}
 
-          <div className={`${compactLayout ? 'px-2.5 py-0.5 text-xs rounded-lg' : 'px-3.5 py-1.5 text-sm sm:text-base rounded-xl'} bg-[#DCFCE7] border border-[#166534]/40 text-[#166534] font-bold shadow-2xs`}>
+          <div className={`${compactLayout ? 'px-3 py-1 text-xs rounded-lg' : 'px-3.5 py-1.5 text-sm sm:text-base rounded-xl'} bg-[#DCFCE7] border-2 border-[#15803D] text-[#14532D] font-extrabold shadow-2xs`}>
             <span className="mr-1">
               {isMr ? 'देय:' : 'Payable:'}
             </span>
-            <span className={`font-mono font-black tabular-nums ${compactLayout ? 'text-xs sm:text-sm' : 'text-base sm:text-lg'}`}>
+            <span className={`font-mono font-black tabular-nums ${compactLayout ? 'text-sm' : 'text-base sm:text-lg'}`}>
               {formatINR(billing.netPatientPayable)}
             </span>
           </div>
 
+          <div
+            className={`${compactLayout ? 'px-2.5 py-1 text-xs rounded-lg' : 'px-3 py-1.5 text-sm rounded-xl'} font-extrabold border-2 tabular-nums ${
+              billing.balanceAmount > 0
+                ? 'bg-[#FEE2E2] border-[#B91C1C] text-[#7F1D1D]'
+                : 'bg-white border-[#15803D] text-[#14532D]'
+            }`}
+          >
+            <span className="mr-1">{isMr ? 'बाकी:' : 'Due:'}</span>
+            <span className="font-mono font-black">{formatINR(billing.balanceAmount)}</span>
+          </div>
+
           {!compactLayout && (
             <div
-              className="px-3.5 py-1.5 rounded-xl bg-[#EFF6FF] border border-[#1D4ED8]/35 text-sm sm:text-base text-[#1D4ED8] font-bold"
+              className="px-3 py-1.5 rounded-xl bg-[#EFF6FF] border-2 border-[#1D4ED8]/60 text-sm text-[#1E3A8A] font-bold"
               title={
                 isMr
                   ? 'सर्व कपातीनंतरचा Net Commission Base'
                   : 'Net Commission Base after all pre-percentage deductions'
               }
             >
-              <span className="mr-1.5">
+              <span className="mr-1">
                 {isMr ? 'कमिशन बेस:' : 'Comm. Base:'}
               </span>
-              <span className="font-mono font-black text-base sm:text-lg">
+              <span className="font-mono font-black text-base">
                 {formatINR(doctorCommPreview.commissionBase)}
               </span>
             </div>
@@ -330,7 +345,7 @@ export const BillingCalculator: React.FC<BillingCalculatorProps> = ({
 
           {showDoctorLabPercent && (
             <div
-              className={`${compactLayout ? 'px-2 py-0.5 text-xs rounded-lg' : 'px-3.5 py-1.5 text-sm sm:text-base rounded-xl'} bg-[#E6F4F1] border border-[#0F766E]/40 text-[#0F766E] font-bold`}
+              className={`${compactLayout ? 'px-2.5 py-1 text-xs rounded-lg' : 'px-3.5 py-1.5 text-sm rounded-xl'} bg-[#E6F4F1] border-2 border-[#0F766E] text-[#0F524C] font-bold`}
               title={
                 isMr
                   ? 'सर्व खर्च वजा जाता लॅबचा निव्वळ हिस्सा'
@@ -340,7 +355,7 @@ export const BillingCalculator: React.FC<BillingCalculatorProps> = ({
               <span className="mr-1">
                 {isMr ? 'लॅब:' : 'Lab:'}
               </span>
-              <span className={`font-mono font-black tabular-nums ${compactLayout ? 'text-xs sm:text-sm' : 'text-base sm:text-lg'}`}>
+              <span className={`font-mono font-black tabular-nums ${compactLayout ? 'text-xs sm:text-sm' : 'text-base'}`}>
                 {formatINR(doctorCommPreview.labShare)}
               </span>
             </div>
@@ -350,10 +365,10 @@ export const BillingCalculator: React.FC<BillingCalculatorProps> = ({
             type="button"
             tabIndex={-1}
             onClick={() => setShowDoctorLabPercent((prev) => !prev)}
-            className={`${compactLayout ? 'min-h-[28px] px-2 py-0.5 text-xs rounded-lg gap-1' : 'min-h-[42px] px-3 py-2 text-sm rounded-xl gap-1.5'} flex items-center font-bold border transition cursor-pointer shrink-0 ${
+            className={`pl-btn-tactile ${compactLayout ? 'min-h-[32px] px-2.5 py-1 text-xs rounded-lg gap-1' : 'min-h-[38px] px-3 py-1.5 text-sm rounded-xl gap-1.5'} flex items-center font-extrabold border cursor-pointer shrink-0 ${
               showDoctorLabPercent
-                ? 'bg-[#17324D] text-white border-[#17324D]'
-                : 'bg-[#F8FAFC] hover:bg-[#E2E8F0] text-[#475569] border-[#CBD5E1]'
+                ? 'bg-[#17324D] text-white border-[#0F2235]'
+                : 'bg-white hover:bg-[#F1F5F9] text-[#152230] border-[#64748B]'
             }`}
             title={
               isMr
@@ -369,7 +384,7 @@ export const BillingCalculator: React.FC<BillingCalculatorProps> = ({
             type="button"
             tabIndex={-1}
             onClick={handleRecalculateGross}
-            className={`${compactLayout ? 'min-h-[28px] px-2 py-0.5 text-xs rounded-lg gap-1' : 'min-h-[42px] px-3.5 py-2 text-sm sm:text-base rounded-xl gap-1.5'} flex items-center bg-[#0F766E] hover:bg-[#115E59] text-white font-bold transition cursor-pointer shadow-xs shrink-0`}
+            className={`pl-btn-tactile ${compactLayout ? 'min-h-[32px] px-2.5 py-1 text-xs rounded-lg gap-1' : 'min-h-[38px] px-3.5 py-1.5 text-sm rounded-xl gap-1.5'} flex items-center bg-[#0F766E] hover:bg-[#0D625B] text-white border border-[#0A4F49] font-extrabold cursor-pointer shrink-0`}
             title={
               isMr ? 'चाचण्यांनुसार बिल पुन्हा मोजा' : 'Recalculate from tests'
             }
@@ -382,10 +397,10 @@ export const BillingCalculator: React.FC<BillingCalculatorProps> = ({
             type="button"
             tabIndex={-1}
             onClick={() => setShowAdvancedDrawer((prev) => !prev)}
-            className={`${compactLayout ? 'min-h-[28px] px-2 py-0.5 text-xs rounded-lg gap-1' : 'min-h-[42px] px-3.5 py-2 text-sm sm:text-base rounded-xl gap-1.5'} flex items-center font-bold border transition cursor-pointer shrink-0 ${
+            className={`pl-btn-tactile ${compactLayout ? 'min-h-[32px] px-2.5 py-1 text-xs rounded-lg gap-1' : 'min-h-[38px] px-3.5 py-1.5 text-sm rounded-xl gap-1.5'} flex items-center font-extrabold border cursor-pointer shrink-0 ${
               showAdvancedDrawer
-                ? 'bg-[#1D4ED8] text-white border-[#1D4ED8]'
-                : 'bg-[#F8FAFC] hover:bg-[#E2E8F0] text-[#263746] border-[#CBD5E1]'
+                ? 'bg-[#1D4ED8] text-white border-[#1E3A8A]'
+                : 'bg-white hover:bg-[#F1F5F9] text-[#152230] border-[#64748B]'
             }`}
             title={
               isMr
@@ -405,23 +420,21 @@ export const BillingCalculator: React.FC<BillingCalculatorProps> = ({
         </div>
       </div>
 
-      {/* Row 1: Charges, Expense & Discount */}
+      {/* Row 1: Charges, Expense & Discount (3 clearly separated bordered cards) */}
       <div
         className={`grid grid-cols-1 ${
-          compactLayout ? 'md:grid-cols-12 gap-1.5 p-1.5' : 'md:grid-cols-2 xl:grid-cols-12 gap-3 p-3.5'
-        } bg-[#F8FAFC] rounded-xl border border-[#D4DEE6]`}
+          compactLayout ? 'md:grid-cols-12 gap-2 p-2' : 'md:grid-cols-2 xl:grid-cols-12 gap-3 p-3'
+        } bg-[#DFEFEA] rounded-xl border border-[#7BA8A2]`}
       >
         {/* 1. Gross Amount */}
         <div
           className={`${
             compactLayout
               ? (hasCbcPanel || isSingleCbc) && showCbcDetailCard
-                ? 'md:col-span-3 p-1.5 gap-1 rounded-lg'
-                : 'md:col-span-4 p-1.5 gap-1 rounded-lg'
-              : (hasCbcPanel || isSingleCbc) && showCbcDetailCard
-                ? 'xl:col-span-3 p-3 gap-1.5 rounded-xl'
-                : 'xl:col-span-3 p-3 gap-1.5 rounded-xl'
-          } flex flex-col bg-white border border-[#CBD5E1]`}
+                ? 'md:col-span-3 p-2 gap-1.5 rounded-xl'
+                : 'md:col-span-4 p-2 gap-1.5 rounded-xl'
+              : 'xl:col-span-3 p-3 gap-2 rounded-xl'
+          } flex flex-col bg-white border-2 border-[#8B99AB] shadow-2xs`}
         >
           <div className="flex items-center justify-between gap-1 flex-wrap">
             <label className={`${compactLayout ? 'text-xs' : 'text-[15px]'} font-bold text-[#263746] flex items-center gap-1`}>
@@ -543,12 +556,12 @@ export const BillingCalculator: React.FC<BillingCalculatorProps> = ({
           className={`${
             compactLayout
               ? (hasCbcPanel || isSingleCbc) && showCbcDetailCard
-                ? 'md:col-span-4 p-1.5 gap-1 rounded-lg'
-                : 'md:col-span-4 p-1.5 gap-1 rounded-lg'
+                ? 'md:col-span-4 p-2 gap-1.5 rounded-xl'
+                : 'md:col-span-4 p-2 gap-1.5 rounded-xl'
               : (hasCbcPanel || isSingleCbc) && showCbcDetailCard
-                ? 'xl:col-span-4 p-3 gap-1.5 rounded-xl'
-                : 'xl:col-span-6 p-3 gap-1.5 rounded-xl'
-          } flex flex-col bg-white border border-[#CBD5E1]`}
+                ? 'xl:col-span-4 p-3 gap-2 rounded-xl'
+                : 'xl:col-span-6 p-3 gap-2 rounded-xl'
+          } flex flex-col bg-white border-2 border-[#8B99AB] shadow-2xs`}
         >
           <label className={`${compactLayout ? 'text-xs' : 'text-[15px]'} font-bold text-[#92400E] flex items-center gap-1`}>
             <Edit3 className="w-3.5 h-3.5 text-[#92400E]" />
@@ -590,10 +603,10 @@ export const BillingCalculator: React.FC<BillingCalculatorProps> = ({
           className={`${
             compactLayout
               ? hasCbcPanel || isSingleCbc
-                ? 'md:col-span-3 p-1.5 gap-1 rounded-lg'
-                : 'md:col-span-4 p-1.5 gap-1 rounded-lg'
-              : 'xl:col-span-3 p-3 gap-1.5 rounded-xl'
-          } flex flex-col bg-white border border-[#CBD5E1]`}
+                ? 'md:col-span-3 p-2 gap-1.5 rounded-xl'
+                : 'md:col-span-4 p-2 gap-1.5 rounded-xl'
+              : 'xl:col-span-3 p-3 gap-2 rounded-xl'
+          } flex flex-col bg-white border-2 border-[#8B99AB] shadow-2xs`}
         >
           <label className={`${compactLayout ? 'text-xs' : 'text-[15px]'} font-bold text-[#1D4ED8] flex items-center gap-1`}>
             <Tag className="w-3.5 h-3.5 text-[#1D4ED8]" />
@@ -650,14 +663,14 @@ export const BillingCalculator: React.FC<BillingCalculatorProps> = ({
         </div>
       </div>
 
-      {/* Row 2: Payment Details, Due, Mode & Remarks */}
+      {/* Row 2: Payment Details, Due, Mode & Remarks (3 clearly separated bordered cards) */}
       <div
         className={`grid grid-cols-1 ${
-          compactLayout ? 'md:grid-cols-12 gap-1.5 p-1.5' : 'md:grid-cols-2 xl:grid-cols-12 gap-3 p-3.5'
-        } bg-[#F8FAFC] rounded-xl border border-[#D4DEE6]`}
+          compactLayout ? 'md:grid-cols-12 gap-2 p-2' : 'md:grid-cols-2 xl:grid-cols-12 gap-3 p-3'
+        } bg-[#DFEFEA] rounded-xl border border-[#7BA8A2]`}
       >
         {/* Paid Amount */}
-        <div className={`${compactLayout ? 'md:col-span-4 p-1.5 gap-1 rounded-lg' : 'xl:col-span-4 p-3 gap-1.5 rounded-xl'} flex flex-col bg-white border border-[#CBD5E1]`}>
+        <div className={`${compactLayout ? 'md:col-span-4 p-2 gap-1.5 rounded-xl' : 'xl:col-span-4 p-3 gap-2 rounded-xl'} flex flex-col bg-white border-2 border-[#8B99AB] shadow-2xs`}>
           <div className="flex items-center justify-between gap-1">
             <label className={`${compactLayout ? 'text-xs' : 'text-[15px]'} font-bold text-[#263746]`}>
               {compactLayout ? (isMr ? 'जमा (Paid):' : 'Paid:') : isMr ? 'जमा रक्कम (Paid):' : 'Paid Amount:'}
@@ -697,7 +710,7 @@ export const BillingCalculator: React.FC<BillingCalculatorProps> = ({
               type="button"
               tabIndex={-1}
               onClick={() => updateField({ paidAmount: billing.netPatientPayable })}
-              className={`${compactLayout ? 'min-h-[32px] px-2 py-0.5 text-[11px] rounded-lg' : 'min-h-[40px] px-3 py-1.5 text-xs sm:text-sm rounded-xl'} bg-[#0F766E] hover:bg-[#115E59] text-white font-bold transition cursor-pointer shrink-0 whitespace-nowrap`}
+              className={`pl-btn-tactile ${compactLayout ? 'min-h-[34px] px-2.5 py-0.5 text-xs rounded-lg' : 'min-h-[40px] px-3 py-1.5 text-xs sm:text-sm rounded-xl'} bg-[#0F766E] hover:bg-[#0D625B] text-white border border-[#0A4F49] font-extrabold cursor-pointer shrink-0 whitespace-nowrap`}
             >
               {compactLayout ? (isMr ? 'पूर्ण' : 'Full') : isMr ? 'पूर्ण जमा' : 'Full'}
             </button>
@@ -707,7 +720,7 @@ export const BillingCalculator: React.FC<BillingCalculatorProps> = ({
               onClick={() =>
                 updateField({ paidAmount: 0, paymentMode: 'Due / Pending' })
               }
-              className={`${compactLayout ? 'min-h-[32px] px-1.5 py-0.5 text-[11px] rounded-lg' : 'min-h-[40px] px-2.5 py-1.5 text-xs sm:text-sm rounded-xl'} bg-[#F1F5F9] hover:bg-[#E2E8F0] text-[#263746] border border-[#CBD5E1] font-bold transition cursor-pointer shrink-0 whitespace-nowrap`}
+              className={`pl-btn-tactile ${compactLayout ? 'min-h-[34px] px-2 py-0.5 text-xs rounded-lg' : 'min-h-[40px] px-2.5 py-1.5 text-xs sm:text-sm rounded-xl'} bg-white hover:bg-[#F1F5F9] text-[#152230] border border-[#64748B] font-extrabold cursor-pointer shrink-0 whitespace-nowrap`}
             >
               {isMr ? 'उधारी' : 'Due'}
             </button>
@@ -715,7 +728,7 @@ export const BillingCalculator: React.FC<BillingCalculatorProps> = ({
         </div>
 
         {/* Payment Mode */}
-        <div className={`${compactLayout ? 'md:col-span-4 p-1.5 gap-1 rounded-lg' : 'xl:col-span-4 p-3 gap-1.5 rounded-xl'} flex flex-col bg-white border border-[#CBD5E1]`}>
+        <div className={`${compactLayout ? 'md:col-span-4 p-2 gap-1.5 rounded-xl' : 'xl:col-span-4 p-3 gap-2 rounded-xl'} flex flex-col bg-white border-2 border-[#8B99AB] shadow-2xs`}>
           <div className="flex items-center justify-between gap-1">
             <label className={`${compactLayout ? 'text-xs' : 'text-[15px]'} font-bold text-[#263746]`}>
               {compactLayout ? (isMr ? 'पद्धत (Mode):' : 'Mode:') : isMr ? 'पेमेंट पद्धत (Mode):' : 'Payment Mode:'}
@@ -785,10 +798,10 @@ export const BillingCalculator: React.FC<BillingCalculatorProps> = ({
               type="button"
               tabIndex={-1}
               onClick={() => updateField({ paymentMode: 'Cash' })}
-              className={`${compactLayout ? 'min-h-[32px] px-1.5 text-[11px] rounded-lg' : 'min-h-[40px] px-2 text-xs rounded-lg'} font-bold border transition cursor-pointer shrink-0 ${
+              className={`pl-btn-tactile ${compactLayout ? 'min-h-[34px] px-2.5 text-xs rounded-lg' : 'min-h-[40px] px-3 text-xs rounded-xl'} font-extrabold border cursor-pointer shrink-0 ${
                 billing.paymentMode === 'Cash'
-                  ? 'bg-[#17324D] text-white border-[#17324D]'
-                  : 'bg-[#F8FAFC] text-[#263746] border-[#CBD5E1] hover:bg-[#E2E8F0]'
+                  ? 'bg-[#17324D] text-white border-[#0F2235]'
+                  : 'bg-white text-[#152230] border-[#64748B] hover:bg-[#F1F5F9]'
               }`}
               title="Cash"
             >
@@ -798,10 +811,10 @@ export const BillingCalculator: React.FC<BillingCalculatorProps> = ({
               type="button"
               tabIndex={-1}
               onClick={() => updateField({ paymentMode: 'Google Pay' })}
-              className={`${compactLayout ? 'min-h-[32px] px-1.5 text-[11px] rounded-lg' : 'min-h-[40px] px-2 text-xs rounded-lg'} font-bold border transition cursor-pointer shrink-0 ${
+              className={`pl-btn-tactile ${compactLayout ? 'min-h-[34px] px-2.5 text-xs rounded-lg' : 'min-h-[40px] px-3 text-xs rounded-xl'} font-extrabold border cursor-pointer shrink-0 ${
                 billing.paymentMode === 'Google Pay' || billing.paymentMode === 'PhonePe'
-                  ? 'bg-[#17324D] text-white border-[#17324D]'
-                  : 'bg-[#F8FAFC] text-[#263746] border-[#CBD5E1] hover:bg-[#E2E8F0]'
+                  ? 'bg-[#17324D] text-white border-[#0F2235]'
+                  : 'bg-white text-[#152230] border-[#64748B] hover:bg-[#F1F5F9]'
               }`}
               title="Google Pay / UPI"
             >
@@ -811,7 +824,7 @@ export const BillingCalculator: React.FC<BillingCalculatorProps> = ({
         </div>
 
         {/* Billing Note */}
-        <div className={`${compactLayout ? 'md:col-span-4 p-1.5 gap-1 rounded-lg' : 'xl:col-span-4 p-3 gap-1.5 rounded-xl'} flex flex-col bg-white border border-[#CBD5E1]`}>
+        <div className={`${compactLayout ? 'md:col-span-4 p-2 gap-1.5 rounded-xl' : 'xl:col-span-4 p-3 gap-2 rounded-xl'} flex flex-col bg-white border-2 border-[#8B99AB] shadow-2xs`}>
           <label className={`${compactLayout ? 'text-xs' : 'text-[15px]'} font-bold text-[#263746] flex items-center gap-1`}>
             <FileText className="w-3.5 h-3.5 text-[#4B5563]" />
             <span>
@@ -835,7 +848,7 @@ export const BillingCalculator: React.FC<BillingCalculatorProps> = ({
       </div>
 
       {/* Live Financial Breakdown & Doctor Share Strip */}
-      <div className={`${compactLayout ? 'p-1.5 space-y-1.5' : 'p-3.5 space-y-2.5'} bg-[#F8FAFC] border border-[#D4DEE6] rounded-xl`}>
+      <div className={`${compactLayout ? 'p-1.5 space-y-1.5' : 'p-3.5 space-y-2.5'} bg-[#F4FAF8] border border-[#92B8B3] rounded-xl`}>
         {!compactLayout && (
           <div className="flex flex-wrap items-center gap-2 text-sm">
             <span className="px-2.5 py-1 bg-white rounded-lg border border-[#CBD5E1] text-[#17324D] font-bold">

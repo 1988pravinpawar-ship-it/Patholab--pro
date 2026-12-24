@@ -66,6 +66,7 @@ import {
   clearOfflineErrorQueue,
   downloadDiagnosticReportFile,
   ERROR_QUEUE_UPDATED_EVENT,
+  getErrorReportGuidance,
   getOfflineErrorQueue,
 } from '../core/offlineErrorQueue';
 import { GovernanceTabId } from './SystemGovernanceModal';
@@ -776,6 +777,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             )}
           </div>
         </div>
+
+        {(() => {
+          const guide = getErrorReportGuidance(language);
+          return (
+            <div className="bg-white p-3 rounded-xl border border-teal-200 space-y-1.5">
+              <div className="text-xs font-extrabold text-[#17324D]">{guide.title}</div>
+              <div className="space-y-1 text-xs text-[#334155] leading-relaxed">
+                {guide.steps.map((s) => (
+                  <div key={s}>{s}</div>
+                ))}
+              </div>
+              <div className="text-[11px] font-semibold text-emerald-800 pt-0.5">{guide.privacyNote}</div>
+            </div>
+          );
+        })()}
       </div>
 
       {/* Quick Launch Cards for Governance Center & Offline AI Assistant */}

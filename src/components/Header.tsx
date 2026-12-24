@@ -596,14 +596,14 @@ export const Header: React.FC<HeaderProps> = ({
   }, []);
 
   return (
-    <header className="no-print bg-[#17324D] text-white border-b border-[#2B4C6F] shadow-sm sticky top-0 z-40">
-      <div className="w-full px-3 py-1.5 flex items-center justify-between gap-2">
+    <header className="no-print pl-chrome-bar border-b-2 shadow-xs sticky top-0 z-40">
+      <div className="w-full px-3 py-1.5 flex items-center justify-between gap-2.5">
         <div className="flex items-center gap-2 min-w-0">
           {onToggleSidebar && (
             <button
               type="button"
               onClick={onToggleSidebar}
-              className="min-h-[34px] px-2 rounded-lg bg-[#1E3F60] hover:bg-[#264F77] text-white transition cursor-pointer border border-[#35618C] shrink-0 flex items-center justify-center"
+              className="pl-btn-tactile min-h-[36px] px-2.5 rounded-lg bg-white hover:bg-[#F1F5F9] text-[#152230] cursor-pointer border border-[#64748B] shrink-0 flex items-center justify-center"
               title={
                 isSidebarCollapsed
                   ? isMr
@@ -614,44 +614,44 @@ export const Header: React.FC<HeaderProps> = ({
                   : 'Compact Icon Menu'
               }
             >
-              <Menu className="w-4 h-4 text-teal-300" />
+              <Menu className="w-4 h-4 text-[#0F766E]" />
             </button>
           )}
-          <div className="w-8 h-8 rounded-lg bg-[#0F766E] flex items-center justify-center shadow-xs ring-1 ring-white/25 shrink-0">
+          <div className="w-8 h-8 rounded-lg bg-[#0F766E] flex items-center justify-center shadow-xs border border-[#0A4F49] shrink-0">
             <FlaskConical className="w-4 h-4 text-white" />
           </div>
           <div className="flex items-center gap-2 min-w-0">
-            <h1 className="font-extrabold text-sm sm:text-base tracking-tight text-white leading-tight truncate">
+            <h1 className="font-extrabold text-sm sm:text-base tracking-tight text-[#152230] leading-tight truncate">
               {(isMr && settings.labNameMarathi) || settings.labName}
             </h1>
             <button
               type="button"
               onClick={() => setShowEditLabModal(true)}
-              className="min-h-[28px] flex items-center gap-1 px-2 py-0.5 rounded-lg bg-[#1E3F60] hover:bg-[#264F77] text-white text-xs font-bold border border-[#3B6894] transition cursor-pointer whitespace-nowrap shrink-0"
+              className="pl-btn-tactile min-h-[30px] flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-white hover:bg-[#F1F5F9] text-[#152230] text-xs font-extrabold border border-[#64748B] cursor-pointer whitespace-nowrap shrink-0"
               title={isMr ? 'लॅबचे नाव व माहिती त्वरित बदला' : 'Edit Lab Name & Info'}
             >
-              <Edit3 className="w-3 h-3 text-teal-300" />
+              <Edit3 className="w-3.5 h-3.5 text-[#0F766E]" />
               <span className="hidden lg:inline">{isMr ? 'बदला' : 'Edit'}</span>
             </button>
-            <span className="hidden xl:inline text-xs text-slate-300 truncate max-w-[200px]">
+            <span className="hidden xl:inline text-xs font-bold text-[#334155] truncate max-w-[200px]">
               · {settings.phone}
             </span>
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-2 shrink-0">
           {onOpenBillSearch && (
             <button
               type="button"
               onClick={onOpenBillSearch}
-              className="min-h-[34px] flex items-center gap-1.5 px-2.5 py-1 bg-[#0F766E] hover:bg-[#115E59] text-white text-xs sm:text-sm font-bold rounded-lg border border-teal-300/60 shadow-xs transition cursor-pointer whitespace-nowrap"
+              className="pl-btn-tactile min-h-[36px] flex items-center gap-1.5 px-3 py-1 bg-[#0F766E] hover:bg-[#115E59] text-white text-xs sm:text-sm font-extrabold rounded-lg border border-[#0A4F49] cursor-pointer whitespace-nowrap"
               title={
                 isMr
                   ? 'कोणत्याही तारखेचे किंवा नावाचे बिल शोधा (Alt+B)'
                   : 'Search Bills by Date, Bill No or Patient (Alt+B)'
               }
             >
-              <Search className="w-3.5 h-3.5 text-teal-100" />
+              <Search className="w-4 h-4 text-teal-100" />
               <span>{isMr ? 'बिल शोधा' : 'Search Bills'}</span>
             </button>
           )}
@@ -659,14 +659,14 @@ export const Header: React.FC<HeaderProps> = ({
             <button
               type="button"
               onClick={onOpenBarcodeStudio}
-              className="min-h-[34px] flex items-center gap-1.5 px-2.5 py-1 bg-[#1E3F60] hover:bg-[#264F77] text-white text-xs sm:text-sm font-bold rounded-lg border border-[#35618C] shadow-xs transition cursor-pointer whitespace-nowrap"
+              className="pl-btn-tactile min-h-[36px] flex items-center gap-1.5 px-3 py-1 bg-white hover:bg-[#F1F5F9] text-[#152230] text-xs sm:text-sm font-extrabold rounded-lg border border-[#64748B] cursor-pointer whitespace-nowrap"
               title={
                 isMr
                   ? 'बारकोड, स्टिकर प्रिंट आणि स्कॅनर स्टुडिओ उघडा'
                   : 'Open Barcode, Sticker Print & Scanner Studio'
               }
             >
-              <ScanLine className="w-3.5 h-3.5 text-teal-300" />
+              <ScanLine className="w-4 h-4 text-[#1D4ED8]" />
               <span className="hidden md:inline">{isMr ? 'बारकोड' : 'Barcode'}</span>
             </button>
           )}
@@ -676,10 +676,10 @@ export const Header: React.FC<HeaderProps> = ({
             <button
               type="button"
               onClick={() => setShowDisplayMenu((p) => !p)}
-              className={`min-h-[34px] flex items-center gap-1.5 px-2.5 py-1 text-xs sm:text-sm font-bold rounded-lg border transition cursor-pointer whitespace-nowrap ${
+              className={`pl-btn-tactile min-h-[36px] flex items-center gap-1.5 px-3 py-1 text-xs sm:text-sm font-extrabold rounded-lg border cursor-pointer whitespace-nowrap ${
                 showDisplayMenu
-                  ? 'bg-[#0F766E] text-white border-teal-300'
-                  : 'bg-[#1E3F60] hover:bg-[#264F77] text-white border-[#35618C]'
+                  ? 'bg-[#0F766E] text-white border-[#0A4F49]'
+                  : 'bg-white hover:bg-[#F1F5F9] text-[#152230] border-[#64748B]'
               }`}
               title={
                 isMr
@@ -687,9 +687,15 @@ export const Header: React.FC<HeaderProps> = ({
                   : 'Screen Size, Font, Line Spacing & Utilities'
               }
             >
-              <Type className="w-3.5 h-3.5 text-teal-300" />
+              <Type className={`w-4 h-4 ${showDisplayMenu ? 'text-teal-100' : 'text-[#0F766E]'}`} />
               <span className="hidden sm:inline">{isMr ? 'डिस्प्ले व साईज' : 'Display'}</span>
-              <span className="text-[11px] font-mono bg-[#102438] px-1.5 py-0.5 rounded text-teal-200">
+              <span
+                className={`text-[11px] font-mono px-1.5 py-0.5 rounded font-extrabold ${
+                  showDisplayMenu
+                    ? 'bg-[#0A4F49] text-teal-100'
+                    : 'bg-[#E2E8F0] text-[#152230] border border-[#94A3B8]'
+                }`}
+              >
                 {zoomPct}%
               </span>
             </button>
@@ -901,12 +907,12 @@ export const Header: React.FC<HeaderProps> = ({
             <button
               type="button"
               onClick={() => setShowSetupMenu((p) => !p)}
-              className="min-h-[34px] flex items-center gap-1 px-2.5 py-1 bg-[#0F766E] hover:bg-[#115E59] text-white text-xs sm:text-sm font-bold rounded-lg border border-teal-400/50 shadow-xs transition cursor-pointer"
+              className="pl-btn-tactile min-h-[36px] flex items-center gap-1 px-3 py-1 bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-xs sm:text-sm font-extrabold rounded-lg border border-[#1E3A8A] cursor-pointer"
               title={isMr ? '१-क्लिक Windows Setup.exe डाऊनलोड करा' : 'Download 1-Click Windows Setup.exe'}
             >
-              <Download className="w-3.5 h-3.5 text-white" />
+              <Download className="w-4 h-4 text-white" />
               <span className="hidden md:inline">Setup</span>
-              <ChevronDown className="w-3 h-3 text-teal-100" />
+              <ChevronDown className="w-3.5 h-3.5 text-blue-100" />
             </button>
 
             {showSetupMenu && (
@@ -1009,9 +1015,9 @@ export const Header: React.FC<HeaderProps> = ({
             onClick={() => setLanguage(language === 'mr' ? 'en' : 'mr')}
             type="button"
             title={isMr ? 'इंग्रजी भाषेत बदला' : 'मराठी भाषेत बदला'}
-            className="min-h-[34px] flex items-center gap-1 px-2.5 py-1 bg-[#1E3F60] hover:bg-[#264F77] text-white text-xs font-bold rounded-lg border border-[#35618C] shadow-xs transition cursor-pointer whitespace-nowrap shrink-0"
+            className="pl-btn-tactile min-h-[36px] flex items-center gap-1.5 px-3 py-1 bg-white hover:bg-[#F1F5F9] text-[#152230] text-xs font-extrabold rounded-lg border border-[#64748B] cursor-pointer whitespace-nowrap shrink-0"
           >
-            <Languages className="w-3.5 h-3.5 text-teal-300" />
+            <Languages className="w-4 h-4 text-[#0F766E]" />
             <span>{language === 'mr' ? 'EN' : 'मराठी'}</span>
           </button>
 
@@ -1019,10 +1025,10 @@ export const Header: React.FC<HeaderProps> = ({
             <button
               onClick={onLockScreen}
               type="button"
-              className="min-h-[34px] px-2.5 rounded-lg border border-amber-400/50 bg-[#1E3F60] hover:bg-amber-600 text-amber-200 hover:text-white transition cursor-pointer flex items-center gap-1 text-xs font-bold"
+              className="pl-btn-tactile min-h-[36px] px-3 rounded-lg border border-[#B45309] bg-[#FEF3C7] hover:bg-amber-200 text-[#78350F] cursor-pointer flex items-center gap-1 text-xs font-extrabold"
               title={isMr ? 'स्क्रीन लॉक करा / वापरकर्ता बदला' : 'Lock Screen / Switch User'}
             >
-              <Lock className="w-3.5 h-3.5" />
+              <Lock className="w-4 h-4" />
               <span className="hidden lg:inline">{isMr ? 'लॉक' : 'Lock'}</span>
             </button>
           )}
@@ -1030,10 +1036,10 @@ export const Header: React.FC<HeaderProps> = ({
           <button
             onClick={() => setActiveTab('settings')}
             type="button"
-            className={`min-h-[34px] px-2.5 rounded-lg border transition cursor-pointer flex items-center justify-center ${
+            className={`pl-btn-tactile min-h-[36px] px-3 rounded-lg border cursor-pointer flex items-center justify-center ${
               activeTab === 'settings'
-                ? 'bg-[#0F766E] text-white border-teal-300'
-                : 'bg-[#1E3F60] hover:bg-[#264F77] text-white border-[#35618C]'
+                ? 'bg-[#0F766E] text-white border-[#0A4F49]'
+                : 'bg-white hover:bg-[#F1F5F9] text-[#152230] border-[#64748B]'
             }`}
             title={isMr ? 'लॅब व बिलिंग सेटिंग्ज' : 'Lab Settings'}
           >

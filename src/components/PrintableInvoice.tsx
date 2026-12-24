@@ -46,6 +46,7 @@ import { BillSetupPanel } from './BillSetupPanel';
 import { DateInputDMY } from './DateInputDMY';
 import {
   computeBillAutoScale,
+  computePaginatedBill,
   computeStrictBillQrPolicy,
   getDefaultBillPageSetupForFormat,
   resolveBillPaymentQrDataUrl,
@@ -410,7 +411,11 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
     : invoice.termsText || billPageSetup.globalTermsText || 'Bring this bill / PID for report collection.';
   const isCancelled = invoice.status === 'Cancelled';
 
-  // Unified auto-scale metrics (ensures identical format & zero clipping on every paper size)
+  // Unified auto-scale & multi-page pagination metrics
+  const paginatedBill = useMemo(
+    () => computePaginatedBill(billPageSetup, billRows),
+    [billPageSetup, billRows]
+  );
   const billAutoScale = useMemo(
     () => computeBillAutoScale(billPageSetup, billRows.length),
     [billPageSetup, billRows.length]
@@ -1160,32 +1165,32 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
 
   return (
     <div className="space-y-4">
-      {/* Top Action & Mode Switcher Bar (Clean Clinical Contrast) */}
-      <div className="no-print bg-[#17324D] text-white p-4 rounded-2xl shadow-lg border border-[#102438] flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5 flex-wrap">
+      {/* Top Action & Mode Switcher Bar (Calm Light-Gray Accessible Chrome) */}
+      <div className="no-print pl-chrome-bar p-3 sm:p-3.5 rounded-2xl shadow-sm border-2 flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex items-center gap-2 flex-wrap">
           <button
             type="button"
             onClick={onBack}
-            className="min-h-[44px] flex items-center gap-1.5 px-4 py-2 bg-[#B91C1C] hover:bg-red-800 text-white text-sm sm:text-base font-bold rounded-xl shadow-xs transition cursor-pointer"
+            className="pl-btn-tactile pl-toolbar-btn bg-[#B91C1C] hover:bg-red-800 text-white border border-[#7F1D1D]"
           >
             <ArrowLeft className="w-4 h-4" />
             <span>{isMr ? 'मुख्य फॉर्म' : 'Back to Editor'}</span>
           </button>
 
-          <div className="min-h-[42px] flex items-center gap-2 px-3.5 py-1.5 bg-[#102438] text-white border border-white/20 rounded-xl text-sm font-bold font-mono">
-            <Receipt className="w-4 h-4 text-teal-300" />
+          <div className="min-h-[36px] flex items-center gap-1.5 px-3 py-1 bg-white text-[#152230] border border-[#64748B] rounded-lg text-xs sm:text-sm font-extrabold font-mono">
+            <Receipt className="w-4 h-4 text-[#0F766E]" />
             <span>Bill #{effBillNumber}</span>
           </div>
 
           <div
-            className={`min-h-[42px] flex items-center px-3.5 py-1.5 rounded-xl text-sm font-bold border ${
+            className={`min-h-[36px] flex items-center px-3 py-1 rounded-lg text-xs sm:text-sm font-extrabold border ${
               isCancelled
-                ? 'bg-[#FEE2E2] text-[#B91C1C] border-red-400'
+                ? 'bg-[#FEE2E2] text-[#991B1B] border-red-500'
                 : balanceDue === 0
-                ? 'bg-[#DCFCE7] text-[#166534] border-emerald-400'
+                ? 'bg-[#DCFCE7] text-[#166534] border-emerald-500'
                 : totalPaid > 0
-                ? 'bg-[#FEF3C7] text-[#92400E] border-amber-400'
-                : 'bg-[#FEE2E2] text-[#B91C1C] border-red-400'
+                ? 'bg-[#FEF3C7] text-[#78350F] border-[#B45309]'
+                : 'bg-[#FEE2E2] text-[#991B1B] border-red-500'
             }`}
           >
             {isCancelled
@@ -1198,7 +1203,7 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
           </div>
 
           {(invoice.badDebtAmount || 0) > 0 && (
-            <span className="min-h-[40px] inline-flex items-center px-3 py-1 bg-[#EFF6FF] text-[#1D4ED8] border border-blue-400 rounded-xl text-sm font-bold">
+            <span className="min-h-[36px] inline-flex items-center px-3 py-1 bg-[#EFF6FF] text-[#1D4ED8] border border-blue-500 rounded-lg text-xs sm:text-sm font-extrabold">
               BAD DEBT WRITTEN OFF (₹{invoice.badDebtAmount})
             </span>
           )}
@@ -1206,7 +1211,7 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
 
         {/* Right side controls */}
         <div className="flex items-center flex-wrap gap-2">
-          <div className="flex items-center flex-wrap bg-[#102438] p-1 rounded-xl border border-white/20 text-sm font-bold gap-0.5">
+          <div className="flex items-center flex-wrap bg-[#E7ECF2] p-1 rounded-xl border border-[#7C8B9E] text-xs sm:text-sm font-extrabold gap-1">
             {(['A4', 'A5', 'A6', '80mm', '58mm'] as const).map((fmt) => (
               <button
                 key={fmt}
@@ -1216,10 +1221,10 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
                   setActiveRefundToPrint(null);
                   applyPresetBillFormat(fmt);
                 }}
-                className={`min-h-[38px] px-2.5 py-1.5 rounded-lg transition cursor-pointer ${
+                className={`pl-btn-tactile min-h-[32px] px-2.5 py-1 rounded-lg cursor-pointer border ${
                   !activeReceiptToPrint && !activeRefundToPrint && billPageSetup.format === fmt
-                    ? 'bg-[#0F766E] text-white'
-                    : 'text-slate-200 hover:text-white'
+                    ? 'bg-[#0F766E] text-white border-[#0A4F49]'
+                    : 'bg-white text-[#152230] border-[#94A3B8] hover:bg-[#F1F5F9]'
                 }`}
               >
                 {fmt}
@@ -1228,13 +1233,13 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
             <button
               type="button"
               onClick={() => setShowPageSetupDrawer((v) => !v)}
-              className={`min-h-[38px] flex items-center gap-1 px-2.5 py-1.5 rounded-lg transition cursor-pointer ${
+              className={`pl-btn-tactile min-h-[32px] flex items-center gap-1 px-2.5 py-1 rounded-lg cursor-pointer border ${
                 showPageSetupDrawer ||
                 billPageSetup.format === 'Custom' ||
                 billPageSetup.format === 'B5' ||
                 billPageSetup.format === 'Letter'
-                  ? 'bg-[#1D4ED8] text-white'
-                  : 'text-slate-200 hover:text-white'
+                  ? 'bg-[#1D4ED8] text-white border-[#1E3A8A]'
+                  : 'bg-white text-[#152230] border-[#94A3B8] hover:bg-[#F1F5F9]'
               }`}
               title={
                 isMr
@@ -1276,13 +1281,13 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
                 showInvoiceMutationError(err);
               }
             }}
-            className="min-h-[42px] flex items-center gap-1.5 px-3 py-1.5 bg-[#102438] hover:bg-white/15 text-white text-sm font-bold rounded-xl border border-white/25 cursor-pointer"
+            className="pl-btn-tactile pl-toolbar-btn bg-white hover:bg-[#F1F5F9] text-[#152230] border border-[#64748B]"
             title={isMr ? 'बिलावर डॉक्टर नाव दाखवा/लपवा' : 'Toggle Doctor Name on Bill'}
           >
             {effHideDoctor ? (
-              <EyeOff className="w-4 h-4 text-amber-300" />
+              <EyeOff className="w-4 h-4 text-[#B45309]" />
             ) : (
-              <Eye className="w-4 h-4 text-emerald-300" />
+              <Eye className="w-4 h-4 text-[#0F766E]" />
             )}
             <span>
               {effHideDoctor
@@ -1308,12 +1313,12 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
               }
               updateBillPageSetup({ showPaymentQr: !billPageSetup.showPaymentQr });
             }}
-            className={`min-h-[42px] flex items-center gap-1.5 px-3 py-1.5 text-sm font-bold rounded-xl border cursor-pointer transition ${
+            className={`pl-btn-tactile pl-toolbar-btn border ${
               billPageSetup.showPaymentQr && strictQrPolicy.allowQr && Boolean(resolvedPaymentQr.dataUrl)
-                ? 'bg-[#0F766E] hover:bg-[#0D625B] text-white border-emerald-400/60'
+                ? 'bg-[#0F766E] hover:bg-[#0D625B] text-white border-[#0A4F49]'
                 : billPageSetup.showPaymentQr && strictQrPolicy.blockedReason === 'mismatch'
-                ? 'bg-red-700 hover:bg-red-600 text-white border-red-300/60'
-                : 'bg-[#102438] hover:bg-white/15 text-slate-200 border-white/25'
+                ? 'bg-[#B91C1C] hover:bg-red-800 text-white border-[#7F1D1D]'
+                : 'bg-white hover:bg-[#F1F5F9] text-[#152230] border-[#64748B]'
             }`}
             title={
               isMr
@@ -1327,7 +1332,7 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
                   ? 'text-emerald-200'
                   : billPageSetup.showPaymentQr && strictQrPolicy.blockedReason === 'mismatch'
                   ? 'text-red-200'
-                  : 'text-amber-300'
+                  : 'text-[#B45309]'
               }`}
             />
             <span>
@@ -1353,6 +1358,61 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
             </span>
           </button>
 
+          {/* Direct 1-Click Bill QR Amount Basis Buttons: Net Payable (एकूण बिल) vs Balance Due (बाकी रक्कम) */}
+          <div
+            className="flex items-center gap-1.5 bg-[#E4E9EF] p-1 rounded-xl border-2 border-[#7C8B9E]"
+            role="group"
+            aria-label={isMr ? 'QR कोणत्या रकमेचा तयार करायचा' : 'Bill QR Amount Mode'}
+            title={
+              isMr
+                ? 'पेमेंट QR एकूण बिलाचा (Net Payable) तयार करायचा की फक्त बाकी रकमेचा (Balance Due) ते इथून थेट निवडा'
+                : 'Choose directly whether QR encodes Net Payable (Bill Amount) or Balance Due'
+            }
+          >
+            <button
+              type="button"
+              onClick={() =>
+                updateBillPageSetup({
+                  paymentQrAmountBasis: 'net_payable',
+                  showPaymentQr: true,
+                })
+              }
+              className={`pl-btn-tactile min-h-[38px] px-3 py-1.5 rounded-lg text-xs sm:text-sm font-extrabold transition cursor-pointer whitespace-nowrap border ${
+                (billPageSetup.paymentQrAmountBasis || 'net_payable') === 'net_payable'
+                  ? 'bg-[#0F766E] text-white border-[#0A4F49]'
+                  : 'bg-white text-[#152230] border-[#8092A6] hover:bg-[#F1F5F9]'
+              }`}
+              title={
+                isMr
+                  ? 'एकूण बिल रकमेचा (Net Payable) QR तयार करा'
+                  : 'Generate QR for Net Payable (Total Bill Amount)'
+              }
+            >
+              {isMr ? 'QR: एकूण बिल' : 'QR: Net Bill'}
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                updateBillPageSetup({
+                  paymentQrAmountBasis: 'balance_due',
+                  showPaymentQr: true,
+                })
+              }
+              className={`pl-btn-tactile min-h-[38px] px-3 py-1.5 rounded-lg text-xs sm:text-sm font-extrabold transition cursor-pointer whitespace-nowrap border ${
+                billPageSetup.paymentQrAmountBasis === 'balance_due'
+                  ? 'bg-[#1D4ED8] text-white border-[#1E3A8A]'
+                  : 'bg-white text-[#152230] border-[#8092A6] hover:bg-[#F1F5F9]'
+              }`}
+              title={
+                isMr
+                  ? 'फक्त बाकी रकमेचा (Balance Due) QR तयार करा'
+                  : 'Generate QR for Balance Due only'
+              }
+            >
+              {isMr ? 'QR: बाकी रक्कम' : 'QR: Balance'}
+            </button>
+          </div>
+
           <button
             type="button"
             onClick={openFullEditModal}
@@ -1376,7 +1436,7 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
                 setCorrHideDoctor(Boolean(invoice.hideDoctorOnBill));
                 setShowCorrectModal(true);
               }}
-              className="min-h-[42px] flex items-center gap-1.5 px-3 py-1.5 bg-[#102438] hover:bg-white/15 text-amber-200 text-sm font-bold rounded-xl border border-amber-400/40 cursor-pointer"
+              className="pl-btn-tactile pl-toolbar-btn bg-white hover:bg-[#FEF3C7] text-[#78350F] border border-[#B45309]"
               title={
                 isMr
                   ? 'फक्त डिस्काउंट / सवलत ऑडिट दुरुस्ती'
@@ -1394,7 +1454,7 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
                 setPaymentAmount(balanceDue);
                 setShowAddPaymentModal(true);
               }}
-              className="min-h-[42px] flex items-center gap-1.5 px-3.5 py-1.5 bg-[#166534] hover:bg-emerald-800 text-white text-sm font-bold rounded-xl border border-emerald-400/50 transition cursor-pointer"
+              className="pl-btn-tactile pl-toolbar-btn bg-[#166534] hover:bg-emerald-800 text-white border border-[#14532D]"
             >
               <Plus className="w-4 h-4" />
               <span>{isMr ? '+ हप्ता जमा' : '+ Payment'}</span>
@@ -1407,7 +1467,7 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
               <button
                 type="button"
                 onClick={() => setShowBadDebtModal(true)}
-                className="min-h-[42px] flex items-center gap-1.5 px-3 py-1.5 bg-[#1D4ED8] hover:bg-blue-800 text-white text-sm font-bold rounded-xl cursor-pointer"
+                className="pl-btn-tactile pl-toolbar-btn bg-[#1D4ED8] hover:bg-[#1E40AF] text-white border border-[#1E3A8A]"
                 title={isMr ? 'मालकाच्या मंजुरीने बुडीत बाकी नोंदवा' : 'Bad Debt Write-off'}
               >
                 <AlertTriangle className="w-4 h-4" />
@@ -1418,7 +1478,7 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
           <button
             type="button"
             onClick={() => setShowWhatsAppModal(true)}
-            className="min-h-[42px] flex items-center gap-1.5 px-3.5 py-1.5 bg-[#166534] hover:bg-emerald-800 text-white text-sm font-bold rounded-xl border border-emerald-400/50 cursor-pointer"
+            className="pl-btn-tactile pl-toolbar-btn bg-[#166534] hover:bg-emerald-800 text-white border border-[#14532D]"
             title={isMr ? 'WhatsApp वर बिल पाठवा' : 'Send on WhatsApp'}
           >
             <MessageCircle className="w-4 h-4" />
@@ -1435,7 +1495,7 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
                 setRefundAmount(totalPaid);
                 setShowCancelModal(true);
               }}
-              className="min-h-[42px] flex items-center gap-1.5 px-3.5 py-1.5 bg-[#FEE2E2] hover:bg-red-200 text-[#B91C1C] text-sm font-bold rounded-xl border border-red-400 transition cursor-pointer"
+              className="pl-btn-tactile pl-toolbar-btn bg-[#FEE2E2] hover:bg-red-200 text-[#991B1B] border border-red-500"
             >
               <Ban className="w-4 h-4" />
               <span>{isMr ? 'रद्द / रिफंड' : 'Cancel / Refund'}</span>
@@ -1445,7 +1505,7 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
           <button
             type="button"
             onClick={handleResetPrint}
-            className="min-h-[42px] flex items-center gap-1.5 px-3 py-1.5 bg-[#102438] hover:bg-amber-900/60 text-amber-200 text-sm font-bold rounded-xl border border-amber-400/40 transition cursor-pointer"
+            className="pl-btn-tactile pl-toolbar-btn bg-[#FEF3C7] hover:bg-amber-200 text-[#78350F] border border-[#B45309]"
             title={
               isMr
                 ? 'अडकलेली प्रिंट स्थिती रिसेट करा'
@@ -1460,7 +1520,7 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
             type="button"
             onClick={handleDownloadBillPdf}
             disabled={isExportingBill}
-            className="min-h-[42px] flex items-center gap-1.5 px-3 py-1.5 bg-[#1D4ED8] hover:bg-blue-800 disabled:opacity-60 text-white text-sm font-bold rounded-xl border border-blue-400/40 transition cursor-pointer"
+            className="pl-btn-tactile pl-toolbar-btn bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-60 text-white border border-[#1E3A8A]"
             title={isMr ? 'बिल PDF फाईल डाउनलोड करा' : 'Download Official Bill PDF'}
           >
             <Download className="w-4 h-4" />
@@ -1471,7 +1531,7 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
             type="button"
             onClick={handleDownloadBillDocx}
             disabled={isExportingBill}
-            className="min-h-[42px] flex items-center gap-1.5 px-3 py-1.5 bg-[#0369A1] hover:bg-sky-800 disabled:opacity-60 text-white text-sm font-bold rounded-xl border border-sky-300/40 transition cursor-pointer"
+            className="pl-btn-tactile pl-toolbar-btn bg-[#0369A1] hover:bg-sky-800 disabled:opacity-60 text-white border border-[#075985]"
             title={isMr ? 'बिल Word (.docx) फाईल डाउनलोड करा' : 'Download Official Bill Word (.docx)'}
           >
             <FileText className="w-4 h-4" />
@@ -1481,9 +1541,9 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
           <button
             type="button"
             onClick={activeReceiptToPrint ? handleTriggerReceiptDuplicatePrint : handlePrint}
-            className="min-h-[44px] flex items-center gap-2 px-5 py-2 bg-[#0F766E] hover:bg-[#115E59] text-white text-base font-bold rounded-xl shadow-sm border border-teal-400/50 transition cursor-pointer"
+            className="pl-btn-tactile pl-toolbar-btn bg-[#0F766E] hover:bg-[#115E59] text-white border border-[#0A4F49]"
           >
-            <Printer className="w-5 h-5" />
+            <Printer className="w-4 h-4" />
             <span>
               {activeReceiptToPrint
                 ? isMr
@@ -2941,6 +3001,9 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
               .invoice-print-container {
                 width: ${billAutoScale.widthMm}mm !important;
                 max-width: ${billAutoScale.widthMm}mm !important;
+                box-sizing: border-box !important;
+                zoom: 1 !important;
+                transform: none !important;
                 margin: 0 !important;
                 box-shadow: none !important;
                 border: none !important;
@@ -3113,9 +3176,11 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
           </div>
         </div>
       ) : (
-        /* UNIFIED AUTO-SCALING BILL / INVOICE SHEET (IDENTICAL FORMAT ACROSS ALL PAGE SIZES) */
+        /* UNIFIED AUTO-SCALING & MULTI-PAGE BILL / INVOICE SHEETS */
         (() => {
-          const m = billAutoScale;
+          const m = paginatedBill.isMultiPage ? paginatedBill.metrics : billAutoScale;
+          const billPages = paginatedBill.pages;
+          const isMultiPageBill = paginatedBill.isMultiPage;
           const borderMode = billPageSetup.borderStyle || 'solid';
           const boxBorderStyle =
             borderMode === 'none'
@@ -3144,6 +3209,8 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
             Boolean(billPageSetup.showPaymentQr) &&
             strictQrPolicy.allowQr &&
             Boolean(resolvedPaymentQr.dataUrl);
+          const isQrForNetPayable = showPaymentQr && strictQrPolicy.label === 'Bill Amount';
+          const isQrForBalanceDue = showPaymentQr && strictQrPolicy.label === 'Balance Due';
           const showQrStatusBox =
             Boolean(billPageSetup.showPaymentQr) && !strictQrPolicy.allowQr;
           const qrPos = billPageSetup.paymentQrPosition || 'bottom-left';
@@ -3216,7 +3283,10 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
                 <div
                   className="font-black text-black leading-tight whitespace-nowrap"
                   style={{
-                    fontSize: '0.72em',
+                    fontSize: '0.78em',
+                    fontWeight: 900,
+                    color: '#000000',
+                    letterSpacing: '0.01em',
                     marginTop: `${Math.max(1, Math.round(1.5 * m.scale))}px`,
                   }}
                 >
@@ -3350,26 +3420,7 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
           ) : null;
 
           return (
-            <div
-              className="invoice-print-container mx-auto bg-white text-black shadow-md print:shadow-none print:m-0 print:border-none relative flex flex-col box-border overflow-hidden max-w-full"
-              style={{
-                width: `${m.widthMm}mm`,
-                minHeight: billPageSetup.autoHeight ? undefined : `${m.heightMm}mm`,
-                paddingTop: `${billPageSetup.marginTopMm}mm`,
-                paddingRight: `${billPageSetup.marginRightMm}mm`,
-                paddingBottom: `${billPageSetup.marginBottomMm}mm`,
-                paddingLeft: `${billPageSetup.marginLeftMm}mm`,
-                fontSize: `${m.effectiveFontPt}pt`,
-                lineHeight: m.lineHeight,
-                letterSpacing: billPageSettings.letterSpacingPx
-                  ? `${billPageSettings.letterSpacingPx}px`
-                  : undefined,
-                fontFamily: effFontStack,
-                backgroundColor: '#FFFFFF',
-                color: '#000000',
-                wordBreak: 'break-word',
-              }}
-            >
+            <div className="space-y-6 print:space-y-0">
               <style>{`
                 @media print {
                   @page {
@@ -3380,31 +3431,82 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
                   }
                   .invoice-print-container {
                     width: ${m.widthMm}mm !important;
-                    max-width: ${m.widthMm}mm !important;
+                    max-width: 100% !important;
+                    ${
+                      billPageSetup.autoHeight
+                        ? 'height: auto !important; max-height: none !important; overflow: visible !important;'
+                        : `height: auto !important; min-height: ${Math.max(40, m.heightMm - 4)}mm !important; max-height: ${Math.max(40, m.heightMm - 2)}mm !important; overflow: visible !important;`
+                    }
+                    display: flex !important;
+                    flex-direction: column !important;
+                    box-sizing: border-box !important;
+                    zoom: 1 !important;
+                    transform: none !important;
                     margin: 0 !important;
                     box-shadow: none !important;
                     border: none !important;
+                    page-break-after: always !important;
+                    break-after: page !important;
                     -webkit-print-color-adjust: exact;
                     print-color-adjust: exact;
+                  }
+                  .invoice-print-container.invoice-print-last {
+                    page-break-after: auto !important;
+                    break-after: auto !important;
                   }
                 }
               `}</style>
 
-              {isCancelled && (
-                <div className="absolute inset-0 flex items-center justify-center pointer-events-none select-none z-10">
+              {billPages.map((pg) => (
+                <div key={pg.pageNumber} className="w-full">
+                  {isMultiPageBill && (
+                    <div className="no-print max-w-full mx-auto mb-1.5 flex items-center justify-between text-xs font-bold text-[#17324D] px-1" style={{ width: `${m.widthMm}mm` }}>
+                      <span>
+                        {isMr
+                          ? `बिल पान ${pg.pageNumber} / ${pg.totalPages} ${pg.isFirstPage ? '(मुख्य पान)' : pg.isLastPage ? '(अंतिम पान - टोटल व QR)' : '(पुढील यादी)'}`
+                          : `Bill Page ${pg.pageNumber} of ${pg.totalPages} ${pg.isFirstPage ? '(First Page)' : pg.isLastPage ? '(Final Page - Totals & QR)' : '(Continued)'}`}
+                      </span>
+                      <span className="font-mono text-[#0F766E]">#{effBillNumber}</span>
+                    </div>
+                  )}
+
                   <div
-                    className="text-[#B91C1C] font-black uppercase tracking-widest transform -rotate-12 opacity-25"
+                    className={`invoice-print-container mx-auto bg-white text-black shadow-md print:shadow-none print:m-0 print:border-none relative flex flex-col box-border overflow-hidden max-w-full ${
+                      pg.isLastPage ? 'invoice-print-last' : ''
+                    }`}
                     style={{
-                      border: `${Math.max(2, Math.round(4 * m.scale))}px solid #B91C1C`,
-                      padding: `${Math.round(8 * m.scale)}px ${Math.round(24 * m.scale)}px`,
-                      fontSize: '2.8em',
-                      borderRadius: `${Math.round(10 * m.scale)}px`,
+                      width: `${m.widthMm}mm`,
+                      minHeight: billPageSetup.autoHeight ? undefined : `${m.heightMm}mm`,
+                      paddingTop: `${billPageSetup.marginTopMm}mm`,
+                      paddingRight: `${billPageSetup.marginRightMm}mm`,
+                      paddingBottom: `${billPageSetup.marginBottomMm}mm`,
+                      paddingLeft: `${billPageSetup.marginLeftMm}mm`,
+                      fontSize: `${m.effectiveFontPt}pt`,
+                      lineHeight: m.lineHeight,
+                      letterSpacing: billPageSettings.letterSpacingPx
+                        ? `${billPageSettings.letterSpacingPx}px`
+                        : undefined,
+                      fontFamily: effFontStack,
+                      backgroundColor: '#FFFFFF',
+                      color: '#000000',
+                      wordBreak: 'break-word',
                     }}
                   >
-                    CANCELLED
-                  </div>
-                </div>
-              )}
+                    {isCancelled && (
+                      <div className="absolute inset-0 flex items-center justify-center pointer-events-none select-none z-10">
+                        <div
+                          className="text-[#B91C1C] font-black uppercase tracking-widest transform -rotate-12 opacity-25"
+                          style={{
+                            border: `${Math.max(2, Math.round(4 * m.scale))}px solid #B91C1C`,
+                            padding: `${Math.round(8 * m.scale)}px ${Math.round(24 * m.scale)}px`,
+                            fontSize: '2.8em',
+                            borderRadius: `${Math.round(10 * m.scale)}px`,
+                          }}
+                        >
+                          CANCELLED
+                        </div>
+                      </div>
+                    )}
 
               {printDuplicateBill && (
                 <div
@@ -3419,8 +3521,70 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
                 </div>
               )}
 
-              {/* 1. UNIFIED HEADER (Identical 2-column structure on EVERY page size) */}
-              {showHeader ? (
+              {/* 1. FULL HEADER (Page 1) OR COMPACT CONTINUATION HEADER (Page 2+) */}
+              {!pg.isFirstPage ? (
+                <div style={{ marginBottom: `${m.sectionGapPx}px` }}>
+                  {!showHeader && m.headerReserveMm > 0 && (
+                    <div style={{ height: `${Math.max(4, Math.round(m.headerReserveMm * 0.45))}mm` }} aria-hidden="true" />
+                  )}
+                  <div
+                    className="flex justify-between items-center"
+                    style={{
+                      borderBottom: dividerBorderStyle,
+                      paddingBottom: `${Math.max(2, Math.round(4 * m.scale))}px`,
+                      marginBottom: `${Math.max(2, Math.round(4 * m.scale))}px`,
+                      gap: `${Math.max(3, Math.round(6 * m.scale))}px`,
+                    }}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="font-black text-black uppercase leading-tight" style={{ fontSize: '1.08em' }}>
+                        {settings.labName}
+                      </div>
+                      <div className="font-bold text-[#111827] uppercase tracking-wide leading-tight" style={{ fontSize: '0.72em' }}>
+                        {settings.enableGst ? 'TAX BILL — CONTINUATION SHEET' : 'BILL / RECEIPT — CONTINUATION SHEET'}
+                      </div>
+                    </div>
+                    <div className="text-right font-mono leading-tight shrink-0" style={{ fontSize: '0.74em' }}>
+                      <div className="font-black text-black">Bill No: #{effBillNumber}</div>
+                      <div className="text-[#111827]">
+                        Date: {formatDisplayDate(effBillDate, settings.dateFormat || 'DD-MM-YYYY')}
+                      </div>
+                      <div className="font-bold text-black">
+                        Page {pg.pageNumber} of {pg.totalPages}
+                      </div>
+                    </div>
+                  </div>
+                  <div
+                    className="flex flex-wrap justify-between items-center bg-slate-50 box-border"
+                    style={{
+                      border: boxBorderStyle,
+                      borderRadius: `${Math.max(2, Math.round(3 * m.scale))}px`,
+                      padding: `${Math.max(2, Math.round(3 * m.scale))}px ${m.boxPadPx}px`,
+                      fontSize: '0.82em',
+                      gap: `${Math.max(2, Math.round(4 * m.scale))}px`,
+                    }}
+                  >
+                    <span className="truncate">
+                      <span className="font-semibold text-[#111827]">Patient: </span>
+                      <span className="font-bold text-black">{capitalizeProperly(effPatientName || '-')}</span>
+                    </span>
+                    {showPatientId && (
+                      <span className="font-mono">
+                        <span className="font-semibold text-[#111827]">PID: </span>
+                        <span className="font-bold text-black">#{effPatientId}</span>
+                      </span>
+                    )}
+                    {showDoctor && (
+                      <span className="truncate">
+                        <span className="font-semibold text-[#111827]">Ref. Dr.: </span>
+                        <span className="font-bold text-black">
+                          {capitalizeProperly((effDoctorName || 'Self').replace('/ स्वतः', '').trim() || 'Self')}
+                        </span>
+                      </span>
+                    )}
+                  </div>
+                </div>
+              ) : showHeader ? (
                 <div
                   style={{
                     borderBottom: dividerBorderStyle,
@@ -3558,7 +3722,8 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
                 </div>
               )}
 
-              {/* 2. UNIFIED 2-COLUMN PATIENT & DOCTOR BOX (Identical on EVERY page size) */}
+              {/* 2. UNIFIED 2-COLUMN PATIENT & DOCTOR BOX (Full box on Page 1 only) */}
+              {pg.isFirstPage && (
               <div
                 className="grid grid-cols-2 break-inside-avoid overflow-hidden"
                 style={{
@@ -3611,8 +3776,30 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
                   )}
                 </div>
               </div>
+              )}
 
-              {/* 3. UNIFIED 3-COLUMN ITEMS TABLE (Sr. | Test Name | Amount) */}
+              {/* Slim Brought Forward Bar on Continuation Pages (closed border, zero half-cut lines) */}
+              {!pg.isFirstPage && pg.broughtForwardAmount > 0 && (
+                <div
+                  className="flex items-center justify-between bg-slate-50 font-bold text-black box-border"
+                  style={{
+                    border: boxBorderStyle,
+                    borderBottom: 'none',
+                    padding: `${Math.max(1.5, m.cellPadYpx * 0.6)}px ${m.cellPadXpx}px`,
+                    fontSize: '0.82em',
+                  }}
+                >
+                  <span className="uppercase tracking-wide">
+                    Brought Forward from Page {pg.pageNumber - 1}
+                  </span>
+                  <span className="font-mono font-black whitespace-nowrap">
+                    Rs. {pg.broughtForwardAmount}
+                  </span>
+                </div>
+              )}
+
+              {/* 3. UNIFIED 3-COLUMN ITEMS TABLE (Closed 4-sided border on EVERY page) */}
+              {pg.rows.length > 0 && (
               <div style={{ marginBottom: `${m.sectionGapPx}px` }}>
                 <table
                   className="w-full text-left border-collapse table-fixed"
@@ -3656,11 +3843,13 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
                     </tr>
                   </thead>
                   <tbody>
-                    {billRows.map((item) => (
+                    {pg.rows.map((item, rIdx) => (
                       <tr
-                        key={item.srNo}
+                        key={`${pg.pageNumber}-${item.srNo}-${rIdx}`}
                         className="break-inside-avoid"
-                        style={{ borderBottom: rowDividerStyle }}
+                        style={{
+                          borderBottom: rIdx === pg.rows.length - 1 ? 'none' : rowDividerStyle,
+                        }}
                       >
                         <td
                           className="text-center font-mono font-bold text-black align-top"
@@ -3693,8 +3882,10 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
                   </tbody>
                 </table>
               </div>
+              )}
 
-              {/* 4. UNIFIED 2-COLUMN SUMMARY & FINANCIAL BOX (Identical side-by-side layout on ALL sizes) */}
+              {/* 4. UNIFIED 2-COLUMN SUMMARY & FINANCIAL BOX (Final page ONLY) */}
+              {pg.isLastPage && (
               <div
                 className="flex justify-between items-start break-inside-avoid"
                 style={{
@@ -3833,11 +4024,19 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
                   )}
 
                   <div
-                    className="flex justify-between items-center gap-1 bg-slate-100 font-black"
+                    className={`flex justify-between items-center gap-1 bg-slate-100 ${
+                      isQrForNetPayable
+                        ? 'font-black text-black'
+                        : isQrForBalanceDue
+                        ? 'font-semibold text-slate-600'
+                        : 'font-black text-black'
+                    }`}
                     style={{
                       padding: `${m.cellPadYpx * 0.85}px ${m.cellPadXpx * 0.85}px`,
                       borderBottom: boxBorderStyle,
-                      fontSize: '1.04em',
+                      fontSize: isQrForNetPayable ? '1.1em' : '1.04em',
+                      fontWeight: isQrForNetPayable ? 900 : isQrForBalanceDue ? 600 : 800,
+                      color: isQrForNetPayable ? '#000000' : isQrForBalanceDue ? '#475569' : '#000000',
                     }}
                   >
                     <span>Net Payable:</span>
@@ -3884,9 +4083,18 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
                   )}
 
                   <div
-                    className="flex justify-between items-center gap-1 font-black"
+                    className={`flex justify-between items-center gap-1 ${
+                      isQrForBalanceDue
+                        ? 'font-black text-black'
+                        : isQrForNetPayable
+                        ? 'font-semibold text-slate-600'
+                        : 'font-black text-black'
+                    }`}
                     style={{
                       padding: `${m.cellPadYpx * 0.72}px ${m.cellPadXpx * 0.85}px`,
+                      fontSize: isQrForBalanceDue ? '1.1em' : undefined,
+                      fontWeight: isQrForBalanceDue ? 900 : isQrForNetPayable ? 600 : 800,
+                      color: isQrForBalanceDue ? '#000000' : isQrForNetPayable ? '#475569' : '#000000',
                     }}
                   >
                     <span>Balance Due:</span>
@@ -3894,8 +4102,43 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
                   </div>
                 </div>
               </div>
+              )}
 
-              {/* 5. UNIFIED FOOTER WITH CRISP SCANNABLE BOTTOM PAYMENT QR & SIGNATURE */}
+              {/* 5A. INTERMEDIATE PAGE CLEAN CLOSING FOOTER (Zero half-cut boxes / orphan lines) */}
+              {!pg.isLastPage && (
+                <div
+                  className="mt-auto break-inside-avoid text-black"
+                  style={{
+                    borderTop: borderMode === 'none' ? '1px dashed #64748B' : dividerBorderStyle,
+                    paddingTop: `${Math.max(3, Math.round(6 * m.scale))}px`,
+                    paddingBottom: m.footerReserveMm > 0 ? `${Math.round(m.footerReserveMm * 0.4)}mm` : undefined,
+                  }}
+                >
+                  <div
+                    className="flex items-center justify-between bg-slate-50 box-border"
+                    style={{
+                      border: boxBorderStyle,
+                      borderRadius: `${Math.max(2, Math.round(3 * m.scale))}px`,
+                      padding: `${Math.max(2.5, m.cellPadYpx * 0.8)}px ${m.cellPadXpx}px`,
+                      fontSize: '0.82em',
+                      gap: `${Math.max(3, Math.round(8 * m.scale))}px`,
+                    }}
+                  >
+                    <span className="font-bold text-black">
+                      Continued on Page {pg.pageNumber + 1} →
+                    </span>
+                    <span className="font-mono font-black text-black whitespace-nowrap">
+                      Subtotal c/f: Rs. {pg.carriedForwardAmount}
+                    </span>
+                    <span className="font-mono font-bold text-[#111827] whitespace-nowrap">
+                      Page {pg.pageNumber} of {pg.totalPages}
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              {/* 5B. FINAL PAGE UNIFIED FOOTER WITH CRISP SCANNABLE BOTTOM PAYMENT QR & SIGNATURE */}
+              {pg.isLastPage && (
               <div
                 className="mt-auto break-inside-avoid text-black"
                 style={{
@@ -3956,7 +4199,22 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
                     {thankYouBlock}
                   </div>
                 )}
+                {isMultiPageBill && (
+                  <div
+                    className="w-full text-right font-mono font-bold text-[#111827]"
+                    style={{
+                      fontSize: '0.72em',
+                      marginTop: `${Math.max(2, Math.round(3 * m.scale))}px`,
+                    }}
+                  >
+                    Page {pg.pageNumber} of {pg.totalPages}
+                  </div>
+                )}
               </div>
+              )}
+                  </div>
+                </div>
+              ))}
             </div>
           );
         })()

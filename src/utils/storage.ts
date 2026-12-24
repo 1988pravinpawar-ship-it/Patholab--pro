@@ -833,11 +833,57 @@ export function getNextSequentialPatientId(
   }
 }
 
+export function getNextSequentialUhid(
+  reports?: PatientLabReport[],
+  reservedUhids?: string[]
+): string {
+  try {
+    const list = reports || getStoredReports();
+    const usedNums = new Set<number>();
+    const usedExact = new Set<string>();
+    let maxNum = 0;
+
+    const registerUhid = (raw?: string) => {
+      const clean = (raw || '').trim();
+      if (!clean) return;
+      usedExact.add(clean.toUpperCase());
+      const num = extractTrailingNumericId(clean);
+      if (num !== null) {
+        usedNums.add(num);
+        if (num > maxNum) maxNum = num;
+      }
+    };
+
+    list.forEach((r) => registerUhid(r.patient?.uhid));
+    if (Array.isArray(reservedUhids)) {
+      reservedUhids.forEach((u) => registerUhid(u));
+    }
+
+    const savedSeq = readStorageWithFallback('patholab_last_sequential_uhid');
+    if (savedSeq) {
+      const seqVal = parseInt(savedSeq, 10);
+      if (!isNaN(seqVal) && seqVal > maxNum && seqVal < 1000000) {
+        maxNum = seqVal;
+      }
+    }
+
+    let candidate = maxNum + 1;
+    let formatted = `UHID-${String(candidate).padStart(4, '0')}`;
+    while (usedNums.has(candidate) || usedExact.has(formatted.toUpperCase())) {
+      candidate += 1;
+      formatted = `UHID-${String(candidate).padStart(4, '0')}`;
+    }
+    return formatted;
+  } catch {
+    return `UHID-${String(Date.now()).slice(-6)}`;
+  }
+}
+
 export function saveSingleReport(
   report: PatientLabReport,
   options?: { bypassClosedLock?: boolean }
 ): PatientLabReport[] {
-  const reportMonth = (report.patient?.reportDate || new Date().toISOString().slice(0, 10)).slice(0, 7);
+  const reportMonth = normalizeLedgerDate(report.patient?.reportDate || new Date().toISOString().slice(0, 10)).slice(0, 7);
   if (!options?.bypassClosedLock && isAccountMonthClosed(reportMonth)) {
     throw new Error(`ACCOUNT_MONTH_CLOSED:${reportMonth}`);
   }
@@ -885,6 +931,14 @@ export function saveSingleReport(
     }
   }
 
+  const uhidVal = extractTrailingNumericId(savedReport.patient?.uhid);
+  if (uhidVal !== null) {
+    const currUhid = parseInt(readStorageWithFallback('patholab_last_sequential_uhid') || '0', 10) || 0;
+    if (uhidVal > currUhid) {
+      writeStorageAndShadow('patholab_last_sequential_uhid', String(uhidVal));
+    }
+  }
+
   return updated;
 }
 
@@ -892,7 +946,7 @@ export function deleteReport(reportId: string, options?: { bypassClosedLock?: bo
   const all = getStoredReports();
   const target = all.find((r) => r.id === reportId);
   if (target) {
-    const reportMonth = (target.patient?.reportDate || '').slice(0, 7);
+    const reportMonth = normalizeLedgerDate(target.patient?.reportDate || '').slice(0, 7);
     if (!options?.bypassClosedLock && reportMonth && isAccountMonthClosed(reportMonth)) {
       throw new Error(`ACCOUNT_MONTH_CLOSED:${reportMonth}`);
     }
@@ -1309,27 +1363,81 @@ export function isDoctorNameSelf(name?: string): boolean {
   return clean === 'self' || clean.includes('self') || clean.includes('स्वतः');
 }
 
+export function normalizeLedgerDate(dateStr?: string): string {
+  const raw = (dateStr || '').trim();
+  if (!raw) return '';
+  // Match YYYY-MM-DD (optionally followed by ISO time)
+  const isoMatch = raw.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
+  if (isoMatch) {
+    const [, y, m, d] = isoMatch;
+    return `${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}`;
+  }
+  // Match DD-MM-YYYY or DD/MM/YYYY
+  const dmyMatch = raw.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})/);
+  if (dmyMatch) {
+    const [, d, m, y] = dmyMatch;
+    return `${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}`;
+  }
+  return raw.slice(0, 10);
+}
+
+export function formatLedgerDateDMY(dateStr?: string): string {
+  const iso = normalizeLedgerDate(dateStr);
+  const m = iso.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return dateStr || '';
+  return `${m[3]}-${m[2]}-${m[1]}`;
+}
+
 export function doesDoctorNameMatch(targetDocName: string, candidateDocName?: string): boolean {
   const targetIsSelf = isDoctorNameSelf(targetDocName);
   const candidateIsSelf = isDoctorNameSelf(candidateDocName);
   if (targetIsSelf) return candidateIsSelf;
   if (candidateIsSelf) return false;
 
-  const normalize = (s: string) => s.toLowerCase().replace(/\s+/g, ' ').trim();
-  const stripParens = (s: string) => normalize(s.replace(/\([^)]*\)/g, ''));
+  const cleanBasic = (s: string) =>
+    s
+      .toLowerCase()
+      .replace(/\s+/g, ' ')
+      .trim();
 
-  const a = normalize(targetDocName);
-  const b = normalize(candidateDocName || '');
+  const a = cleanBasic(targetDocName);
+  const b = cleanBasic(candidateDocName || '');
   if (!a || !b) return false;
   if (a === b) return true;
 
-  const sa = stripParens(targetDocName);
-  const sb = stripParens(candidateDocName || '');
-  if (sa.length >= 2 && sb.length >= 2) {
-    if (sa === sb) return true;
-    if (sa.includes(sb) || sb.includes(sa)) return true;
-  }
-  return a.length >= 2 && b.length >= 2 && (a.includes(b) || b.includes(a));
+  // Canonical form: strip parenthetical degrees, punctuation, honorifics & trailing degree tokens
+  // Prevents false collisions like "Dr. Pravin" vs "Dr. Pravin Pawar" while still matching
+  // "Dinesh Mali Sir" vs "Dinesh Mali Sir (M.S.)" and "Dr. S. K. Kulkarni" vs "Dr. S.K. Kulkarni".
+  const DEGREE_TOKENS = new Set([
+    'mbbs', 'md', 'ms', 'bams', 'bhms', 'bums', 'bds', 'mds', 'dch', 'dgo', 'dnb',
+    'dm', 'mch', 'fcps', 'path', 'med', 'surg', 'ortho', 'ent', 'ped', 'obg',
+  ]);
+  const HONORIFIC_TOKENS = new Set([
+    'dr', 'doctor', 'prof', 'mr', 'mrs', 'ms', 'miss', 'smt', 'shri', 'shree',
+    'sir', 'madam', 'maam', 'डॉ', 'श्री', 'सौ', 'सर',
+  ]);
+
+  const toCanonical = (s: string): string => {
+    const noParens = s.replace(/\([^)]*\)/g, ' ');
+    const cleaned = noParens
+      .toLowerCase()
+      .replace(/[.,;:/\\\-_]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const tokens = cleaned
+      .split(' ')
+      .filter(Boolean)
+      .filter((tok) => !HONORIFIC_TOKENS.has(tok));
+    while (tokens.length > 1 && DEGREE_TOKENS.has(tokens[tokens.length - 1])) {
+      tokens.pop();
+    }
+    return tokens.join(' ');
+  };
+
+  const ca = toCanonical(targetDocName);
+  const cb = toCanonical(candidateDocName || '');
+  if (!ca || !cb) return false;
+  return ca === cb;
 }
 
 export function getStoredDoctors(): string[] {
@@ -2162,6 +2270,24 @@ export function addDoctorProfileRecord(profile: Omit<DoctorProfile, 'id'>): Doct
   return updated;
 }
 
+export function updateDoctorProfileRecord(
+  doctorId: string,
+  patch: Partial<Omit<DoctorProfile, 'id'>>
+): DoctorProfile[] {
+  const current = getStoredDoctorProfiles();
+  const updated = current.map((d) => {
+    if (d.id !== doctorId) return d;
+    const nextName = typeof patch.name === 'string' && patch.name.trim() ? patch.name.trim() : d.name;
+    return {
+      ...d,
+      ...patch,
+      name: nextName,
+    };
+  });
+  saveStoredDoctorProfiles(updated);
+  return updated;
+}
+
 export function deleteDoctorProfileRecord(doctorId: string): DoctorProfile[] {
   const current = getStoredDoctorProfiles();
   const target = current.find((d) => d.id === doctorId);
@@ -2600,6 +2726,23 @@ export const DEFAULT_PRINT_PAGE_SETTINGS: PrintPageSettings = {
   showCalculatedBadge: false,
   subGroupHematology: true,
   markAddedProfileTests: true,
+  reportPaymentQrEnabled: false,
+  reportPaymentQrMode: 'auto',
+  reportPaymentQrImageDataUrl: '',
+  reportPaymentQrUpiId: '',
+  reportPaymentQrPayeeName: '',
+  reportPaymentQrPages: 'last-page',
+  reportPaymentQrPosition: 'left',
+  reportPaymentQrSizeMm: 22,
+  reportPaymentQrOffsetXmm: 0,
+  reportPaymentQrOffsetYmm: 0,
+  reportPaymentQrTitle: 'Scan & Pay',
+  reportPaymentQrSubtext: 'GPay • PhonePe • Paytm • BHIM',
+  reportPaymentQrShowPayeeName: true,
+  reportPaymentQrShowUpiText: true,
+  reportPaymentQrShowBorder: true,
+  reportPaymentQrHighContrast: true,
+  reportPaymentQrAutoShrink: true,
 };
 
 export function getStoredPrintPageSettings(): PrintPageSettings {
@@ -3879,16 +4022,21 @@ export function computeDoctorMonthlyLedger(
     validCharge: number;
     paidToDoctor: number;
     balance: number;
+    entryKind?: 'patient' | 'payment' | 'deduction' | 'credit';
+    statusNote?: string;
   }>;
   totalValidCharges: number;
   totalPaymentsMade: number;
   closingBalance: number;
 } {
   const cleanDoc = doctorName.toLowerCase().trim();
+  const normMonth = (monthStr || '').trim().slice(0, 7);
 
-  // Sort reports chronologically
+  // Sort reports chronologically using normalized YYYY-MM-DD dates
   const sortedReports = [...reports].sort((a, b) =>
-    (a.patient.reportDate || a.createdAt).localeCompare(b.patient.reportDate || b.createdAt)
+    normalizeLedgerDate(a.patient.reportDate || a.createdAt).localeCompare(
+      normalizeLedgerDate(b.patient.reportDate || b.createdAt)
+    )
   );
 
   let openingBalance = 0;
@@ -3900,11 +4048,14 @@ export function computeDoctorMonthlyLedger(
     validCharge: number;
     paidToDoctor: number;
     balance: number;
+    entryKind?: 'patient' | 'payment' | 'deduction' | 'credit';
+    statusNote?: string;
   }> = [];
 
   const isTargetDocSelf = isDoctorNameSelf(cleanDoc);
   const allDoctorProfiles = getStoredDoctorProfiles();
   const currentDocProfile = allDoctorProfiles.find((d) => doesDoctorNameMatch(doctorName, d.name));
+  const configuredRate = currentDocProfile?.commissionPercentage || 0;
   const invoicesByReportId = new Map<string, LabInvoice>();
   getStoredInvoices().forEach((inv) => {
     if (inv.reportId) invoicesByReportId.set(inv.reportId, inv);
@@ -3925,9 +4076,9 @@ export function computeDoctorMonthlyLedger(
   // Prior months reports
   sortedReports.forEach((r) => {
     if (doesDoctorNameMatch(doctorName, r.patient.referringDoctor)) {
-      const rDate = r.patient.reportDate || r.createdAt.slice(0, 10);
+      const rDate = normalizeLedgerDate(r.patient.reportDate || r.createdAt);
       const rMonth = rDate.slice(0, 7);
-      if (rMonth < monthStr) {
+      if (rMonth && rMonth < normMonth) {
         openingBalance += calculateReportDoctorCharge(r);
       }
     }
@@ -3936,8 +4087,9 @@ export function computeDoctorMonthlyLedger(
   // Prior months payments & adjustments
   doctorPayments.forEach((p) => {
     if (doesDoctorNameMatch(doctorName, p.doctorName)) {
-      const pMonth = p.paymentDate.slice(0, 7);
-      if (pMonth < monthStr) {
+      const pDate = normalizeLedgerDate(p.paymentDate);
+      const pMonth = pDate.slice(0, 7);
+      if (pMonth && pMonth < normMonth) {
         if (p.entryType === 'Direct Credit') {
           openingBalance += p.amount || 0;
         } else {
@@ -3954,13 +4106,26 @@ export function computeDoctorMonthlyLedger(
   // Entries within selected month
   sortedReports.forEach((r, idx) => {
     if (doesDoctorNameMatch(doctorName, r.patient.referringDoctor)) {
-      const rDate = r.patient.reportDate || r.createdAt.slice(0, 10);
+      const rDate = normalizeLedgerDate(r.patient.reportDate || r.createdAt);
       const rMonth = rDate.slice(0, 7);
-      if (rMonth === monthStr) {
+      if (rMonth === normMonth) {
         const charge = calculateReportDoctorCharge(r);
-        // Section 12.4: If patient balance is completely uncollected (0 charge & balance > 0), omit from Doctor Statement
-        if (charge === 0 && (r.billing.balanceAmount || 0) > 0 && !(r.billing.doctorCollectedAmount && r.billing.doctorCollectedAmount > 0)) {
-          return;
+        const balanceDue = r.billing.balanceAmount || 0;
+        const isUnpaidOnly =
+          charge === 0 &&
+          balanceDue > 0 &&
+          !(r.billing.doctorCollectedAmount && r.billing.doctorCollectedAmount > 0);
+        // Section 12.4 math stays intact: uncollected due contributes ₹0 to payable totals,
+        // while keeping the referred patient visible in the ledger & reference list with a status note.
+        let statusNote = 'OK';
+        if (r.reportStatus === 'Cancelled') {
+          statusNote = 'Cancelled';
+        } else if (isUnpaidOnly) {
+          statusNote = 'Unpaid due';
+        } else if (isTargetDocSelf) {
+          statusNote = 'Self (0%)';
+        } else if (charge === 0 && configuredRate === 0) {
+          statusNote = '0% rate';
         }
         totalValidCharges += charge;
         runningBalance += charge;
@@ -3970,10 +4135,12 @@ export function computeDoctorMonthlyLedger(
           date: rDate,
           patientName: r.patient.fullName,
           billNumber: linkedInv?.billNumber || `${rDate.slice(0, 4)}/${idx + 1}`,
-          billAmount: r.billing.grossAmount || charge,
+          billAmount: r.billing.grossAmount || 0,
           validCharge: charge,
           paidToDoctor: 0,
           balance: runningBalance,
+          entryKind: 'patient',
+          statusNote,
         });
       }
     }
@@ -3983,43 +4150,50 @@ export function computeDoctorMonthlyLedger(
   let totalPaymentsMade = 0;
   doctorPayments.forEach((p) => {
     if (doesDoctorNameMatch(doctorName, p.doctorName)) {
-      const pMonth = p.paymentDate.slice(0, 7);
-      if (pMonth === monthStr) {
+      const pDate = normalizeLedgerDate(p.paymentDate);
+      const pMonth = pDate.slice(0, 7);
+      if (pMonth === normMonth) {
         if (p.entryType === 'Direct Credit') {
           totalValidCharges += p.amount || 0;
           runningBalance += p.amount || 0;
           monthEntries.push({
-            date: p.paymentDate,
+            date: pDate,
             patientName: `[Direct Credit: ${p.remarks || 'Adjustment'}]`,
             billNumber: p.reference || 'CR-ADJ',
             billAmount: 0,
             validCharge: p.amount || 0,
             paidToDoctor: 0,
             balance: runningBalance,
+            entryKind: 'credit',
+            statusNote: 'Credit',
           });
         } else if (p.entryType === 'Direct Deduction') {
           totalValidCharges -= p.amount || 0;
           runningBalance -= p.amount || 0;
           monthEntries.push({
-            date: p.paymentDate,
+            date: pDate,
             patientName: `[Direct Deduction: ${p.remarks || 'Deduction'}]`,
             billNumber: p.reference || 'DR-DED',
             billAmount: 0,
             validCharge: -(p.amount || 0),
             paidToDoctor: 0,
             balance: runningBalance,
+            entryKind: 'deduction',
+            statusNote: 'Deduction',
           });
         } else {
           totalPaymentsMade += p.amount || 0;
           runningBalance -= p.amount || 0;
           monthEntries.push({
-            date: p.paymentDate,
+            date: pDate,
             patientName: `[Payment: ${p.paymentMode}${p.transactionId ? ` - Txn: ${p.transactionId}` : ''}]`,
             billNumber: p.reference || 'PAY-REF',
             billAmount: 0,
             validCharge: 0,
             paidToDoctor: p.amount || 0,
             balance: runningBalance,
+            entryKind: 'payment',
+            statusNote: 'Paid',
           });
         }
       }
@@ -4030,15 +4204,15 @@ export function computeDoctorMonthlyLedger(
   monthEntries.sort((a, b) => a.date.localeCompare(b.date));
   let recalcBal = openingBalance;
   monthEntries.forEach((entry) => {
-    recalcBal = recalcBal + entry.validCharge - entry.paidToDoctor;
+    recalcBal = Math.round((recalcBal + entry.validCharge - entry.paidToDoctor) * 100) / 100;
     entry.balance = recalcBal;
   });
 
   return {
-    openingBalance,
+    openingBalance: Math.round(openingBalance * 100) / 100,
     monthEntries,
-    totalValidCharges,
-    totalPaymentsMade,
+    totalValidCharges: Math.round(totalValidCharges * 100) / 100,
+    totalPaymentsMade: Math.round(totalPaymentsMade * 100) / 100,
     closingBalance: recalcBal,
   };
 }

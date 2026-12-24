@@ -59,6 +59,36 @@ export const CORE_SYSTEM_POLICY = Object.freeze({
     STRIP_PII_BEFORE_STORE: true,
     NON_BLOCKING_OFFLINE: true,
   }),
+  DEFAULT_RESULT_CORE_LOCK: Object.freeze({
+    ENABLED: true,
+    HIDDEN_BY_DEFAULT_IN_POPUP: true,
+    AUTO_FILL_ON_NEW_REPORTS_WITHOUT_BUTTON: true,
+    NEVER_OVERWRITE_EXISTING_SAVED_RESULTS: true,
+    ALLOW_UPGRADES_WITHOUT_BREAKING: true,
+  }),
+  PRINT_ENGINE_CORE_LOCK: Object.freeze({
+    ISOLATE_OVERFLOW_RESET_FROM_PRINT_SHEETS: true,
+    MULTI_PAGE_BILL_CLOSED_BORDERS: true,
+    DEDICATED_DOCTOR_STATEMENT_A4_PRINT: true,
+  }),
+  QR_SCANNABLE_MIN_LOCK: Object.freeze({
+    MIN_SCANNABLE_SIZE_MM: 16,
+    AUTO_SHRINK_ENABLED: true,
+    NEVER_BELOW_SCANNABLE_FLOOR: true,
+  }),
+  REPORT_STATIC_QR_CORE_LOCK: Object.freeze({
+    NO_AMOUNT_LOCK_ON_REPORT: true,
+    USER_CONTROLLED_ONLY_IGNORES_PAID_STATUS: true,
+    SHOW_ACCOUNT_NAME_AND_UPI_SUPPORTED: true,
+    NEVER_PUSH_TO_EXTRA_PAGE_FOR_QR_ONLY: true,
+  }),
+  DOCTOR_LEDGER_CORE_LOCK: Object.freeze({
+    NORMALIZE_DATES_TO_YYYY_MM_DD: true,
+    EDITABLE_COMMISSION_PERCENT: true,
+    SHOW_NEGATIVE_DEDUCTIONS_EXPLICITLY: true,
+    ALLOW_BACKDATED_PAYMENT_ENTRY: true,
+    EXCEL_AND_CSV_EXPORT_ENABLED: true,
+  }),
 });
 
 export interface CoreInvariantCheckResult {
@@ -68,6 +98,9 @@ export interface CoreInvariantCheckResult {
     reportUi: { ok: boolean; errors: string[] };
     barcodeAndDate: { ok: boolean; errors: string[] };
     storageAndOffline: { ok: boolean; errors: string[] };
+    defaultResult: { ok: boolean; errors: string[] };
+    printAndQrFloor: { ok: boolean; errors: string[] };
+    doctorLedger: { ok: boolean; errors: string[] };
   };
   errors: string[];
   checkedAt: string;
@@ -118,20 +151,80 @@ export function verifyStorageAndOfflineRules(): { ok: boolean; errors: string[] 
   return { ok: errors.length === 0, errors };
 }
 
+export function verifyDefaultResultCorePolicy(): { ok: boolean; errors: string[] } {
+  const errors: string[] = [];
+  const lock = CORE_SYSTEM_POLICY.DEFAULT_RESULT_CORE_LOCK;
+  if (!lock.ENABLED) {
+    errors.push('DEFAULT_RESULT_CORE_LOCK.ENABLED must stay true');
+  }
+  if (!lock.HIDDEN_BY_DEFAULT_IN_POPUP) {
+    errors.push('DEFAULT_RESULT_CORE_LOCK.HIDDEN_BY_DEFAULT_IN_POPUP must stay true');
+  }
+  if (!lock.AUTO_FILL_ON_NEW_REPORTS_WITHOUT_BUTTON) {
+    errors.push('DEFAULT_RESULT_CORE_LOCK.AUTO_FILL_ON_NEW_REPORTS_WITHOUT_BUTTON must stay true');
+  }
+  if (!lock.NEVER_OVERWRITE_EXISTING_SAVED_RESULTS) {
+    errors.push('DEFAULT_RESULT_CORE_LOCK.NEVER_OVERWRITE_EXISTING_SAVED_RESULTS must stay true');
+  }
+  if (!lock.ALLOW_UPGRADES_WITHOUT_BREAKING) {
+    errors.push('DEFAULT_RESULT_CORE_LOCK.ALLOW_UPGRADES_WITHOUT_BREAKING must stay true');
+  }
+  return { ok: errors.length === 0, errors };
+}
+
+export function verifyPrintAndQrFloorPolicy(): { ok: boolean; errors: string[] } {
+  const errors: string[] = [];
+  const pLock = CORE_SYSTEM_POLICY.PRINT_ENGINE_CORE_LOCK;
+  const qLock = CORE_SYSTEM_POLICY.QR_SCANNABLE_MIN_LOCK;
+  const rLock = CORE_SYSTEM_POLICY.REPORT_STATIC_QR_CORE_LOCK;
+  if (!pLock.ISOLATE_OVERFLOW_RESET_FROM_PRINT_SHEETS) errors.push('PRINT_ENGINE_CORE_LOCK.ISOLATE_OVERFLOW_RESET_FROM_PRINT_SHEETS must stay true');
+  if (!pLock.MULTI_PAGE_BILL_CLOSED_BORDERS) errors.push('PRINT_ENGINE_CORE_LOCK.MULTI_PAGE_BILL_CLOSED_BORDERS must stay true');
+  if (qLock.MIN_SCANNABLE_SIZE_MM < 15) errors.push('QR_SCANNABLE_MIN_LOCK.MIN_SCANNABLE_SIZE_MM must be >= 15mm');
+  if (!qLock.NEVER_BELOW_SCANNABLE_FLOOR) errors.push('QR_SCANNABLE_MIN_LOCK.NEVER_BELOW_SCANNABLE_FLOOR must stay true');
+  if (!rLock.NO_AMOUNT_LOCK_ON_REPORT) errors.push('REPORT_STATIC_QR_CORE_LOCK.NO_AMOUNT_LOCK_ON_REPORT must stay true');
+  if (!rLock.USER_CONTROLLED_ONLY_IGNORES_PAID_STATUS) errors.push('REPORT_STATIC_QR_CORE_LOCK.USER_CONTROLLED_ONLY_IGNORES_PAID_STATUS must stay true');
+  if (!rLock.NEVER_PUSH_TO_EXTRA_PAGE_FOR_QR_ONLY) errors.push('REPORT_STATIC_QR_CORE_LOCK.NEVER_PUSH_TO_EXTRA_PAGE_FOR_QR_ONLY must stay true');
+  return { ok: errors.length === 0, errors };
+}
+
+export function verifyDoctorLedgerCorePolicy(): { ok: boolean; errors: string[] } {
+  const errors: string[] = [];
+  const dLock = CORE_SYSTEM_POLICY.DOCTOR_LEDGER_CORE_LOCK;
+  if (!dLock.NORMALIZE_DATES_TO_YYYY_MM_DD) errors.push('DOCTOR_LEDGER_CORE_LOCK.NORMALIZE_DATES_TO_YYYY_MM_DD must stay true');
+  if (!dLock.EDITABLE_COMMISSION_PERCENT) errors.push('DOCTOR_LEDGER_CORE_LOCK.EDITABLE_COMMISSION_PERCENT must stay true');
+  if (!dLock.SHOW_NEGATIVE_DEDUCTIONS_EXPLICITLY) errors.push('DOCTOR_LEDGER_CORE_LOCK.SHOW_NEGATIVE_DEDUCTIONS_EXPLICITLY must stay true');
+  if (!dLock.EXCEL_AND_CSV_EXPORT_ENABLED) errors.push('DOCTOR_LEDGER_CORE_LOCK.EXCEL_AND_CSV_EXPORT_ENABLED must stay true');
+  return { ok: errors.length === 0, errors };
+}
+
 export function verifyAllCoreInvariants(): CoreInvariantCheckResult {
   const qrPayment = verifyCoreQrPaymentInvariants();
   const reportUi = verifyCoreReportUiRules();
   const barcodeAndDate = verifyCoreBarcodeAndDatePolicy();
   const storageAndOffline = verifyStorageAndOfflineRules();
+  const defaultResult = verifyDefaultResultCorePolicy();
+  const printAndQrFloor = verifyPrintAndQrFloorPolicy();
+  const doctorLedger = verifyDoctorLedgerCorePolicy();
   const errors = [
     ...qrPayment.errors,
     ...reportUi.errors,
     ...barcodeAndDate.errors,
     ...storageAndOffline.errors,
+    ...defaultResult.errors,
+    ...printAndQrFloor.errors,
+    ...doctorLedger.errors,
   ];
   return {
     ok: errors.length === 0,
-    checks: { qrPayment, reportUi, barcodeAndDate, storageAndOffline },
+    checks: {
+      qrPayment,
+      reportUi,
+      barcodeAndDate,
+      storageAndOffline,
+      defaultResult,
+      printAndQrFloor,
+      doctorLedger,
+    },
     errors,
     checkedAt: new Date().toISOString(),
   };

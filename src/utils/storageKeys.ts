@@ -65,6 +65,7 @@ export const BASE_STORAGE_KEYS = {
 export const STANDALONE_STORAGE_KEYS = [
   TENANT_STORAGE_KEY,
   'patholab_last_sequential_pid',
+  'patholab_last_sequential_uhid',
   STORE_INITIALIZED_KEY,
   MIGRATION_V340_KEY,
   MIGRATION_V400_KEY,
@@ -92,6 +93,7 @@ export const SHADOW_KEYS: string[] = [
   ...Object.values(BASE_STORAGE_KEYS),
   STORE_INITIALIZED_KEY,
   'patholab_last_sequential_pid',
+  'patholab_last_sequential_uhid',
   PRE_V410_SNAPSHOT_KEY,
   WORKSPACE_PREFS_KEY,
   CUSTOM_SHORTCUT_CATEGORIES_KEY,

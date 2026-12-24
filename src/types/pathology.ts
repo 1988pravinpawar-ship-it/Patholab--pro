@@ -52,6 +52,7 @@ export interface TestParameter {
   calculatedInputs?: string[]; // Dependent test IDs
   templates?: Array<{ name: string; text: string }>; // Fast microscopy / observation templates
   defaultAutofillValue?: string; // Only when safe/explicitly set (blank by default)
+  defaultResult?: string; // Auto-filled when a brand-new report adds this test (editable per patient)
   previousResultEnabled?: boolean;
   allowNegativeValue?: boolean;
   minAllowedValue?: number;
@@ -389,6 +390,25 @@ export interface PrintPageSettings {
   markAddedProfileTests?: boolean;
   showDuplicateBadge?: boolean; // Duplicate copy watermark / header
   showRevisedBadge?: boolean; // Revised report banner
+
+  // Independent Static / Regular Payment QR Code for Reports (NO amount lock — user-controlled)
+  reportPaymentQrEnabled?: boolean;
+  reportPaymentQrMode?: 'auto' | 'image' | 'upi';
+  reportPaymentQrImageDataUrl?: string;
+  reportPaymentQrUpiId?: string;
+  reportPaymentQrPayeeName?: string;
+  reportPaymentQrPages?: 'last-page' | 'every-page';
+  reportPaymentQrPosition?: 'left' | 'center' | 'right';
+  reportPaymentQrSizeMm?: number;
+  reportPaymentQrOffsetXmm?: number;
+  reportPaymentQrOffsetYmm?: number;
+  reportPaymentQrTitle?: string;
+  reportPaymentQrSubtext?: string;
+  reportPaymentQrShowPayeeName?: boolean;
+  reportPaymentQrShowUpiText?: boolean;
+  reportPaymentQrShowBorder?: boolean;
+  reportPaymentQrHighContrast?: boolean;
+  reportPaymentQrAutoShrink?: boolean; // shrinks gracefully when space is tight; never pushes to next page
 }
 
 export interface ReportRevision {
