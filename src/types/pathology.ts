@@ -409,6 +409,7 @@ export interface PrintPageSettings {
   reportPaymentQrShowBorder?: boolean;
   reportPaymentQrHighContrast?: boolean;
   reportPaymentQrAutoShrink?: boolean; // shrinks gracefully when space is tight; never pushes to next page
+  printColorMode?: 'bw' | 'color'; // 'bw' (default, pure laser B&W) or 'color' (highlights headers, H/L flags, QR border)
 }
 
 export interface ReportRevision {

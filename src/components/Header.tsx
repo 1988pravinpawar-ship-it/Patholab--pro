@@ -57,6 +57,8 @@ interface DesktopUpdatePayload {
   percent?: number;
   manual?: boolean;
   message?: string;
+  downloadUrl?: string;
+  releasePageUrl?: string;
 }
 
 interface PatholabDesktopBridge {
@@ -94,7 +96,12 @@ export const Header: React.FC<HeaderProps> = ({
   const [showDisplayMenu, setShowDisplayMenu] = useState(false);
   const [showInstallModal, setShowInstallModal] = useState(false);
   const [downloadingKey, setDownloadingKey] = useState<string | null>(null);
-  const [downloadBanner, setDownloadBanner] = useState<{ ok: boolean; text: string } | null>(null);
+  const [downloadBanner, setDownloadBanner] = useState<{
+    ok: boolean;
+    text: string;
+    actionUrl?: string;
+    actionLabel?: string;
+  } | null>(null);
   const [showEditLabModal, setShowEditLabModal] = useState(false);
   const [labEditSaved, setLabEditSaved] = useState(false);
   const [availableUpdate, setAvailableUpdate] = useState<UpdateManifest | null>(null);
@@ -210,6 +217,17 @@ export const Header: React.FC<HeaderProps> = ({
               });
               setTimeout(() => setDownloadBanner(null), 4000);
             }
+          } else if (res?.status === 'downloading') {
+            setDesktopUpdateState(res);
+            if (res.version) setAvailableUpdate({ version: res.version, releasePageUrl: res.releasePageUrl });
+            if (manual) {
+              setDownloadBanner({
+                ok: true,
+                text: isMr
+                  ? `⬇️ नवीन अपडेट (v${res.version || 'latest'}) डाउनलोड होत आहे... ${res.percent ?? 0}%`
+                  : `⬇️ Downloading update (v${res.version || 'latest'})... ${res.percent ?? 0}%`,
+              });
+            }
           } else if (res?.status === 'unpackaged') {
             if (manual) {
               setDownloadBanner({
@@ -221,9 +239,13 @@ export const Header: React.FC<HeaderProps> = ({
             }
           } else if (manual) {
             const friendly = formatUpdateErrorMessage(res?.message);
+            const fallbackUrl =
+              res?.downloadUrl || res?.releasePageUrl || `https://github.com/${DEFAULT_GITHUB_REPO}/releases/latest`;
             setDownloadBanner({
               ok: false,
               text: isMr ? `⚠️ ${friendly}` : `⚠️ ${friendly}`,
+              actionUrl: fallbackUrl,
+              actionLabel: isMr ? 'GitHub वरून डाउनलोड करा' : 'Download from GitHub',
             });
           }
         } catch {
@@ -233,6 +255,8 @@ export const Header: React.FC<HeaderProps> = ({
               text: isMr
                 ? 'GitHub अपडेट सर्व्हरशी संपर्क होऊ शकला नाही.'
                 : 'Could not reach GitHub update server.',
+              actionUrl: `https://github.com/${DEFAULT_GITHUB_REPO}/releases/latest`,
+              actionLabel: isMr ? 'GitHub Release उघडा' : 'Open GitHub Release',
             });
           }
         } finally {
@@ -376,9 +400,13 @@ export const Header: React.FC<HeaderProps> = ({
         }
       } else if (payload.status === 'error' && payload.manual) {
         const friendly = formatUpdateErrorMessage(payload.message);
+        const fallbackUrl =
+          payload.downloadUrl || payload.releasePageUrl || `https://github.com/${DEFAULT_GITHUB_REPO}/releases/latest`;
         setDownloadBanner({
           ok: false,
           text: isMr ? `⚠️ ${friendly}` : `⚠️ ${friendly}`,
+          actionUrl: fallbackUrl,
+          actionLabel: isMr ? 'GitHub वरून डाउनलोड करा' : 'Download from GitHub',
         });
       }
     });
@@ -926,7 +954,13 @@ export const Header: React.FC<HeaderProps> = ({
                     type="button"
                     disabled={downloadingKey !== null}
                     onClick={(e) =>
-                      handleQuickDownload(e, 'exe', '/PathoLab_Pro_Setup.exe', 'PathoLab_Pro_Setup.exe', 'exe')
+                      handleQuickDownload(
+                        e,
+                        'exe',
+                        `/PathoLab_Pro_Setup.exe?v=${encodeURIComponent(APP_VERSION)}`,
+                        'PathoLab_Pro_Setup.exe',
+                        'exe'
+                      )
                     }
                     className="w-full min-h-[50px] text-left flex items-center gap-2.5 p-2.5 rounded-xl bg-[#0F766E] hover:bg-[#115E59] disabled:opacity-60 text-white font-bold transition shadow-xs cursor-pointer"
                   >
@@ -957,7 +991,7 @@ export const Header: React.FC<HeaderProps> = ({
                       handleQuickDownload(
                         e,
                         'zip',
-                        '/PathoLab_Pro_Windows7_Setup.zip',
+                        `/PathoLab_Pro_Windows7_Setup.zip?v=${encodeURIComponent(APP_VERSION)}`,
                         'PathoLab_Pro_Windows7_Setup.zip',
                         'zip'
                       )
@@ -1057,6 +1091,16 @@ export const Header: React.FC<HeaderProps> = ({
           }`}
         >
           <span className="break-words text-center">{downloadBanner.text}</span>
+          {downloadBanner.actionUrl && (
+            <a
+              href={downloadBanner.actionUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="shrink-0 px-2.5 py-0.5 rounded bg-white text-slate-900 hover:bg-slate-100 text-[11px] font-extrabold whitespace-nowrap"
+            >
+              {downloadBanner.actionLabel || (isMr ? 'GitHub वरून डाउनलोड करा' : 'Download')}
+            </a>
+          )}
           <button
             type="button"
             onClick={() => setDownloadBanner(null)}

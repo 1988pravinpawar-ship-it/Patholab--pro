@@ -12,7 +12,21 @@ import { fileURLToPath } from 'url';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const APP_VERSION = '4.1.7';
+function readCanonicalAppVersion(): string {
+  try {
+    const verFile = path.resolve(__dirname, 'src/utils/appVersion.ts');
+    if (fs.existsSync(verFile)) {
+      const content = fs.readFileSync(verFile, 'utf8');
+      const m = content.match(/export const APP_VERSION = '([^']+)';/);
+      if (m && m[1]) return m[1].trim();
+    }
+  } catch {
+    // ignore read error
+  }
+  return '4.1.9';
+}
+
+const APP_VERSION = readCanonicalAppVersion();
 const GEMINI_MODEL = 'gemini-4-hydrogen';
 
 const app = express();

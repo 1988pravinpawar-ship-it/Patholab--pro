@@ -2743,6 +2743,7 @@ export const DEFAULT_PRINT_PAGE_SETTINGS: PrintPageSettings = {
   reportPaymentQrShowBorder: true,
   reportPaymentQrHighContrast: true,
   reportPaymentQrAutoShrink: true,
+  printColorMode: 'bw',
 };
 
 export function getStoredPrintPageSettings(): PrintPageSettings {

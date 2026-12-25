@@ -2,6 +2,8 @@ const { app, BrowserWindow, ipcMain, Menu, dialog, shell } = require('electron')
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
+const https = require('https');
+const { spawn } = require('child_process');
 
 const MONTH_FOLDERS = [
   '01_January',
@@ -447,14 +449,112 @@ function createWindow() {
   });
 }
 
-let latestUpdateState = { status: 'idle', currentVersion: app.getVersion() };
+function getEffectiveRepoSlug() {
+  const repo = String(config.githubRepo || '').trim().replace(/^https?:\/\/github\.com\//i, '').replace(/\.git$/i, '').replace(/^\/+|\/+$/g, '');
+  if (repo && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) {
+    return repo;
+  }
+  return '1988pravinpawar-ship-it/Patholab--pro';
+}
+
+function getLatestReleasesPageUrl() {
+  return `https://github.com/${getEffectiveRepoSlug()}/releases/latest`;
+}
+
+function compareSemverSimple(a, b) {
+  const parse = (v) =>
+    String(v || '')
+      .replace(/^v/i, '')
+      .split('-')[0]
+      .split('.')
+      .map((n) => parseInt(n, 10) || 0);
+  const pa = parse(a);
+  const pb = parse(b);
+  const len = Math.max(pa.length, pb.length, 3);
+  for (let i = 0; i < len; i++) {
+    const da = pa[i] || 0;
+    const db = pb[i] || 0;
+    if (da > db) return 1;
+    if (da < db) return -1;
+  }
+  return 0;
+}
+
+function isAllowedGithubUrl(rawUrl) {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+    const host = parsed.hostname.toLowerCase();
+    return (
+      host === 'api.github.com' ||
+      host === 'github.com' ||
+      host.endsWith('.github.com') ||
+      host.endsWith('.githubusercontent.com')
+    );
+  } catch {
+    return false;
+  }
+}
+
+function httpsGetFollowRedirects(url, options = {}, maxRedirects = 5) {
+  return new Promise((resolve, reject) => {
+    if (maxRedirects < 0) {
+      return reject(new Error('Too many redirects from GitHub update server.'));
+    }
+    let parsed;
+    try {
+      parsed = new URL(url);
+    } catch {
+      return reject(new Error('Invalid update URL.'));
+    }
+    const client = parsed.protocol === 'http:' ? http : https;
+    const req = client.get(
+      parsed,
+      {
+        headers: {
+          'User-Agent': `PathoLab-Pro-Updater/${app.getVersion()}`,
+          Accept: options.accept || '*/*',
+          ...(options.headers || {}),
+        },
+        timeout: options.timeoutMs || 15000,
+      },
+      (res) => {
+        const status = res.statusCode || 0;
+        if ([301, 302, 303, 307, 308].includes(status) && res.headers.location) {
+          res.resume();
+          const nextUrl = new URL(res.headers.location, parsed).toString();
+          if (!isAllowedGithubUrl(nextUrl)) {
+            return reject(new Error('Blocked redirect to non-GitHub host.'));
+          }
+          return resolve(httpsGetFollowRedirects(nextUrl, options, maxRedirects - 1));
+        }
+        resolve(res);
+      }
+    );
+    req.on('timeout', () => {
+      req.destroy(new Error('ETIMEDOUT: GitHub update server timed out.'));
+    });
+    req.on('error', reject);
+  });
+}
+
+let latestUpdateState = {
+  status: 'idle',
+  currentVersion: app.getVersion(),
+  releasePageUrl: getLatestReleasesPageUrl(),
+};
 let updateCheckTimer = null;
 let isManualUpdateCheck = false;
 let isUpdateDownloaded = false;
+let fallbackExePath = '';
+let isFallbackChecking = false;
+let isFallbackDownloading = false;
+let isHandlingAutoUpdaterError = false;
 
 function sendUpdateStatus(payload) {
   latestUpdateState = {
     ...latestUpdateState,
+    releasePageUrl: payload?.releasePageUrl || latestUpdateState.releasePageUrl || getLatestReleasesPageUrl(),
     ...payload,
     currentVersion: app.getVersion(),
     updatedAt: Date.now(),
@@ -469,11 +569,8 @@ function getEffectiveUpdateFeedUrl() {
   if (raw && /^https?:\/\//i.test(raw)) {
     return raw.endsWith('/') ? raw : `${raw}/`;
   }
-  const repo = String(config.githubRepo || '').trim().replace(/^\/+|\/+$/g, '');
-  if (repo && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) {
-    return `https://github.com/${repo}/releases/latest/download/`;
-  }
-  return '';
+  const repo = getEffectiveRepoSlug();
+  return `https://github.com/${repo}/releases/latest/download/`;
 }
 
 function summarizeUpdaterError(err) {
@@ -487,114 +584,361 @@ function summarizeUpdaterError(err) {
     lower.includes('err_cert_date_invalid') ||
     lower.includes('cert_has_expired') ||
     lower.includes('unable to verify') ||
-    lower.includes('certificate')
+    lower.includes('certificate') ||
+    lower.includes('ssl') ||
+    lower.includes('tls')
   ) {
-    return 'Windows 7 SSL certificate or PC Date/Time blocked HTTPS auto-update. Check PC Date/Time or download the latest Windows Setup ZIP manually from GitHub Releases.';
+    return 'Windows 7 SSL certificate or PC Date/Time blocked HTTPS auto-update. Check PC Date/Time or open the GitHub Releases page below to download the latest installer.';
   }
   if (
     lower.includes('enotfound') ||
     lower.includes('err_internet_disconnected') ||
     lower.includes('econnrefused') ||
-    lower.includes('etimedout')
+    lower.includes('etimedout') ||
+    lower.includes('timed out')
   ) {
     return 'Could not reach GitHub update server. Please check your internet connection.';
+  }
+  if (lower.includes('403') || lower.includes('rate limit')) {
+    return 'GitHub rate limit reached (403). Please try again in a few minutes or open GitHub Releases below.';
   }
   const clean = raw.split(/Headers:|"content-security-policy"/i)[0].trim();
   return clean.length > 180 ? `${clean.slice(0, 180)}…` : clean || 'Update check error';
 }
 
-function runSilentUpdateCheck() {
-  if (!autoUpdater || !app.isPackaged || isUpdateDownloaded) return;
-  autoUpdater.checkForUpdates().catch(() => {});
+function safeLaunchFallbackInstaller(exePath) {
+  if (!exePath || !fs.existsSync(exePath)) return false;
+  createVaultBackupSnapshot(`pre-update-v${app.getVersion()}`);
+  try {
+    const child = spawn(exePath, ['/S', '--updated'], {
+      detached: true,
+      stdio: 'ignore',
+    });
+    child.unref();
+    setTimeout(() => app.quit(), 400);
+    return true;
+  } catch (err) {
+    sendUpdateStatus({
+      status: 'error',
+      manual: true,
+      message: summarizeUpdaterError(err),
+      downloadUrl: latestUpdateState.downloadUrl,
+      releasePageUrl: latestUpdateState.releasePageUrl || getLatestReleasesPageUrl(),
+    });
+    return false;
+  }
 }
 
-function initAutoUpdater() {
-  if (!autoUpdater || !app.isPackaged) return;
-
-  const feedUrl = getEffectiveUpdateFeedUrl();
-  if (feedUrl) {
-    try {
-      autoUpdater.setFeedURL({ provider: 'generic', url: feedUrl });
-    } catch {
-      // fall back to resources/app-update.yml baked by electron-builder
-    }
-  }
-
-  autoUpdater.autoDownload = true;
-  autoUpdater.autoInstallOnAppQuit = false; // Ask user first so mid-work patient entries are never interrupted
-  autoUpdater.allowDowngrade = false;
-
-  autoUpdater.on('checking-for-update', () => {
-    sendUpdateStatus({ status: 'checking', manual: isManualUpdateCheck, percent: 0, error: undefined });
-  });
-
-  autoUpdater.on('update-available', (info) => {
-    sendUpdateStatus({
-      status: 'available',
-      version: info?.version,
-      manual: isManualUpdateCheck,
-      percent: 0,
-      error: undefined,
+async function promptMinimizedUpdateReady(version) {
+  if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible() || mainWindow.isMinimized()) {
+    const choice = await dialog.showMessageBox({
+      type: 'info',
+      buttons: ['Update & Restart Now', 'Later (Keep Working)'],
+      defaultId: 0,
+      cancelId: 1,
+      title: 'PathoLab Pro Update Ready',
+      message: `New version ${version || ''} downloaded!`,
+      detail: 'All patient records, reports, billing, and lab settings remain 100% preserved. Restart now to apply the update?',
     });
-  });
-
-  autoUpdater.on('download-progress', (progress) => {
-    const pct = Math.min(100, Math.max(0, Math.round(Number(progress?.percent || 0))));
-    sendUpdateStatus({
-      status: 'downloading',
-      percent: pct,
-      manual: isManualUpdateCheck,
-      bytesPerSecond: progress?.bytesPerSecond,
-    });
-  });
-
-  autoUpdater.on('update-not-available', (info) => {
-    sendUpdateStatus({
-      status: 'up-to-date',
-      version: info?.version || app.getVersion(),
-      manual: isManualUpdateCheck,
-      percent: 100,
-      error: undefined,
-    });
-    isManualUpdateCheck = false;
-  });
-
-  autoUpdater.on('update-downloaded', async (info) => {
-    isUpdateDownloaded = true;
-    sendUpdateStatus({
-      status: 'downloaded',
-      version: info?.version,
-      manual: isManualUpdateCheck,
-      percent: 100,
-      error: undefined,
-    });
-    isManualUpdateCheck = false;
-
-    // Show native OS dialog only if the app window is hidden/minimized (otherwise React modal handles it cleanly)
-    if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible() || mainWindow.isMinimized()) {
-      const choice = await dialog.showMessageBox({
-        type: 'info',
-        buttons: ['Update & Restart Now', 'Later (Keep Working)'],
-        defaultId: 0,
-        cancelId: 1,
-        title: 'PathoLab Pro Update Ready',
-        message: `New version ${info?.version || ''} downloaded!`,
-        detail: 'All patient records, reports, billing, and lab settings remain 100% preserved. Restart now to apply the update?',
-      });
-      if (choice.response === 0) {
+    if (choice.response === 0) {
+      createVaultBackupSnapshot(`pre-update-v${app.getVersion()}`);
+      if (fallbackExePath && fs.existsSync(fallbackExePath)) {
+        safeLaunchFallbackInstaller(fallbackExePath);
+      } else if (autoUpdater) {
         autoUpdater.quitAndInstall(false, true);
       }
     }
-  });
+  }
+}
 
-  autoUpdater.on('error', (err) => {
+function downloadFallbackExeWithProgress(assetUrl, assetName, version, manual) {
+  if (isFallbackDownloading) return Promise.resolve({ ok: false, inProgress: true });
+  if (!isAllowedGithubUrl(assetUrl)) {
+    return Promise.resolve({ ok: false, error: 'Blocked non-GitHub download URL.' });
+  }
+  isFallbackDownloading = true;
+  const safeName = String(assetName || `PathoLab_Pro_Setup_${version || 'latest'}.exe`).replace(/[<>:"/\\|?*\x00-\x1F]+/g, '_');
+  const destPath = path.join(app.getPath('temp'), safeName);
+  const tmpPath = `${destPath}.part`;
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (res) => {
+      if (settled) return;
+      settled = true;
+      isFallbackDownloading = false;
+      resolve(res);
+    };
+
+    httpsGetFollowRedirects(assetUrl, { accept: 'application/octet-stream', timeoutMs: 30000 })
+      .then((res) => {
+        if ((res.statusCode || 0) >= 400) {
+          res.resume();
+          return finish({ ok: false, error: `HTTP ${res.statusCode} downloading setup installer.` });
+        }
+        const total = parseInt(res.headers['content-length'] || '0', 10) || 0;
+        let received = 0;
+        let lastPct = -1;
+        const startTime = Date.now();
+        const fileStream = fs.createWriteStream(tmpPath);
+
+        res.on('data', (chunk) => {
+          received += chunk.length;
+          if (total > 0) {
+            const pct = Math.min(99, Math.max(0, Math.round((received / total) * 100)));
+            if (pct !== lastPct) {
+              lastPct = pct;
+              const elapsedSec = Math.max(0.2, (Date.now() - startTime) / 1000);
+              sendUpdateStatus({
+                status: 'downloading',
+                version,
+                percent: pct,
+                manual,
+                downloadUrl: assetUrl,
+                bytesPerSecond: Math.round(received / elapsedSec),
+              });
+            }
+          }
+        });
+
+        fileStream.on('finish', () => {
+          fileStream.close(() => {
+            try {
+              const stat = fs.statSync(tmpPath);
+              if (!stat || stat.size < 1024 * 100) {
+                try { fs.unlinkSync(tmpPath); } catch {}
+                return finish({ ok: false, error: 'Downloaded installer file appears incomplete.' });
+              }
+              if (fs.existsSync(destPath)) {
+                try { fs.unlinkSync(destPath); } catch {}
+              }
+              fs.renameSync(tmpPath, destPath);
+              fallbackExePath = destPath;
+              isUpdateDownloaded = true;
+              sendUpdateStatus({
+                status: 'downloaded',
+                version,
+                manual,
+                percent: 100,
+                downloadUrl: assetUrl,
+                error: undefined,
+              });
+              promptMinimizedUpdateReady(version).catch(() => {});
+              finish({ ok: true, exePath: destPath });
+            } catch (renameErr) {
+              try { fs.unlinkSync(tmpPath); } catch {}
+              finish({ ok: false, error: renameErr?.message || 'Could not finalize installer download.' });
+            }
+          });
+        });
+
+        fileStream.on('error', (err) => {
+          try { fs.unlinkSync(tmpPath); } catch {}
+          finish({ ok: false, error: err?.message || 'Disk write error during update download.' });
+        });
+
+        res.on('error', (err) => {
+          fileStream.destroy();
+          try { fs.unlinkSync(tmpPath); } catch {}
+          finish({ ok: false, error: err?.message || 'Network interrupted during update download.' });
+        });
+
+        res.pipe(fileStream);
+      })
+      .catch((err) => {
+        finish({ ok: false, error: err?.message || 'Could not download setup installer.' });
+      });
+  });
+}
+
+async function checkGithubReleaseApiFallback(manual = false) {
+  if (isFallbackChecking) {
+    return { status: 'checking', currentVersion: app.getVersion(), releasePageUrl: getLatestReleasesPageUrl() };
+  }
+  if (isUpdateDownloaded) {
+    return {
+      status: 'downloaded',
+      version: latestUpdateState.version,
+      currentVersion: app.getVersion(),
+      downloadUrl: latestUpdateState.downloadUrl,
+      releasePageUrl: latestUpdateState.releasePageUrl || getLatestReleasesPageUrl(),
+    };
+  }
+  isFallbackChecking = true;
+  const repo = getEffectiveRepoSlug();
+  const apiUrl = `https://api.github.com/repos/${repo}/releases/latest?t=${Date.now()}`;
+  const releasePageFallback = getLatestReleasesPageUrl();
+
+  try {
+    const res = await httpsGetFollowRedirects(apiUrl, {
+      accept: 'application/vnd.github+json',
+      timeoutMs: 15000,
+    });
+    const status = res.statusCode || 0;
+    const chunks = [];
+    await new Promise((resolve, reject) => {
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', resolve);
+      res.on('error', reject);
+    });
+    if (status < 200 || status >= 300) {
+      throw new Error(`HTTP ${status} from GitHub Releases API.`);
+    }
+    const data = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    const remoteVer = String(data?.tag_name || '').replace(/^v/i, '').trim();
+    const releasePageUrl = String(data?.html_url || releasePageFallback);
+    const assets = Array.isArray(data?.assets) ? data.assets : [];
+    const exeAsset =
+      assets.find((a) => /patholab.*setup.*\.exe$/i.test(String(a?.name || ''))) ||
+      assets.find((a) => String(a?.name || '').toLowerCase().endsWith('.exe'));
+    const downloadUrl = exeAsset?.browser_download_url || undefined;
+
+    if (remoteVer && compareSemverSimple(remoteVer, app.getVersion()) > 0) {
+      sendUpdateStatus({
+        status: 'available',
+        version: remoteVer,
+        manual,
+        percent: 0,
+        downloadUrl,
+        releasePageUrl,
+        error: undefined,
+      });
+      if (downloadUrl) {
+        downloadFallbackExeWithProgress(downloadUrl, exeAsset?.name, remoteVer, manual).catch(() => {});
+      }
+      return {
+        status: 'available',
+        version: remoteVer,
+        currentVersion: app.getVersion(),
+        downloadUrl,
+        releasePageUrl,
+      };
+    }
+
+    sendUpdateStatus({
+      status: 'up-to-date',
+      version: remoteVer || app.getVersion(),
+      manual,
+      percent: 100,
+      releasePageUrl,
+      error: undefined,
+    });
+    return {
+      status: 'up-to-date',
+      version: remoteVer || app.getVersion(),
+      currentVersion: app.getVersion(),
+      releasePageUrl,
+    };
+  } catch (err) {
+    const message = summarizeUpdaterError(err);
     sendUpdateStatus({
       status: 'error',
-      manual: isManualUpdateCheck,
-      message: summarizeUpdaterError(err),
+      manual,
+      message,
+      releasePageUrl: releasePageFallback,
     });
-    isManualUpdateCheck = false;
-  });
+    return {
+      status: 'error',
+      currentVersion: app.getVersion(),
+      message,
+      releasePageUrl: releasePageFallback,
+    };
+  } finally {
+    isFallbackChecking = false;
+  }
+}
+
+function runSilentUpdateCheck() {
+  if (!app.isPackaged || isUpdateDownloaded || isFallbackDownloading) return;
+  if (autoUpdater) {
+    autoUpdater.checkForUpdates().catch(() => {
+      checkGithubReleaseApiFallback(false).catch(() => {});
+    });
+  } else {
+    checkGithubReleaseApiFallback(false).catch(() => {});
+  }
+}
+
+function initAutoUpdater() {
+  if (!app.isPackaged) return;
+
+  if (autoUpdater) {
+    const feedUrl = getEffectiveUpdateFeedUrl();
+    if (feedUrl) {
+      try {
+        autoUpdater.setFeedURL({ provider: 'generic', url: feedUrl });
+      } catch {
+        // fall back to resources/app-update.yml baked by electron-builder
+      }
+    }
+
+    autoUpdater.autoDownload = true;
+    autoUpdater.autoInstallOnAppQuit = false; // Ask user first so mid-work patient entries are never interrupted
+    autoUpdater.allowDowngrade = false;
+
+    autoUpdater.on('checking-for-update', () => {
+      sendUpdateStatus({ status: 'checking', manual: isManualUpdateCheck, percent: 0, error: undefined });
+    });
+
+    autoUpdater.on('update-available', (info) => {
+      sendUpdateStatus({
+        status: 'available',
+        version: info?.version,
+        manual: isManualUpdateCheck,
+        percent: 0,
+        error: undefined,
+      });
+    });
+
+    autoUpdater.on('download-progress', (progress) => {
+      const pct = Math.min(100, Math.max(0, Math.round(Number(progress?.percent || 0))));
+      sendUpdateStatus({
+        status: 'downloading',
+        percent: pct,
+        manual: isManualUpdateCheck,
+        bytesPerSecond: progress?.bytesPerSecond,
+      });
+    });
+
+    autoUpdater.on('update-not-available', (info) => {
+      sendUpdateStatus({
+        status: 'up-to-date',
+        version: info?.version || app.getVersion(),
+        manual: isManualUpdateCheck,
+        percent: 100,
+        error: undefined,
+      });
+      isManualUpdateCheck = false;
+    });
+
+    autoUpdater.on('update-downloaded', async (info) => {
+      isUpdateDownloaded = true;
+      fallbackExePath = '';
+      sendUpdateStatus({
+        status: 'downloaded',
+        version: info?.version,
+        manual: isManualUpdateCheck,
+        percent: 100,
+        error: undefined,
+      });
+      isManualUpdateCheck = false;
+      await promptMinimizedUpdateReady(info?.version);
+    });
+
+    autoUpdater.on('error', () => {
+      if (isHandlingAutoUpdaterError || isFallbackChecking || isFallbackDownloading || isUpdateDownloaded) {
+        return;
+      }
+      isHandlingAutoUpdaterError = true;
+      const manualFlag = isManualUpdateCheck;
+      isManualUpdateCheck = false;
+      checkGithubReleaseApiFallback(manualFlag)
+        .catch(() => {})
+        .finally(() => {
+          isHandlingAutoUpdaterError = false;
+        });
+    });
+  }
 
   if (config.autoCheckUpdates !== false) {
     setTimeout(runSilentUpdateCheck, 8000);
@@ -617,35 +961,69 @@ ipcMain.handle('patholab:get-version', () => app.getVersion());
 ipcMain.handle('patholab:get-update-status', () => latestUpdateState);
 
 ipcMain.handle('patholab:check-updates', async () => {
-  if (!autoUpdater || !app.isPackaged) {
-    return { status: 'unpackaged', currentVersion: app.getVersion() };
+  if (!app.isPackaged) {
+    return {
+      status: 'unpackaged',
+      currentVersion: app.getVersion(),
+      releasePageUrl: getLatestReleasesPageUrl(),
+    };
   }
   if (isUpdateDownloaded) {
     sendUpdateStatus({ status: 'downloaded', manual: true, percent: 100 });
-    return { status: 'downloaded', version: latestUpdateState.version, currentVersion: app.getVersion() };
+    return {
+      status: 'downloaded',
+      version: latestUpdateState.version,
+      currentVersion: app.getVersion(),
+      downloadUrl: latestUpdateState.downloadUrl,
+      releasePageUrl: latestUpdateState.releasePageUrl || getLatestReleasesPageUrl(),
+    };
+  }
+  if (isFallbackDownloading) {
+    return {
+      status: 'downloading',
+      version: latestUpdateState.version,
+      percent: latestUpdateState.percent || 0,
+      currentVersion: app.getVersion(),
+      downloadUrl: latestUpdateState.downloadUrl,
+      releasePageUrl: latestUpdateState.releasePageUrl || getLatestReleasesPageUrl(),
+    };
   }
   isManualUpdateCheck = true;
-  try {
-    const result = await autoUpdater.checkForUpdates();
-    const remoteVer = result?.updateInfo?.version;
-    const isNewer = Boolean(remoteVer && remoteVer !== app.getVersion());
-    return {
-      status: isNewer ? 'available' : 'up-to-date',
-      version: remoteVer || app.getVersion(),
-      currentVersion: app.getVersion(),
-    };
-  } catch (err) {
-    isManualUpdateCheck = false;
-    return {
-      status: 'error',
-      currentVersion: app.getVersion(),
-      message: summarizeUpdaterError(err),
-    };
+  if (autoUpdater) {
+    try {
+      const result = await autoUpdater.checkForUpdates();
+      const remoteVer = result?.updateInfo?.version;
+      const isNewer = Boolean(remoteVer && compareSemverSimple(remoteVer, app.getVersion()) > 0);
+      if (isNewer) {
+        return {
+          status: 'available',
+          version: remoteVer,
+          currentVersion: app.getVersion(),
+          releasePageUrl: getLatestReleasesPageUrl(),
+        };
+      }
+      isManualUpdateCheck = false;
+      return {
+        status: 'up-to-date',
+        version: remoteVer || app.getVersion(),
+        currentVersion: app.getVersion(),
+        releasePageUrl: getLatestReleasesPageUrl(),
+      };
+    } catch {
+      isManualUpdateCheck = false;
+      return checkGithubReleaseApiFallback(true);
+    }
   }
+  isManualUpdateCheck = false;
+  return checkGithubReleaseApiFallback(true);
 });
 
 ipcMain.handle('patholab:install-update', () => {
-  if (autoUpdater && app.isPackaged) {
+  if (!app.isPackaged) return false;
+  if (fallbackExePath && fs.existsSync(fallbackExePath)) {
+    return safeLaunchFallbackInstaller(fallbackExePath);
+  }
+  if (autoUpdater) {
     createVaultBackupSnapshot(`pre-update-v${app.getVersion()}`);
     setImmediate(() => {
       autoUpdater.quitAndInstall(false, true);

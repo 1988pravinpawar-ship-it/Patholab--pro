@@ -29,6 +29,7 @@ import {
   RotateCcw,
   FileText,
   QrCode,
+  Palette,
 } from 'lucide-react';
 import { resolveStaticReportQrDataUrl } from '../utils/billQr';
 import { ReportPaymentQrModal } from './ReportPaymentQrModal';
@@ -47,6 +48,7 @@ import {
   resolvePdfCssFontStack,
 } from '../utils/pdfReportGenerator';
 import { REPORT_UI_CORE_RULES } from '../core/reportUiRules';
+import { getPrintPalette } from '../core/printFormatPolicy';
 import { formatDisplayDate } from '../utils/dateFormat';
 import {
   BARCODE_CONFIG_UPDATED_EVENT,
@@ -850,6 +852,8 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
   );
   const printLetterSpacing = Number(pageConfig.letterSpacingPx || 0);
   const printCssFontFamily = resolvePdfCssFontStack(pageConfig.fontFamily);
+  const printColorMode = pageConfig.printColorMode === 'color' ? 'color' : 'bw';
+  const pal = getPrintPalette(printColorMode);
 
   return (
     <div className="space-y-4">
@@ -1085,6 +1089,37 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
               <span>
                 {isMr ? 'पेमेंट QR सेटिंग्ज' : 'Payment QR'}
                 {pageConfig.reportPaymentQrEnabled && !hideReportQrThisReport ? ' • ON' : ''}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() =>
+                updatePageConfig({
+                  ...pageConfig,
+                  printColorMode: printColorMode === 'color' ? 'bw' : 'color',
+                })
+              }
+              className={`pl-btn-tactile pl-toolbar-btn border ${
+                printColorMode === 'color'
+                  ? 'bg-[#1D4ED8] hover:bg-[#1E40AF] text-white border-[#1E3A8A]'
+                  : 'bg-white hover:bg-[#F1F5F9] text-[#152230] border-[#64748B]'
+              }`}
+              title={
+                isMr
+                  ? 'ब्लॅक अँड व्हाईट किंवा कलर प्रिंट मोड बदला (प्रिंट, PDF व Word सर्वत्र लागू)'
+                  : 'Switch between Black & White and Color Print mode (applies to Print, PDF & Word)'
+              }
+            >
+              <Palette className={`w-4 h-4 ${printColorMode === 'color' ? 'text-amber-200' : 'text-[#0F4C81]'}`} />
+              <span>
+                {printColorMode === 'color'
+                  ? isMr
+                    ? 'कलर प्रिंट'
+                    : 'Color Print'
+                  : isMr
+                  ? 'ब्लॅक अँड व्हाईट'
+                  : 'B&W Print'}
               </span>
             </button>
 
@@ -2054,6 +2089,22 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                   />
                   <span>{isMr ? 'जादा चाचणी (*) चिन्ह' : 'Mark Extra Tests (*)'}</span>
                 </label>
+                <div className="flex items-center gap-1.5 pl-1 border-l border-[#CBD5E1]">
+                  <Palette className="w-4 h-4 text-[#0F4C81]" />
+                  <select
+                    value={printColorMode}
+                    onChange={(e) =>
+                      updatePageConfig({
+                        ...pageConfig,
+                        printColorMode: e.target.value === 'color' ? 'color' : 'bw',
+                      })
+                    }
+                    className="px-2 py-0.5 bg-white border border-[#94A3B8] rounded text-xs font-bold text-[#152230] cursor-pointer"
+                  >
+                    <option value="bw">{isMr ? 'B&W प्रिंट (लेझर)' : 'B&W Print (Laser Safe)'}</option>
+                    <option value="color">{isMr ? 'कलर प्रिंट (हायलाईट)' : 'Color Print (Highlights)'}</option>
+                  </select>
+                </div>
               </div>
             </div>
 
@@ -2336,31 +2387,35 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
               {/* Lab Letterhead Header */}
               {pageConfig.showLabHeader ? (
                 <div
-                  className={`${
-                    pageConfig.showHeaderDivider === false ? '' : 'border-b-2 border-black'
-                  } pb-1.5 mb-2 flex flex-col justify-center`}
-                  style={{ minHeight: `${Math.max(8, pageConfig.headerHeightMm ?? 20)}mm` }}
+                  className="pb-1.5 mb-2 flex flex-col justify-center"
+                  style={{
+                    minHeight: `${Math.max(8, pageConfig.headerHeightMm ?? 20)}mm`,
+                    borderBottom: pageConfig.showHeaderDivider === false ? 'none' : `2px solid ${pal.accentBorder}`,
+                  }}
                 >
                   <div className="flex justify-between items-start gap-4">
                     <div>
                       <h1
-                        className={`font-black text-black uppercase tracking-tight leading-tight ${
+                        className={`font-black uppercase tracking-tight leading-tight ${
                           pageConfig.headerFontScale === 'compact'
                             ? 'text-[15pt]'
                             : pageConfig.headerFontScale === 'large'
                             ? 'text-[21pt]'
                             : 'text-[18pt]'
                         }`}
+                        style={{ color: pal.headerTitle }}
                       >
                         {settings.labName}
                       </h1>
                       {settings.tagline && (
-                        <p className="text-[9.5pt] font-semibold text-[#111827] mt-0.5">{settings.tagline}</p>
+                        <p className="text-[9.5pt] font-semibold mt-0.5" style={{ color: pal.headerSub }}>
+                          {settings.tagline}
+                        </p>
                       )}
-                      <p className="text-[9pt] text-[#111827] mt-0.5 leading-snug">
+                      <p className="text-[9pt] mt-0.5 leading-snug" style={{ color: pal.headerSub }}>
                         {settings.address} • Contact: {settings.phone}
                       </p>
-                      <p className="text-[8.5pt] text-[#111827] mt-0.5">
+                      <p className="text-[8.5pt] mt-0.5" style={{ color: pal.headerSub }}>
                         Reg: {settings.regNumber} {settings.gstin ? `| GSTIN: ${settings.gstin}` : ''} | Email:{' '}
                         {settings.email}
                       </p>
@@ -2437,79 +2492,80 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                   <>
                     {showPatientHeader && (
                       <div
-                        className="py-2 mb-2 text-[9.8pt] leading-snug text-black break-inside-avoid grid items-start border-t border-[#CBD5E1]"
+                        className="py-2.5 mb-2.5 text-[9.8pt] leading-snug text-black break-inside-avoid grid items-start gap-y-1"
                         style={{ gridTemplateColumns: `${demoLeftPct}% ${demoRightPct}%` }}
                       >
-                        <div className="space-y-1 min-w-0 pr-4">
-                          <div className="break-words">
-                            <span className="text-[#475569] font-medium">Patient Name: </span>
-                            <span className="font-bold text-[#0F172A]">{capitalizeProperly(patient.fullName || '-')}</span>
-                          </div>
-                          <div className="break-words">
-                            <span className="text-[#475569] font-medium">Ref. Doctor: </span>
-                            <span className="font-bold text-[#0F172A]">
-                              {capitalizeProperly(
-                                localizeText(patient.referringDoctor || 'Self', language, 'Self') || 'Self'
-                              )}
-                            </span>
-                          </div>
-                          {(() => {
-                            const bcCfg = barcodeCfg;
-                            if (
-                              pageConfig.showQRCode === false ||
-                              bcCfg.enabled === false ||
-                              bcCfg.reportPlacement !== 'below-doctor' ||
-                              (bcCfg.pagesMode !== 'every-page' && !isFirstPage)
-                            ) {
-                              return null;
-                            }
-                            const bc = resolveBarcodeValue(
-                              patient,
-                              report.billing?.billNumber,
-                              pageConfig.barcodeValueSource || 'pid',
-                              { labName: settings.labName, customBarcode: report.customBarcode }
-                            );
-                            return (
-                              <div className="pt-1">
-                                <BarcodeSvg
-                                  value={bc.value}
-                                  label={
-                                    pageConfig.showBarcodeLabel === false || !bcCfg.showTextLabel
-                                      ? undefined
-                                      : bc.labelPrefix
-                                  }
-                                  size={pageConfig.reportBarcodeScale || 'large'}
-                                  orientation={bcCfg.orientation}
-                                  color={bcCfg.barColor}
-                                  shapeStyle={bcCfg.shapeStyle}
-                                  quietZoneModules={bcCfg.quietZoneModules}
-                                />
-                              </div>
-                            );
-                          })()}
+                        {/* Row 1: Patient Name (left) & Date (right) */}
+                        <div className="break-words min-w-0 pr-5">
+                          <span className="text-black font-normal">Patient Name: </span>
+                          <span className="font-bold text-black">{capitalizeProperly(patient.fullName || '-')}</span>
+                        </div>
+                        <div className="break-words text-left pl-2 min-w-0">
+                          <span className="text-black font-normal">Date: </span>
+                          <span className="font-bold text-black tabular-nums">
+                            {formatDisplayDate(
+                              patient.reportDate || patient.sampleCollectionDate,
+                              settings.dateFormat || 'DD-MM-YYYY'
+                            )}
+                          </span>
                         </div>
 
-                        <div className="space-y-1 text-left pl-1 min-w-0">
-                          <div className="break-words">
-                            <span className="text-[#475569] font-medium">Patient ID: </span>
-                            <span className="font-bold text-[#0F172A] tabular-nums">#{patient.patientId}</span>
-                          </div>
-                          <div className="break-words">
-                            <span className="text-[#475569] font-medium">Date: </span>
-                            <span className="font-bold text-[#0F172A] tabular-nums">
-                              {formatDisplayDate(
-                                patient.reportDate || patient.sampleCollectionDate,
-                                settings.dateFormat || 'DD-MM-YYYY'
-                              )}
-                            </span>
-                          </div>
-                          <div className="break-words">
-                            <span className="text-[#475569] font-medium">Age / Sex: </span>
-                            <span className="font-bold text-[#0F172A]">
-                              {patient.age} {patient.ageUnit === 'years' ? 'Yrs' : patient.ageUnit} / {patient.gender}
-                            </span>
-                          </div>
+                        {/* Row 2: Ref. Doctor (left) & Age / Sex (right) */}
+                        <div className="break-words min-w-0 pr-5">
+                          <span className="text-black font-normal">Ref. Doctor: </span>
+                          <span className="font-bold text-black">
+                            {capitalizeProperly(
+                              localizeText(patient.referringDoctor || 'Self', language, 'Self') || 'Self'
+                            )}
+                          </span>
                         </div>
+                        <div className="break-words text-left pl-2 min-w-0">
+                          <span className="text-black font-normal">Age / Sex: </span>
+                          <span className="font-bold text-black">
+                            {patient.age} {patient.ageUnit === 'years' ? 'Yrs' : patient.ageUnit} / {patient.gender}
+                          </span>
+                        </div>
+
+                        {/* Row 3: Patient ID (single line) */}
+                        <div className="col-span-2 break-words min-w-0">
+                          <span className="text-black font-normal">Patient ID: </span>
+                          <span className="font-bold text-black tabular-nums">#{patient.patientId}</span>
+                        </div>
+
+                        {(() => {
+                          const bcCfg = barcodeCfg;
+                          if (
+                            pageConfig.showQRCode === false ||
+                            bcCfg.enabled === false ||
+                            bcCfg.reportPlacement !== 'below-doctor' ||
+                            (bcCfg.pagesMode !== 'every-page' && !isFirstPage)
+                          ) {
+                            return null;
+                          }
+                          const bc = resolveBarcodeValue(
+                            patient,
+                            report.billing?.billNumber,
+                            pageConfig.barcodeValueSource || 'pid',
+                            { labName: settings.labName, customBarcode: report.customBarcode }
+                          );
+                          return (
+                            <div className="col-span-2 pt-1">
+                              <BarcodeSvg
+                                value={bc.value}
+                                label={
+                                  pageConfig.showBarcodeLabel === false || !bcCfg.showTextLabel
+                                    ? undefined
+                                    : bc.labelPrefix
+                                }
+                                size={pageConfig.reportBarcodeScale || 'large'}
+                                orientation={bcCfg.orientation}
+                                color={bcCfg.barColor}
+                                shapeStyle={bcCfg.shapeStyle}
+                                quietZoneModules={bcCfg.quietZoneModules}
+                              />
+                            </div>
+                          );
+                        })()}
                       </div>
                     )}
                   <div className="mb-3">
@@ -2518,7 +2574,14 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                       style={{ fontSize: printFontSize }}
                     >
                       <thead>
-                        <tr className="border-y-[1.5px] border-[#0F172A] text-[#0F172A] font-bold text-[9pt] uppercase tracking-wide">
+                        <tr
+                          className="font-bold text-[9pt] uppercase tracking-wide"
+                          style={{
+                            borderTop: `1.5px solid ${pal.accentBorder}`,
+                            borderBottom: `1.5px solid ${pal.accentBorder}`,
+                            color: pal.headerTitle,
+                          }}
+                        >
                           <th style={{ width: `${pctName}%` }} className="py-1.5 pl-1 pr-3">
                             Test Description
                           </th>
@@ -2535,8 +2598,15 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                       </thead>
                       <tbody>
                         <tr>
-                          <td colSpan={4} className="pt-2.5 pb-1.5 text-center border-b border-[#E2E8F0]">
-                            <span className="font-extrabold uppercase tracking-[0.08em] text-[10.5pt] text-[#0F172A]">
+                          <td
+                            colSpan={4}
+                            className="pt-2 pb-1.5 text-center"
+                            style={{ backgroundColor: pal.bannerBg }}
+                          >
+                            <span
+                              className="font-extrabold uppercase tracking-[0.08em] text-[10.5pt]"
+                              style={{ color: pal.bannerText }}
+                            >
                               {reportHeading}
                             </span>
                           </td>
@@ -2564,10 +2634,13 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                               <tr>
                                 <td
                                   colSpan={4}
-                                  className="py-1 px-1.5 bg-[#F1F5F9] border-y border-[#CBD5E1]"
-                                  style={{ printColorAdjust: 'exact', WebkitPrintColorAdjust: 'exact' }}
+                                  className="pt-2 pb-1 pl-1 pr-1"
+                                  style={{ backgroundColor: pal.categoryBg }}
                                 >
-                                  <span className="font-bold uppercase tracking-[0.05em] text-[9.2pt] text-[#0F172A]">
+                                  <span
+                                    className="font-extrabold uppercase tracking-[0.04em] text-[9.2pt]"
+                                    style={{ color: pal.categoryText }}
+                                  >
                                     {cleanCatTitle}
                                   </span>
                                 </td>
@@ -2607,14 +2680,17 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                                   <React.Fragment key={`${test.testId}-${tIdx}`}>
                                     {showSubHeading && (
                                       <tr>
-                                        <td colSpan={4} className="pt-2 pb-0.5 pl-1 pr-1 border-b border-[#CBD5E1]">
-                                          <span className="font-bold uppercase tracking-[0.04em] text-[8.6pt] text-[#334155]">
+                                        <td colSpan={4} className="pt-2 pb-0.5 pl-1 pr-1">
+                                          <span
+                                            className="font-extrabold uppercase tracking-[0.04em] text-[8.6pt]"
+                                            style={{ color: pal.subHeadingText }}
+                                          >
                                             {subHeading}
                                           </span>
                                         </td>
                                       </tr>
                                     )}
-                                    <tr className="group break-inside-avoid border-b border-[#E5E7EB] hover:bg-[#F0FDFA]/70 print:hover:bg-transparent">
+                                    <tr className="group break-inside-avoid hover:bg-[#F0FDFA]/70 print:hover:bg-transparent">
                                       <td
                                         className={`${
                                           page.isTightened ? 'py-[1.5px]' : 'py-[3px]'
@@ -2662,13 +2738,17 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                                               className={`${
                                                 page.isTightened ? 'py-[1.5px]' : 'py-[3px]'
                                               } px-1 pr-2 align-top text-left tabular-nums ${
-                                                isAbnormal ? 'font-extrabold text-black' : 'font-semibold text-[#0F172A]'
+                                                isAbnormal ? 'font-extrabold' : 'font-semibold'
                                               }`}
-                                              style={
-                                                isAbnormal
-                                                  ? { fontWeight: 800, color: '#000000' }
-                                                  : { fontWeight: 600, color: '#0F172A' }
-                                              }
+                                              style={{
+                                                fontWeight: isAbnormal ? 800 : 600,
+                                                color:
+                                                  flagSymbol === 'H'
+                                                    ? pal.highResult
+                                                    : flagSymbol === 'L'
+                                                    ? pal.lowResult
+                                                    : pal.normalResult,
+                                              }}
                                             >
                                               <span
                                                 className={
@@ -2682,7 +2762,11 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                                               {flagSymbol && (
                                                 <span
                                                   className="ml-1.5 font-bold whitespace-nowrap"
-                                                  style={{ fontWeight: 700, color: '#334155', fontSize: '0.84em' }}
+                                                  style={{
+                                                    fontWeight: 700,
+                                                    color: flagSymbol === 'H' ? pal.flagHigh : pal.flagLow,
+                                                    fontSize: '0.84em',
+                                                  }}
                                                 >
                                                   {flagSymbol}
                                                 </span>
@@ -2804,12 +2888,13 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
 
               {/* Footer & Signatories — positioned right below the last test instead of pushed far down */}
               <div
-                className={`mt-5 pt-2 ${
-                  pageConfig.showFooterDivider === false ? '' : 'border-t-2 border-black'
-                } text-[10pt] text-black break-inside-avoid flex flex-col justify-start`}
-                style={{ minHeight: `${Math.max(8, pageConfig.footerHeightMm ?? 14)}mm` }}
+                className="mt-5 pt-2 text-[10pt] text-black break-inside-avoid flex flex-col justify-start"
+                style={{
+                  minHeight: `${Math.max(8, pageConfig.footerHeightMm ?? 14)}mm`,
+                  borderTop: pageConfig.showFooterDivider === false ? 'none' : `2px solid ${pal.accentBorder}`,
+                }}
               >
-                <div className="flex items-end justify-between gap-4 mb-2">
+                <div className="flex items-end justify-between gap-4 mb-2 pt-1">
                   {storedSignatories.length > 0 ? (
                     <>
                       <div className="flex items-end gap-6 flex-wrap">
@@ -2822,20 +2907,20 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                           )
                           .slice(0, 1)
                           .map((sig) => (
-                            <div key={sig.id} className="text-center min-w-[150px]">
-                              <div className="h-9 flex items-center justify-center font-serif italic text-[#111827] text-[10.5pt]">
+                            <div key={sig.id} className="text-center min-w-[165px]">
+                              <div className="flex items-end justify-center pb-1 font-serif italic text-black text-[10.5pt]" style={{ height: '18mm' }}>
                                 {leaveBlankSignature ? (
-                                  <span className="text-[9pt] text-[#4B5563] print:text-transparent">
-                                    Authorized Signature
+                                  <span className="text-[8.5pt] text-[#64748B] print:text-transparent">
+                                    Stamp / Signature
                                   </span>
                                 ) : (
                                   `[${sig.signatureText || sig.name}]`
                                 )}
                               </div>
-                              <div className="border-t border-black pt-0.5 font-black text-black text-[10.5pt]">
+                              <div className="border-t border-black pt-1 font-black text-black text-[10pt] leading-tight">
                                 {sig.name}
                               </div>
-                              <div className="text-[9.5pt] text-[#111827]">
+                              <div className="text-[8.8pt] text-black leading-tight mt-0.5">
                                 {sig.designation} {sig.qualification ? `(${sig.qualification})` : ''}
                               </div>
                             </div>
@@ -2843,7 +2928,7 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                       </div>
 
                       {pageConfig.showPageNumbers !== false && (pageConfig.pageNumberPosition || 'bottom-center') === 'bottom-center' ? (
-                        <div className="text-center text-[10pt] font-mono font-bold text-[#111827]">
+                        <div className="text-center text-[9.5pt] font-mono font-bold text-black pb-1">
                           {formatReportPageNumber(page.pageNumber, totalPages, pageConfig.pageNumberFormat)}
                         </div>
                       ) : (
@@ -2860,20 +2945,20 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                           )
                           .slice(1)
                           .map((sig) => (
-                            <div key={sig.id} className="text-center min-w-[150px]">
-                              <div className="h-9 flex items-center justify-center font-serif italic text-[#111827] text-[10.5pt]">
+                            <div key={sig.id} className="text-center min-w-[165px]">
+                              <div className="flex items-end justify-center pb-1 font-serif italic text-black text-[10.5pt]" style={{ height: '18mm' }}>
                                 {leaveBlankSignature ? (
-                                  <span className="text-[9pt] text-[#4B5563] print:text-transparent">
-                                    Authorized Signature
+                                  <span className="text-[8.5pt] text-[#64748B] print:text-transparent">
+                                    Stamp / Signature
                                   </span>
                                 ) : (
                                   `[${sig.signatureText || sig.name}]`
                                 )}
                               </div>
-                              <div className="border-t border-black pt-0.5 font-black text-black text-[10.5pt]">
+                              <div className="border-t border-black pt-1 font-black text-black text-[10pt] leading-tight">
                                 {sig.name}
                               </div>
-                              <div className="text-[9.5pt] text-[#111827]">
+                              <div className="text-[8.8pt] text-black leading-tight mt-0.5">
                                 {sig.designation} {sig.qualification ? `(${sig.qualification})` : ''}
                               </div>
                             </div>
@@ -2883,19 +2968,19 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                   ) : (
                     <>
                       {pageConfig.showTechnician && (
-                        <div className="text-center min-w-[150px]">
-                          <div className="h-9 flex items-center justify-center font-serif italic text-[#111827] text-[10.5pt]">
+                        <div className="text-center min-w-[165px]">
+                          <div className="flex items-end justify-center pb-1 font-serif italic text-black text-[10.5pt]" style={{ height: '18mm' }}>
                             {leaveBlankSignature ? '' : `[${technicianName}]`}
                           </div>
-                          <div className="border-t border-black pt-0.5 font-black text-black text-[10.5pt]">
+                          <div className="border-t border-black pt-1 font-black text-black text-[10pt] leading-tight">
                             {technicianName}
                           </div>
-                          <div className="text-[9.5pt] text-[#111827]">Lab Technologist</div>
+                          <div className="text-[8.8pt] text-black leading-tight mt-0.5">Lab Technologist</div>
                         </div>
                       )}
 
                       {pageConfig.showPageNumbers !== false && (pageConfig.pageNumberPosition || 'bottom-center') === 'bottom-center' ? (
-                        <div className="text-center text-[10pt] font-mono font-bold text-[#111827]">
+                        <div className="text-center text-[9.5pt] font-mono font-bold text-black pb-1">
                           {formatReportPageNumber(page.pageNumber, totalPages, pageConfig.pageNumberFormat)}
                         </div>
                       ) : (
@@ -2903,14 +2988,14 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                       )}
 
                       {pageConfig.showPathologist && (
-                        <div className="text-center min-w-[150px]">
-                          <div className="h-9 flex items-center justify-center font-serif italic text-[#111827] text-[10.5pt]">
+                        <div className="text-center min-w-[165px]">
+                          <div className="flex items-end justify-center pb-1 font-serif italic text-black text-[10.5pt]" style={{ height: '18mm' }}>
                             {leaveBlankSignature ? '' : `[${pathologistName}]`}
                           </div>
-                          <div className="border-t border-black pt-0.5 font-black text-black text-[10.5pt]">
+                          <div className="border-t border-black pt-1 font-black text-black text-[10pt] leading-tight">
                             {pathologistName}
                           </div>
-                          <div className="text-[9.5pt] text-[#111827]">{pathologistDegree}</div>
+                          <div className="text-[8.8pt] text-black leading-tight mt-0.5">{pathologistDegree}</div>
                         </div>
                       )}
                     </>
@@ -2992,14 +3077,14 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                       <div
                         className="inline-flex flex-col items-center text-center bg-white relative"
                         style={{
-                          border: pageConfig.reportPaymentQrShowBorder !== false ? '1px solid #000000' : 'none',
+                          border: pageConfig.reportPaymentQrShowBorder !== false ? `1px solid ${pal.qrBorder}` : 'none',
                           borderRadius: '3px',
                           padding: '3px 5px',
                           transform: offX || offY ? `translate(${offX}mm, ${offY}mm)` : undefined,
                         }}
                       >
                         {(pageConfig.reportPaymentQrTitle ?? 'Scan & Pay') && (
-                          <div className="font-black uppercase text-black leading-tight" style={{ fontSize: '7.5pt', marginBottom: '1px' }}>
+                          <div className="font-black uppercase leading-tight" style={{ fontSize: '7.5pt', marginBottom: '1px', color: pal.qrTitle }}>
                             {pageConfig.reportPaymentQrTitle ?? 'Scan & Pay'}
                           </div>
                         )}
@@ -3016,19 +3101,19 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                         />
                         {pageConfig.reportPaymentQrShowPayeeName !== false && payeeName && (
                           <div
-                            className="font-black text-black leading-tight break-words"
-                            style={{ fontSize: '7.2pt', maxWidth: `${Math.max(displayMm + 12, 32)}mm`, marginTop: '1px' }}
+                            className="font-bold text-black leading-tight whitespace-nowrap"
+                            style={{ fontSize: '5.6pt', maxWidth: `${Math.max(displayMm + 18, 42)}mm`, marginTop: '1px' }}
                           >
                             {payeeName}
                           </div>
                         )}
                         {pageConfig.reportPaymentQrShowUpiText !== false && pageConfig.reportPaymentQrUpiId && (
-                          <div className="font-mono font-bold text-black leading-tight break-all" style={{ fontSize: '6.8pt' }}>
+                          <div className="font-mono font-semibold text-black leading-tight whitespace-nowrap" style={{ fontSize: '5.2pt' }}>
                             {pageConfig.reportPaymentQrUpiId}
                           </div>
                         )}
                         {pageConfig.reportPaymentQrSubtext && (
-                          <div className="font-semibold text-[#111827] leading-tight" style={{ fontSize: '6pt' }}>
+                          <div className="font-medium text-black leading-tight whitespace-nowrap" style={{ fontSize: '4.9pt' }}>
                             {pageConfig.reportPaymentQrSubtext}
                           </div>
                         )}

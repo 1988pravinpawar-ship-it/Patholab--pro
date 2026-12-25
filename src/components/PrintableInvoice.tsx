@@ -19,6 +19,7 @@ import {
   writeOffInvoiceBadDebt,
   isOwnerAuthorizedForBadDebt,
   getStoredPrintPageSettings,
+  saveStoredPrintPageSettings,
   getStoredBillPageSettings,
   saveStoredBillPageSettings,
   getBillPrintOverride,
@@ -51,6 +52,7 @@ import {
   getDefaultBillPageSetupForFormat,
   resolveBillPaymentQrDataUrl,
 } from '../utils/billQr';
+import { getPrintPalette, PrintColorMode } from '../core/printFormatPolicy';
 import {
   Printer,
   ArrowLeft,
@@ -70,6 +72,7 @@ import {
   Sliders,
   Trash2,
   QrCode,
+  Palette,
 } from 'lucide-react';
 
 interface PrintableInvoiceProps {
@@ -248,6 +251,16 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
   }, [billArchiveToast]);
 
   const billPageSettings = useMemo(() => getStoredPrintPageSettings(), []);
+  const [billColorMode, setBillColorMode] = useState<PrintColorMode>(
+    () => (billPageSettings.printColorMode === 'color' ? 'color' : 'bw')
+  );
+  const billPal = useMemo(() => getPrintPalette(billColorMode), [billColorMode]);
+  const toggleBillColorMode = () => {
+    const next: PrintColorMode = billColorMode === 'color' ? 'bw' : 'color';
+    setBillColorMode(next);
+    const cur = getStoredPrintPageSettings();
+    saveStoredPrintPageSettings({ ...cur, printColorMode: next });
+  };
 
   const handleResetPrint = () => {
     setActiveReceiptToPrint(null);
@@ -555,10 +568,11 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
   const effectivePdfPageConfig = useMemo(
     () => ({
       ...billPageSettings,
+      printColorMode: billColorMode,
       fontFamily: billPageSetup.fontFamily || billPageSettings.fontFamily,
       pageSize: (billPageSetup.format === 'A4' ? 'A4' : 'A5') as 'A5' | 'A4',
     }),
-    [billPageSettings, billPageSetup.format, billPageSetup.fontFamily]
+    [billPageSettings, billColorMode, billPageSetup.format, billPageSetup.fontFamily]
   );
 
   const triggerBillDownload = (blob: Blob, filename: string) => {
@@ -1355,6 +1369,32 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
                 : isMr
                 ? 'QR बंद'
                 : 'QR OFF'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={toggleBillColorMode}
+            className={`pl-btn-tactile pl-toolbar-btn border ${
+              billColorMode === 'color'
+                ? 'bg-[#1D4ED8] hover:bg-[#1E40AF] text-white border-[#1E3A8A]'
+                : 'bg-white hover:bg-[#F1F5F9] text-[#152230] border-[#64748B]'
+            }`}
+            title={
+              isMr
+                ? 'ब्लॅक अँड व्हाईट किंवा कलर प्रिंट मोड बदला (बिल प्रिंट, PDF व Word सर्वत्र लागू)'
+                : 'Switch between Black & White and Color Print mode'
+            }
+          >
+            <Palette className={`w-4 h-4 ${billColorMode === 'color' ? 'text-amber-200' : 'text-[#0F4C81]'}`} />
+            <span>
+              {billColorMode === 'color'
+                ? isMr
+                  ? 'कलर प्रिंट'
+                  : 'Color Print'
+                : isMr
+                ? 'B&W प्रिंट'
+                : 'B&W Print'}
             </span>
           </button>
 
@@ -3240,7 +3280,7 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
               style={{
                 border:
                   billPageSetup.paymentQrShowBorder !== false
-                    ? `${Math.max(1, m.borderPx * 1.2)}px solid #000000`
+                    ? `${Math.max(1, m.borderPx * 1.2)}px solid ${billPal.qrBorder}`
                     : 'none',
                 borderRadius: `${Math.max(2, Math.round(4 * m.scale))}px`,
                 padding: `${Math.max(2, Math.round(4 * m.scale))}px`,
@@ -3249,10 +3289,11 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
             >
               {(billPageSetup.paymentQrTitle || 'Scan & Pay via UPI') && (
                 <div
-                  className="font-black uppercase text-black leading-tight"
+                  className="font-black uppercase leading-tight"
                   style={{
                     fontSize: '0.72em',
                     marginBottom: `${Math.max(1, Math.round(2 * m.scale))}px`,
+                    color: billPal.qrTitle,
                   }}
                 >
                   {billPageSetup.paymentQrTitle || 'Scan & Pay via UPI'}
@@ -3296,11 +3337,15 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
               {billPageSetup.paymentQrShowPayeeName !== false &&
                 (billPageSetup.paymentQrPayeeName || settings.labName) && (
                   <div
-                    className="font-black text-black leading-tight break-words"
+                    className="font-bold text-black leading-tight text-center"
                     style={{
-                      fontSize: '0.7em',
-                      maxWidth: `${Math.max(m.qrSizeMm + 8, 28)}mm`,
-                      marginTop: `${Math.max(1, Math.round(1 * m.scale))}px`,
+                      fontSize: '0.56em',
+                      maxWidth: `${Math.max(m.qrSizeMm + 24, 52)}mm`,
+                      marginTop: `${Math.max(1, Math.round(1.5 * m.scale))}px`,
+                      whiteSpace:
+                        String(billPageSetup.paymentQrPayeeName || settings.labName || '').trim().length <= 32
+                          ? 'nowrap'
+                          : 'normal',
                     }}
                   >
                     {billPageSetup.paymentQrPayeeName || settings.labName}
@@ -3308,16 +3353,16 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
                 )}
               {billPageSetup.paymentQrShowUpiText !== false && billPageSetup.paymentQrUpiId && (
                 <div
-                  className="font-mono font-bold text-black break-all leading-tight"
-                  style={{ fontSize: '0.68em' }}
+                  className="font-mono font-semibold text-black whitespace-nowrap leading-tight"
+                  style={{ fontSize: '0.52em' }}
                 >
                   {billPageSetup.paymentQrUpiId}
                 </div>
               )}
               {billPageSetup.paymentQrSubtext && (
                 <div
-                  className="font-semibold text-[#111827] leading-tight"
-                  style={{ fontSize: '0.62em' }}
+                  className="font-medium text-black whitespace-nowrap leading-tight"
+                  style={{ fontSize: '0.48em' }}
                 >
                   {billPageSetup.paymentQrSubtext}
                 </div>
@@ -3389,9 +3434,9 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
                     marginBottom: `${Math.max(1, Math.round(1.5 * m.scale))}px`,
                   }}
                 />
-              ) : m.signatureSpaceMm > 0 ? (
-                <div style={{ height: `${m.signatureSpaceMm}mm` }} aria-hidden="true" />
-              ) : null}
+              ) : (
+                <div style={{ height: `${Math.max(m.signatureSpaceMm || 0, 18)}mm` }} aria-hidden="true" />
+              )}
               <div
                 className="w-full font-black text-black leading-tight"
                 style={{
@@ -3598,8 +3643,8 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
                   >
                     <div className="min-w-0 flex-1">
                       <h1
-                        className="font-black text-black uppercase tracking-tight leading-tight"
-                        style={{ fontSize: '1.52em' }}
+                        className="font-black uppercase tracking-tight leading-tight"
+                        style={{ fontSize: '1.52em', color: billPal.headerTitle }}
                       >
                         {settings.labName}
                       </h1>
@@ -3640,7 +3685,7 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
                       >
                         {showBillBox && (
                           <div
-                            className="w-full bg-slate-100 text-right box-border overflow-hidden"
+                            className="w-full bg-white text-right box-border overflow-hidden"
                             style={{
                               border: boxBorderStyle,
                               borderRadius: `${Math.max(2, Math.round(3 * m.scale))}px`,
@@ -3648,12 +3693,14 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
                             }}
                           >
                             <div
-                              className="uppercase font-black text-black tracking-wide text-center leading-tight"
+                              className="uppercase font-black tracking-wide text-center leading-tight"
                               style={{
                                 fontSize: '0.74em',
                                 borderBottom: borderMode === 'none' ? 'none' : '0.5px solid rgba(0,0,0,0.35)',
                                 paddingBottom: `${Math.max(1, Math.round(1.5 * m.scale))}px`,
                                 marginBottom: `${Math.max(1, Math.round(1.5 * m.scale))}px`,
+                                backgroundColor: billPal.billHeaderBg,
+                                color: billPal.billHeaderText,
                               }}
                             >
                               {settings.enableGst ? 'TAX BILL / RECEIPT' : 'BILL / RECEIPT'}
@@ -3722,11 +3769,12 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
                 </div>
               )}
 
-              {/* 2. UNIFIED 2-COLUMN PATIENT & DOCTOR BOX (Full box on Page 1 only) */}
+              {/* 2. UNIFIED 2-COLUMN PATIENT & DOCTOR BOX (Wider 64% left column for full name + Dr degree, NO middle line, crisp left-aligned right stack) */}
               {pg.isFirstPage && (
               <div
-                className="grid grid-cols-2 break-inside-avoid overflow-hidden"
+                className="grid break-inside-avoid overflow-hidden"
                 style={{
+                  gridTemplateColumns: '64% 36%',
                   border: boxBorderStyle,
                   borderRadius: `${Math.max(2, Math.round(3 * m.scale))}px`,
                   marginBottom: `${m.sectionGapPx}px`,
@@ -3736,18 +3784,17 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
                 <div
                   className="min-w-0"
                   style={{
-                    padding: `${m.boxPadPx * 0.72}px ${m.boxPadPx}px`,
-                    borderRight: borderMode === 'none' ? 'none' : boxBorderStyle,
+                    padding: `${m.boxPadPx * 0.72}px ${Math.max(4, Math.round(m.boxPadPx * 0.8))}px ${m.boxPadPx * 0.72}px ${m.boxPadPx}px`,
                   }}
                 >
-                  <div className="leading-snug">
+                  <div className="leading-snug break-words">
                     <span className="text-[#111827] font-semibold">Patient: </span>
                     <span className="font-bold text-black">
                       {capitalizeProperly(effPatientName || '-')}
                     </span>
                   </div>
                   {showDoctor && (
-                    <div className="leading-snug" style={{ marginTop: `${Math.max(1, Math.round(2 * m.scale))}px` }}>
+                    <div className="leading-snug break-words" style={{ marginTop: `${Math.max(1, Math.round(2 * m.scale))}px` }}>
                       <span className="text-[#111827] font-semibold">Ref. Doctor: </span>
                       <span className="font-bold text-black">
                         {capitalizeProperly(
@@ -3759,17 +3806,19 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
                 </div>
 
                 <div
-                  className="min-w-0"
-                  style={{ padding: `${m.boxPadPx * 0.72}px ${m.boxPadPx}px` }}
+                  className="min-w-0 text-left"
+                  style={{
+                    padding: `${m.boxPadPx * 0.72}px ${m.boxPadPx}px ${m.boxPadPx * 0.72}px ${Math.max(6, Math.round(m.boxPadPx * 1.1))}px`,
+                  }}
                 >
                   {showPatientId && (
-                    <div className="leading-snug">
+                    <div className="leading-snug whitespace-nowrap">
                       <span className="text-[#111827] font-semibold">Patient ID: </span>
                       <span className="font-mono font-bold text-black">#{effPatientId}</span>
                     </div>
                   )}
                   {showAgeSex && (
-                    <div className="leading-snug" style={{ marginTop: `${Math.max(1, Math.round(2 * m.scale))}px` }}>
+                    <div className="leading-snug whitespace-nowrap" style={{ marginTop: `${Math.max(1, Math.round(2 * m.scale))}px` }}>
                       <span className="text-[#111827] font-semibold">Age / Sex: </span>
                       <span className="font-bold text-black">{effAgeSex}</span>
                     </div>
@@ -3781,7 +3830,7 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
               {/* Slim Brought Forward Bar on Continuation Pages (closed border, zero half-cut lines) */}
               {!pg.isFirstPage && pg.broughtForwardAmount > 0 && (
                 <div
-                  className="flex items-center justify-between bg-slate-50 font-bold text-black box-border"
+                  className="flex items-center justify-between bg-white font-bold text-black box-border"
                   style={{
                     border: boxBorderStyle,
                     borderBottom: 'none',
@@ -3810,8 +3859,12 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
                 >
                   <thead>
                     <tr
-                      className="text-black font-black bg-slate-100"
-                      style={{ borderBottom: boxBorderStyle }}
+                      className="font-black"
+                      style={{
+                        borderBottom: boxBorderStyle,
+                        backgroundColor: billPal.billHeaderBg,
+                        color: billPal.billHeaderText,
+                      }}
                     >
                       <th
                         className="text-center"
@@ -3900,7 +3953,7 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
                 >
                   {showWords && (
                     <div
-                      className="bg-slate-50"
+                      className="bg-white"
                       style={{
                         border: boxBorderStyle,
                         borderRadius: `${Math.max(2, Math.round(3 * m.scale))}px`,
@@ -3927,7 +3980,8 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
                           style={{
                             fontSize: '0.82em',
                             padding: '0 4px',
-                            border: '1px solid #000000',
+                            border: `1px solid ${paymentStatusLabel === 'PAID' ? billPal.billPaidBadge : billPal.billDueBadge}`,
+                            color: paymentStatusLabel === 'PAID' ? billPal.billPaidBadge : billPal.billDueBadge,
                             borderRadius: '2px',
                           }}
                         >
@@ -3945,7 +3999,8 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
                         style={{
                           fontSize: '0.84em',
                           padding: '0 4px',
-                          border: '1px solid #000000',
+                          border: `1px solid ${paymentStatusLabel === 'PAID' ? billPal.billPaidBadge : billPal.billDueBadge}`,
+                          color: paymentStatusLabel === 'PAID' ? billPal.billPaidBadge : billPal.billDueBadge,
                           borderRadius: '2px',
                         }}
                       >
@@ -4024,19 +4079,20 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
                   )}
 
                   <div
-                    className={`flex justify-between items-center gap-1 bg-slate-100 ${
+                    className={`flex justify-between items-center gap-1 ${
                       isQrForNetPayable
-                        ? 'font-black text-black'
+                        ? 'font-black'
                         : isQrForBalanceDue
-                        ? 'font-semibold text-slate-600'
-                        : 'font-black text-black'
+                        ? 'font-semibold'
+                        : 'font-black'
                     }`}
                     style={{
                       padding: `${m.cellPadYpx * 0.85}px ${m.cellPadXpx * 0.85}px`,
                       borderBottom: boxBorderStyle,
                       fontSize: isQrForNetPayable ? '1.1em' : '1.04em',
                       fontWeight: isQrForNetPayable ? 900 : isQrForBalanceDue ? 600 : 800,
-                      color: isQrForNetPayable ? '#000000' : isQrForBalanceDue ? '#475569' : '#000000',
+                      backgroundColor: billPal.billNetBg,
+                      color: isQrForBalanceDue ? '#475569' : billPal.billNetText,
                     }}
                   >
                     <span>Net Payable:</span>
@@ -4115,7 +4171,7 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
                   }}
                 >
                   <div
-                    className="flex items-center justify-between bg-slate-50 box-border"
+                    className="flex items-center justify-between bg-white box-border"
                     style={{
                       border: boxBorderStyle,
                       borderRadius: `${Math.max(2, Math.round(3 * m.scale))}px`,
