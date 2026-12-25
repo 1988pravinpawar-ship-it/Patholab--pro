@@ -1347,7 +1347,7 @@ export function restoreFromDailySnapshot(dateStr: string): boolean {
  * Referring Doctors Management (Bidirectionally synced with DOCTOR_PROFILES)
  */
 export const DEFAULT_DOCTORS: string[] = [
-  'Self / स्वतः',
+  'Self',
   'Dr. आनंद जोशी (M.D. Med)',
   'Dr. एस. के. कुलकर्णी (M.B.B.S)',
   'Dr. राहुल पाटील (M.S. Surg)',
@@ -1377,6 +1377,13 @@ export function normalizeLedgerDate(dateStr?: string): string {
   if (dmyMatch) {
     const [, d, m, y] = dmyMatch;
     return `${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}`;
+  }
+  // Match DD-MM-YY or DD/MM/YY (2-digit year -> 20YY)
+  const dmyShortMatch = raw.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{2})$/);
+  if (dmyShortMatch) {
+    const [, d, m, yy] = dmyShortMatch;
+    const fullYear = Number(yy) >= 70 ? `19${yy}` : `20${yy}`;
+    return `${fullYear}-${m.padStart(2, '0')}-${d.padStart(2, '0')}`;
   }
   return raw.slice(0, 10);
 }
@@ -1449,7 +1456,21 @@ export function getStoredDoctors(): string[] {
         const parsed = JSON.parse(data);
         if (Array.isArray(parsed)) {
           if (parsed.length === 0) return [];
-          return parsed;
+          const normalized: string[] = [];
+          let seenSelf = false;
+          parsed.forEach((rawName) => {
+            const cleaned = String(rawName || '').trim();
+            if (!cleaned) return;
+            const mapped = cleaned.toLowerCase() === 'self / स्वतः' ? 'Self' : cleaned;
+            if (isDoctorNameSelf(mapped)) {
+              if (seenSelf) return;
+              seenSelf = true;
+            }
+            if (!normalized.some((x) => x.toLowerCase() === mapped.toLowerCase())) {
+              normalized.push(mapped);
+            }
+          });
+          return normalized;
         }
         quarantineCorruptKey(STORAGE_KEYS.DOCTORS, data, 'Doctors list is not an array');
       } catch (e) {
@@ -2111,7 +2132,7 @@ export function saveStoredProfiles(profiles: ProfilePackage[]): void {
 export const DEFAULT_DOCTOR_PROFILES: DoctorProfile[] = [
   {
     id: 'doc-self',
-    name: 'Self / स्वतः',
+    name: 'Self',
     qualification: 'Direct Walk-in',
     clinicName: 'Lab Direct',
     mobile: '',
@@ -2191,13 +2212,57 @@ export const DEFAULT_DOCTOR_PROFILES: DoctorProfile[] = [
   },
 ];
 
+function normalizeSelfDisplayLabel(name?: string): string {
+  const trimmed = (name || '').trim();
+  if (trimmed.toLowerCase() === 'self / स्वतः') return 'Self';
+  return trimmed;
+}
+
+function deduplicateDoctorProfiles(profiles: DoctorProfile[]): DoctorProfile[] {
+  const result: DoctorProfile[] = [];
+  let hasSelf = false;
+  // Prefer canonical 'doc-self' first if present
+  const canonicalSelf = profiles.find((p) => p.id === 'doc-self');
+  if (canonicalSelf) {
+    result.push({ ...canonicalSelf, name: normalizeSelfDisplayLabel(canonicalSelf.name) });
+    hasSelf = true;
+  }
+  profiles.forEach((p) => {
+    if (p.id === 'doc-self') return;
+    const cleanP: DoctorProfile = { ...p, name: normalizeSelfDisplayLabel(p.name) };
+    if (isDoctorNameSelf(cleanP.name)) {
+      if (!hasSelf) {
+        result.push(cleanP);
+        hasSelf = true;
+      }
+      return;
+    }
+    const alreadyExists = result.some(
+      (existing) =>
+        existing.id === cleanP.id ||
+        existing.name.toLowerCase().trim() === cleanP.name.toLowerCase()
+    );
+    if (!alreadyExists) {
+      result.push(cleanP);
+    }
+  });
+  return result;
+}
+
 export function syncDoctorNamesFromProfiles(profiles: DoctorProfile[]): string[] {
   const seen = new Set<string>();
+  let seenSelf = false;
   const names: string[] = [];
   profiles.forEach((p) => {
     if (p.active === false) return;
-    const trimmed = (p.name || '').trim();
+    const trimmed = normalizeSelfDisplayLabel(p.name);
     if (!trimmed) return;
+    if (isDoctorNameSelf(trimmed)) {
+      if (seenSelf) return;
+      seenSelf = true;
+      names.push(trimmed);
+      return;
+    }
     const key = trimmed.toLowerCase();
     if (!seen.has(key)) {
       seen.add(key);
@@ -2217,7 +2282,8 @@ export function getStoredDoctorProfiles(): DoctorProfile[] {
         const parsed = JSON.parse(data);
         if (Array.isArray(parsed)) {
           if (parsed.length === 0) return [];
-          if (parsed.length > 0) return parsed;
+          // Non-destructively collapse duplicate Self entries while keeping every real doctor untouched
+          return deduplicateDoctorProfiles(parsed);
         } else {
           quarantineCorruptKey(STORAGE_KEYS.DOCTOR_PROFILES, data, 'Doctor profiles is not an array');
           return [];
@@ -2238,8 +2304,9 @@ export function getStoredDoctorProfiles(): DoctorProfile[] {
 
 export function saveStoredDoctorProfiles(doctors: DoctorProfile[]): void {
   try {
-    writeStorageAndShadow(STORAGE_KEYS.DOCTOR_PROFILES, JSON.stringify(doctors));
-    syncDoctorNamesFromProfiles(doctors);
+    const cleaned = deduplicateDoctorProfiles(doctors);
+    writeStorageAndShadow(STORAGE_KEYS.DOCTOR_PROFILES, JSON.stringify(cleaned));
+    syncDoctorNamesFromProfiles(cleaned);
   } catch (e) {
     console.error('Failed to save doctor profiles:', e);
   }
@@ -2248,8 +2315,16 @@ export function saveStoredDoctorProfiles(doctors: DoctorProfile[]): void {
 export function addDoctorProfileRecord(profile: Omit<DoctorProfile, 'id'>): DoctorProfile[] {
   const current = getStoredDoctorProfiles();
   const trimmedName = profile.name.trim();
+  if (!trimmedName) return current;
+  // Never create duplicate Self entries (e.g. "Self" when "Self / स्वतः" already exists)
+  if (isDoctorNameSelf(trimmedName)) {
+    const selfExists = current.some((d) => d.id === 'doc-self' || isDoctorNameSelf(d.name));
+    if (selfExists) return current;
+  }
   const existingIdx = current.findIndex(
-    (d) => d.name.toLowerCase().trim() === trimmedName.toLowerCase()
+    (d) =>
+      d.name.toLowerCase().trim() === trimmedName.toLowerCase() ||
+      (!isDoctorNameSelf(trimmedName) && doesDoctorNameMatch(d.name, trimmedName))
   );
   let updated: DoctorProfile[];
   if (existingIdx >= 0) {
@@ -4025,6 +4100,12 @@ export function computeDoctorMonthlyLedger(
     balance: number;
     entryKind?: 'patient' | 'payment' | 'deduction' | 'credit';
     statusNote?: string;
+    balanceDue?: number;
+    freeAmount?: number;
+    discountAmount?: number;
+    netPayable?: number;
+    paidAmount?: number;
+    isCancelled?: boolean;
   }>;
   totalValidCharges: number;
   totalPaymentsMade: number;
@@ -4051,6 +4132,12 @@ export function computeDoctorMonthlyLedger(
     balance: number;
     entryKind?: 'patient' | 'payment' | 'deduction' | 'credit';
     statusNote?: string;
+    balanceDue?: number;
+    freeAmount?: number;
+    discountAmount?: number;
+    netPayable?: number;
+    paidAmount?: number;
+    isCancelled?: boolean;
   }> = [];
 
   const isTargetDocSelf = isDoctorNameSelf(cleanDoc);
@@ -4062,6 +4149,13 @@ export function computeDoctorMonthlyLedger(
     if (inv.reportId) invoicesByReportId.set(inv.reportId, inv);
     invoicesByReportId.set(inv.id, inv);
   });
+
+  const doesPaymentMatchDoctor = (p: DoctorPayment): boolean => {
+    if (currentDocProfile && p.doctorId && p.doctorId === currentDocProfile.id) {
+      return true;
+    }
+    return doesDoctorNameMatch(doctorName, p.doctorName);
+  };
 
   // Unified single source of truth from calculator.ts (0% default fallback when unconfigured)
   const calculateReportDoctorCharge = (r: PatientLabReport): number => {
@@ -4087,7 +4181,7 @@ export function computeDoctorMonthlyLedger(
 
   // Prior months payments & adjustments
   doctorPayments.forEach((p) => {
-    if (doesDoctorNameMatch(doctorName, p.doctorName)) {
+    if (doesPaymentMatchDoctor(p)) {
       const pDate = normalizeLedgerDate(p.paymentDate);
       const pMonth = pDate.slice(0, 7);
       if (pMonth && pMonth < normMonth) {
@@ -4111,16 +4205,31 @@ export function computeDoctorMonthlyLedger(
       const rMonth = rDate.slice(0, 7);
       if (rMonth === normMonth) {
         const charge = calculateReportDoctorCharge(r);
-        const balanceDue = r.billing.balanceAmount || 0;
+        const grossAmt = Math.max(0, Number(r.billing.grossAmount) || 0);
+        const discountAmt = Math.max(0, Number(r.billing.discountAmount) || 0);
+        const freeAmt = Math.max(0, Number(r.billing.concessionAmount) || 0);
+        const computedNetPayable =
+          r.billing.netPatientPayable !== undefined && r.billing.netPatientPayable !== null
+            ? Math.max(0, Number(r.billing.netPatientPayable) || 0)
+            : Math.max(0, grossAmt - discountAmt - freeAmt);
+        const paidAmt = Math.max(0, Number(r.billing.paidAmount) || 0);
+        const doctorCollectedAmt = Math.max(0, Number(r.billing.doctorCollectedAmount) || 0);
+        const balanceDue =
+          r.billing.balanceAmount !== undefined && r.billing.balanceAmount !== null
+            ? Math.max(0, Number(r.billing.balanceAmount) || 0)
+            : Math.max(0, computedNetPayable - (paidAmt + doctorCollectedAmt));
         const isUnpaidOnly =
           charge === 0 &&
           balanceDue > 0 &&
-          !(r.billing.doctorCollectedAmount && r.billing.doctorCollectedAmount > 0);
+          !(doctorCollectedAmt > 0);
+        const isCancelled = r.reportStatus === 'Cancelled';
         // Section 12.4 math stays intact: uncollected due contributes ₹0 to payable totals,
         // while keeping the referred patient visible in the ledger & reference list with a status note.
         let statusNote = 'OK';
-        if (r.reportStatus === 'Cancelled') {
+        if (isCancelled) {
           statusNote = 'Cancelled';
+        } else if (freeAmt > 0 && computedNetPayable === 0) {
+          statusNote = 'Free';
         } else if (isUnpaidOnly) {
           statusNote = 'Unpaid due';
         } else if (isTargetDocSelf) {
@@ -4136,12 +4245,18 @@ export function computeDoctorMonthlyLedger(
           date: rDate,
           patientName: r.patient.fullName,
           billNumber: linkedInv?.billNumber || `${rDate.slice(0, 4)}/${idx + 1}`,
-          billAmount: r.billing.grossAmount || 0,
+          billAmount: grossAmt,
           validCharge: charge,
           paidToDoctor: 0,
           balance: runningBalance,
           entryKind: 'patient',
           statusNote,
+          balanceDue,
+          freeAmount: freeAmt,
+          discountAmount: discountAmt,
+          netPayable: computedNetPayable,
+          paidAmount: paidAmt + doctorCollectedAmt,
+          isCancelled,
         });
       }
     }
@@ -4150,7 +4265,7 @@ export function computeDoctorMonthlyLedger(
   // Doctor payments, Direct Deductions & Direct Credits within selected month
   let totalPaymentsMade = 0;
   doctorPayments.forEach((p) => {
-    if (doesDoctorNameMatch(doctorName, p.doctorName)) {
+    if (doesPaymentMatchDoctor(p)) {
       const pDate = normalizeLedgerDate(p.paymentDate);
       const pMonth = pDate.slice(0, 7);
       if (pMonth === normMonth) {

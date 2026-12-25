@@ -28,6 +28,13 @@ import {
   applyFullInvoiceEditWithAccounts,
 } from '../utils/storage';
 import { capitalizeProperly } from '../utils/textFormatting';
+import { safeCopyText } from '../utils/safeClipboard';
+import {
+  buildDirectWhatsAppUrl,
+  normalizeWhatsAppPhone,
+  openDirectWhatsApp,
+} from '../utils/whatsappHelper';
+import { PdfPreviewModal } from './PdfPreviewModal';
 import {
   generateInvoicePdf,
   resolvePdfCssFontStack,
@@ -294,6 +301,11 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
   const [showWhatsAppModal, setShowWhatsAppModal] = useState(false);
   const [waMobile, setWaMobile] = useState(patient.contact || '');
   const [waConfirmed, setWaConfirmed] = useState(true);
+  const [billPreviewPdfState, setBillPreviewPdfState] = useState<{ blob: Blob; filename: string } | null>(null);
+
+  useEffect(() => {
+    setWaMobile(patient.contact || '');
+  }, [invoice.id, patient.contact]);
 
   const [badDebtError, setBadDebtError] = useState<string | null>(null);
   const [waCopied, setWaCopied] = useState(false);
@@ -635,9 +647,36 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
     }
   };
 
-  const handleShareBillPdfWhatsApp = async () => {
+  const openBillWhatsAppAnchor = (url: string) => openDirectWhatsApp(url);
+
+  const handlePreviewBillPdf = async () => {
     try {
       setIsExportingBill(true);
+      const { blob, filename } = await generateInvoicePdf({
+        report: effectiveReportForExport,
+        invoice: effectiveInvoiceForExport,
+        settings,
+        billRows,
+        amountInWords: effAmountInWords,
+        pageConfig: effectivePdfPageConfig,
+        billPageSetup,
+        signatoryNameOverride: effSignatory,
+        termsText: effTerms,
+        ageSexOverride: effAgeSex,
+      });
+      setBillPreviewPdfState({ blob, filename });
+    } catch (err) {
+      console.error('Preview Bill PDF error:', err);
+      setBillArchiveToast(isMr ? '❌ बिल PDF दाखवताना अडचण आली.' : '❌ Failed to preview Bill PDF.');
+    } finally {
+      setIsExportingBill(false);
+    }
+  };
+
+  const handleShareBillPdfWhatsApp = async (forceNativeShare = false) => {
+    try {
+      setIsExportingBill(true);
+      const hasDirectPhone = Boolean(normalizeWhatsAppPhone(waMobile));
       const { blob, filename } = await generateInvoicePdf({
         report: effectiveReportForExport,
         invoice: effectiveInvoiceForExport,
@@ -653,7 +692,7 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
 
       const file = new File([blob], filename, { type: 'application/pdf' });
       const nav = navigator as any;
-      if (nav?.canShare && nav.canShare({ files: [file] }) && typeof nav.share === 'function') {
+      if ((forceNativeShare || !hasDirectPhone) && nav?.canShare && nav.canShare({ files: [file] }) && typeof nav.share === 'function') {
         try {
           await nav.share({
             files: [file],
@@ -668,23 +707,74 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
       }
 
       triggerBillDownload(blob, filename);
-      try {
-        navigator.clipboard?.writeText(waSummaryText);
-      } catch {}
+      void safeCopyText(waSummaryText);
       setBillArchiveToast(
         isMr
-          ? `✅ "${filename}" बिल PDF डाउनलोड झाले! आता "Open WhatsApp Chat" वर क्लिक करून PDF जोडून पाठवा.`
-          : `✅ "${filename}" Bill PDF downloaded! Click "Open WhatsApp Chat" and attach the PDF.`
+          ? `✅ ${waMobile} ची WhatsApp चॅट थेट उघडली व "${filename}" सेव्ह केले! चॅटमध्ये ही PDF फाईल जोडून पाठवा.`
+          : `✅ Direct WhatsApp chat opened for ${waMobile} and "${filename}" saved! Attach the PDF and send.`
       );
       if (waHref) {
-        try {
-          window.open(waHref, '_blank', 'noopener,noreferrer');
-        } catch {}
+        openBillWhatsAppAnchor(waHref);
       }
     } catch (err) {
       console.error('WhatsApp Bill PDF error:', err);
       setBillArchiveToast(
         isMr ? '❌ WhatsApp बिल PDF तयार करताना अडचण आली.' : '❌ Failed to prepare Bill PDF for WhatsApp.'
+      );
+    } finally {
+      setIsExportingBill(false);
+    }
+  };
+
+  const handleShareBillDocxWhatsApp = async (forceNativeShare = false) => {
+    try {
+      setIsExportingBill(true);
+      const hasDirectPhone = Boolean(normalizeWhatsAppPhone(waMobile));
+      const { blob, filename } = await generateWordBillDocx({
+        report: effectiveReportForExport,
+        invoice: effectiveInvoiceForExport,
+        settings,
+        billRows,
+        amountInWords: effAmountInWords,
+        pageConfig: effectivePdfPageConfig,
+        billPageSetup,
+        signatoryNameOverride: effSignatory,
+        termsText: effTerms,
+        ageSexOverride: effAgeSex,
+      });
+
+      const file = new File([blob], filename, {
+        type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      });
+      const nav = navigator as any;
+      if ((forceNativeShare || !hasDirectPhone) && nav?.canShare && nav.canShare({ files: [file] }) && typeof nav.share === 'function') {
+        try {
+          await nav.share({
+            files: [file],
+            title: `${effPatientName || 'Patient'} - Bill #${effBillNumber} (Word)`,
+            text: waSummaryText,
+          });
+          setBillArchiveToast(isMr ? '✅ बिल Word (.docx) WhatsApp वर Share केले!' : '✅ Bill Word (.docx) shared on WhatsApp!');
+          return;
+        } catch {
+          // fall back to download + link
+        }
+      }
+
+      triggerBillDownload(blob, filename);
+      void safeCopyText(waSummaryText);
+      setBillArchiveToast(
+        isMr
+          ? `✅ ${waMobile} ची WhatsApp चॅट थेट उघडली व "${filename}" सेव्ह केले! चॅटमध्ये ही Word फाईल जोडून पाठवा.`
+          : `✅ Direct WhatsApp chat opened for ${waMobile} and "${filename}" saved! Attach the Word file and send.`
+      );
+      if (waHref) {
+        openBillWhatsAppAnchor(waHref);
+      }
+    } catch (err) {
+      console.error('WhatsApp Bill Word error:', err);
+      setBillArchiveToast(
+        isMr ? '❌ WhatsApp बिल Word फाईल तयार करताना अडचण आली.' : '❌ Failed to prepare Bill Word file for WhatsApp.'
       );
     } finally {
       setIsExportingBill(false);
@@ -1154,13 +1244,7 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
       }),
     [effectiveReportForExport, effectiveInvoiceForExport, settings, billRows, effAmountInWords, effSignatory, effAgeSex]
   );
-  const waTargetPhone = waMobile.replace(/\D/g, '');
-  const waHref =
-    waTargetPhone.length >= 10
-      ? `https://wa.me/${
-          waTargetPhone.length === 10 ? `91${waTargetPhone}` : waTargetPhone
-        }?text=${encodeURIComponent(waSummaryText)}`
-      : `https://wa.me/?text=${encodeURIComponent(waSummaryText)}`;
+  const waHref = buildDirectWhatsAppUrl(waMobile, waSummaryText);
 
   const handleSendWhatsApp = (e: React.FormEvent) => {
     e.preventDefault();
@@ -2788,53 +2872,94 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
               <pre className="max-h-44 overflow-y-auto p-3 bg-[#F3F6F8] border border-[#CBD5E1] rounded-xl text-xs whitespace-pre-wrap font-mono text-[#17324D]">
                 {waSummaryText}
               </pre>
-              <div className="flex flex-wrap items-center gap-2 bg-[#DCFCE7] p-3 rounded-xl border border-emerald-300">
-                <button
-                  type="button"
-                  disabled={isExportingBill}
-                  onClick={handleShareBillPdfWhatsApp}
-                  className="min-h-[40px] inline-flex items-center px-3.5 py-2 bg-[#0F766E] hover:bg-[#115E59] text-white rounded-xl text-xs sm:text-sm font-bold cursor-pointer disabled:opacity-60"
-                >
-                  {isMr ? 'Bill PDF WhatsApp वर पाठवा' : 'Send Bill PDF on WhatsApp'}
-                </button>
-                <a
-                  href={waHref}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="min-h-[40px] inline-flex items-center px-3.5 py-2 bg-[#166534] hover:bg-emerald-800 text-white rounded-xl text-xs sm:text-sm font-bold"
-                >
-                  {isMr ? 'WhatsApp चॅट उघडा ↗' : 'Open WhatsApp Chat ↗'}
-                </a>
-                <button
-                  type="button"
-                  onClick={() => {
-                    try {
-                      navigator.clipboard?.writeText(waSummaryText);
-                    } catch {
-                      // ignore clipboard error
-                    }
-                    setWaCopied(true);
-                    setTimeout(() => setWaCopied(false), 2000);
-                  }}
-                  className="min-h-[40px] px-3 py-2 bg-white border border-emerald-400 text-[#166534] rounded-xl text-xs sm:text-sm font-bold cursor-pointer"
-                >
-                  {waCopied ? '✓ Copied!' : isMr ? 'बिल मजकूर कॉपी करा' : 'Copy Exact Bill'}
-                </button>
-                <button
-                  type="button"
-                  onClick={handleDownloadBillPdf}
-                  className="min-h-[40px] px-3 py-2 bg-[#1D4ED8] hover:bg-blue-800 text-white rounded-xl text-xs sm:text-sm font-bold cursor-pointer"
-                >
-                  Bill PDF
-                </button>
-                <button
-                  type="button"
-                  onClick={handleDownloadBillDocx}
-                  className="min-h-[40px] px-3 py-2 bg-[#0369A1] hover:bg-sky-800 text-white rounded-xl text-xs sm:text-sm font-bold cursor-pointer"
-                >
-                  Word (.docx)
-                </button>
+              <div className="bg-[#DCFCE7] p-3 rounded-xl border border-emerald-300 space-y-2.5">
+                <div className="text-xs font-bold text-[#166534]">
+                  {isMr
+                    ? 'हवा असलेला पर्याय एकेक करून निवडा (फक्त मेसेज / PDF / Word):'
+                    : 'Choose one option at a time:'}
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <a
+                    href={waHref}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="min-h-[40px] inline-flex items-center justify-center px-3 py-2 bg-[#166534] hover:bg-emerald-800 text-white rounded-xl text-xs sm:text-sm font-bold text-center"
+                  >
+                    {isMr ? 'फक्त मेसेज ↗' : 'Text Only ↗'}
+                  </a>
+                  <button
+                    type="button"
+                    disabled={isExportingBill}
+                    onClick={() => handleShareBillPdfWhatsApp(false)}
+                    className="min-h-[40px] inline-flex items-center justify-center px-3 py-2 bg-[#1D4ED8] hover:bg-blue-800 text-white rounded-xl text-xs sm:text-sm font-bold cursor-pointer disabled:opacity-60"
+                  >
+                    {isMr ? 'PDF पाठवा' : 'Send PDF'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isExportingBill}
+                    onClick={() => handleShareBillDocxWhatsApp(false)}
+                    className="min-h-[40px] inline-flex items-center justify-center px-3 py-2 bg-[#0369A1] hover:bg-sky-800 text-white rounded-xl text-xs sm:text-sm font-bold cursor-pointer disabled:opacity-60"
+                  >
+                    {isMr ? 'Word पाठवा' : 'Send Word'}
+                  </button>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                  <button
+                    type="button"
+                    disabled={isExportingBill}
+                    onClick={handlePreviewBillPdf}
+                    className="min-h-[36px] px-3 py-1.5 bg-[#17324D] hover:bg-[#102438] text-white rounded-lg text-xs font-bold cursor-pointer disabled:opacity-60"
+                  >
+                    {isMr ? 'PDF पहा (डाउनलोडशिवाय)' : 'View PDF'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await safeCopyText(waSummaryText);
+                      setWaCopied(true);
+                      setTimeout(() => setWaCopied(false), 2000);
+                    }}
+                    className="min-h-[36px] px-3 py-1.5 bg-white border border-emerald-400 text-[#166534] rounded-lg text-xs font-bold cursor-pointer"
+                  >
+                    {waCopied ? '✓ Copied!' : isMr ? 'बिल मजकूर कॉपी करा' : 'Copy Exact Bill'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDownloadBillPdf}
+                    className="min-h-[36px] px-3 py-1.5 bg-[#1D4ED8] hover:bg-blue-800 text-white rounded-lg text-xs font-bold cursor-pointer"
+                  >
+                    Bill PDF
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDownloadBillDocx}
+                    className="min-h-[36px] px-3 py-1.5 bg-[#0369A1] hover:bg-sky-800 text-white rounded-lg text-xs font-bold cursor-pointer"
+                  >
+                    Word (.docx)
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isExportingBill}
+                    onClick={() => handleShareBillPdfWhatsApp(true)}
+                    className="min-h-[36px] px-2.5 py-1.5 bg-white border border-slate-300 text-slate-700 rounded-lg text-[11px] font-bold cursor-pointer"
+                  >
+                    {isMr ? 'Share PDF (नंबर निवडा)' : 'Share PDF App'}
+                  </button>
+                </div>
+                <div className="text-[11px] text-[#14532D] leading-snug">
+                  {isMr
+                    ? 'टिप: "फक्त मेसेज", "PDF पाठवा" आणि "Word पाठवा" थेट या मोबाईल नंबरची WhatsApp चॅट उघडतात (नाव शोधावे लागत नाही).'
+                    : 'Tip: Text/PDF/Word open this exact number directly without searching contacts.'}
+                </div>
               </div>
+              <PdfPreviewModal
+                blob={billPreviewPdfState?.blob || null}
+                filename={billPreviewPdfState?.filename || 'bill.pdf'}
+                title={isMr ? 'बिल PDF प्रीव्ह्यू' : 'Bill PDF Preview'}
+                isMr={isMr}
+                onClose={() => setBillPreviewPdfState(null)}
+              />
               <label className="min-h-[42px] flex items-center gap-2.5 text-[15px] font-semibold cursor-pointer">
                 <input
                   type="checkbox"

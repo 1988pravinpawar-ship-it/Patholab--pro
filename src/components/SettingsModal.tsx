@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { APP_VERSION } from '../utils/appVersion';
+import { safeCopyText } from '../utils/safeClipboard';
 import {
   LabSettings,
   BillPageSetup,
@@ -731,12 +732,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <button
               type="button"
               onClick={async () => {
-                try {
-                  await navigator.clipboard.writeText(buildDiagnosticReportText());
+                const ok = await safeCopyText(buildDiagnosticReportText());
+                if (ok) {
                   setCoreStatusMsg(
                     isMr ? '✅ रिपोर्ट कॉपी झाला! चॅटमध्ये पेस्ट करा.' : '✅ Diagnostics copied to clipboard!'
                   );
-                } catch {
+                } else {
                   downloadDiagnosticReportFile();
                   setCoreStatusMsg(
                     isMr ? '✅ रिपोर्ट JSON डाउनलोड झाला!' : '✅ Diagnostics JSON downloaded!'

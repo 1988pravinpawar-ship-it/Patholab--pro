@@ -19,6 +19,7 @@ import {
   installOfflineErrorListeners,
   recordOfflineError,
 } from './core/offlineErrorQueue';
+import { safeCopyText } from './utils/safeClipboard';
 
 // Hydrate 100% of settings, tests, profiles, shortcuts, doctors & reports BEFORE React reads localStorage
 hydrateLocalStorageFromDesktopVaultSync();
@@ -117,12 +118,9 @@ class ErrorBoundary extends Component<Props, State> {
               </button>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <button
-                  onClick={() => {
-                    try {
-                      void navigator.clipboard?.writeText(buildDiagnosticReportText());
-                    } catch {
-                      downloadDiagnosticReportFile();
-                    }
+                  onClick={async () => {
+                    const ok = await safeCopyText(buildDiagnosticReportText());
+                    if (!ok) downloadDiagnosticReportFile();
                   }}
                   className="w-full py-2 bg-slate-700 hover:bg-slate-600 text-white font-semibold text-xs rounded-xl transition cursor-pointer"
                 >

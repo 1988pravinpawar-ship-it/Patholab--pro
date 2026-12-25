@@ -19,6 +19,7 @@ import {
   getLocalStorageUsageStats,
 } from '../utils/srdVerification';
 import { APP_VERSION, resolveOnlineApiBase } from '../utils/appVersion';
+import { safeCopyText } from '../utils/safeClipboard';
 import {
   Sparkles,
   X,
@@ -865,11 +866,11 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
     const text =
       log.aiReportText ||
       `PathoLab Pro Action Brief\nTitle: ${log.request}\nModule: ${log.module}\nStatus: ${log.status}\nSummary: ${log.summary}\nSafety Rule: Patient info & test results locked (Read-Only).`;
-    try {
-      await navigator.clipboard.writeText(text);
+    const ok = await safeCopyText(text);
+    if (ok) {
       setCopiedLogId(log.id);
       setTimeout(() => setCopiedLogId(null), 3000);
-    } catch {
+    } else {
       showTempBanner(
         false,
         isMr ? 'कॉपी करता आले नाही, कृपया डाऊनलोड वापरा.' : 'Clipboard copy blocked; use Download instead.'

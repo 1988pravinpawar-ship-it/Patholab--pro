@@ -34,12 +34,20 @@ import {
 import { resolveStaticReportQrDataUrl } from '../utils/billQr';
 import { ReportPaymentQrModal } from './ReportPaymentQrModal';
 import { capitalizeProperly } from '../utils/textFormatting';
+import { safeCopyText } from '../utils/safeClipboard';
+import {
+  buildDirectWhatsAppUrl,
+  normalizeWhatsAppPhone,
+  openDirectWhatsApp,
+} from '../utils/whatsappHelper';
+import { PdfPreviewModal } from './PdfPreviewModal';
 import { getDisplayTestName } from '../utils/testDisplay';
 import { parsePatientAgeYears } from '../utils/calculator';
 import { paginateReportResults, shiftTestPageAllocation } from '../utils/reportPagination';
 import {
   getHematologySubSectionHeading,
   getPrintFlagSymbol,
+  buildWhatsAppReportNotificationText,
   buildWhatsAppReportText,
   generateVectorPdfReport,
   resolveHistoricalReportRange,
@@ -243,9 +251,19 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
   const [showCancelReportModal, setShowCancelReportModal] = useState(false);
   const [cancelReportReason, setCancelReportReason] = useState('');
 
+  const [showReportWaModal, setShowReportWaModal] = useState(false);
+  const [waReportMobile, setWaReportMobile] = useState<string>(patient.contact || '');
+  const [waReportMessage, setWaReportMessage] = useState<string>('');
+  const [waReportCopied, setWaReportCopied] = useState<boolean>(false);
+  const [waReportStatus, setWaReportStatus] = useState<string | null>(null);
+  const [previewPdfState, setPreviewPdfState] = useState<{ blob: Blob; filename: string } | null>(null);
   const [waShareLink, setWaShareLink] = useState<string | null>(null);
   const [waShareMessage, setWaShareMessage] = useState<string>('');
   const [deliveryToast, setDeliveryToast] = useState<string | null>(null);
+
+  useEffect(() => {
+    setWaReportMobile(patient.contact || '');
+  }, [report.id, patient.contact]);
   const [miniWordToast, setMiniWordToast] = useState<string | null>(null);
   const miniWordTimerRef = useRef<number | null>(null);
   const [showPrintResetBat, setShowPrintResetBat] = useState(false);
@@ -557,35 +575,26 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
     invokeBrowserPrintWithPostSave(pendingPrintMode);
   };
 
+  const buildReportWaHref = (mobileRaw: string, msgText: string) =>
+    buildDirectWhatsAppUrl(mobileRaw, msgText);
+
+  const openWhatsAppAnchor = (url: string) => openDirectWhatsApp(url);
+
   const handlePrepareWhatsAppReport = () => {
     if (isPrintBlockedByDue) {
       setPendingPrintMode('all');
       setShowUnpaidGateModal(true);
       return;
     }
-    const text = buildWhatsAppReportText(report, settings, activeResults, testMasters, pageConfig);
-    const encoded = encodeURIComponent(text);
-    const digits = (patient.contact || '').replace(/\D/g, '');
-    const waUrl =
-      digits.length >= 10
-        ? `https://wa.me/91${digits.slice(-10)}?text=${encoded}`
-        : `https://wa.me/?text=${encoded}`;
-    setWaShareLink(waUrl);
-    setWaShareMessage(text);
-    logAuditEdit({
-      entityType: 'PatientReport',
-      entityId: report.patient.patientId,
-      field: 'WhatsApp Full Report Delivery',
-      oldValue: reportStatus || 'Completed',
-      newValue: `Prepared Full WhatsApp Report (${patient.contact || 'No Mobile'})`,
-      editedBy: settings.currentUser || 'Owner / Staff',
-      reason: 'Full Pathology Report prepared for WhatsApp delivery',
-    });
-    setDeliveryToast(
-      isMr
-        ? '✅ संपूर्ण रिपोर्ट WhatsApp मेसेज तयार आहे! खालील बटणांनी Text किंवा PDF पाठवा.'
-        : '✅ Full WhatsApp report message ready!'
-    );
+    const shortMsg = buildWhatsAppReportNotificationText(report, settings);
+    const mobileVal = waReportMobile.trim() || patient.contact || '';
+    setWaReportMobile(mobileVal);
+    setWaReportMessage(shortMsg);
+    setWaReportStatus(null);
+    setWaReportCopied(false);
+    setWaShareMessage(shortMsg);
+    setWaShareLink(buildReportWaHref(mobileVal, shortMsg));
+    setShowReportWaModal(true);
   };
 
   const triggerBlobDownload = (blob: Blob, filename: string) => {
@@ -735,7 +744,36 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
     }
   };
 
-  const handleSharePdfWhatsApp = async () => {
+  const handleSendReportTextWhatsApp = () => {
+    if (isPrintBlockedByDue) {
+      setPendingPrintMode('all');
+      setShowUnpaidGateModal(true);
+      return;
+    }
+    const msgText = (waReportMessage || buildWhatsAppReportNotificationText(report, settings)).trim();
+    const targetMobile = waReportMobile.trim() || patient.contact || '';
+    const waUrl = buildReportWaHref(targetMobile, msgText);
+    setWaShareLink(waUrl);
+    setWaShareMessage(msgText);
+    void safeCopyText(msgText);
+    logAuditEdit({
+      entityType: 'PatientReport',
+      entityId: report.patient.patientId,
+      field: 'WhatsApp Report Notification',
+      oldValue: reportStatus || 'Completed',
+      newValue: `Text notification opened (${targetMobile || 'Manual'})`,
+      editedBy: settings.currentUser || 'Owner / Staff',
+      reason: 'Patient report ready notification sent via WhatsApp',
+    });
+    openWhatsAppAnchor(waUrl);
+    setWaReportStatus(
+      isMr
+        ? '✅ WhatsApp चॅट उघडली आहे! तिथे Send बटण दाबा.'
+        : '✅ WhatsApp chat opened! Press Send in WhatsApp.'
+    );
+  };
+
+  const handlePreviewReportPdf = async () => {
     if (isPrintBlockedByDue) {
       setPendingPrintMode('all');
       setShowUnpaidGateModal(true);
@@ -743,7 +781,43 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
     }
     try {
       setIsExportingPdf(true);
-      const text = buildWhatsAppReportText(report, settings, activeResults, testMasters, pageConfig);
+      const { blob, filename } = await generateVectorPdfReport({
+        report,
+        settings,
+        testMasters,
+        pages,
+        pageConfig,
+        reportStatus: reportStatus || 'Approved',
+        isDuplicateCopy,
+        storedSignatories,
+        selectedSignatoryIds,
+        leaveBlankSignature,
+        technicianName,
+        pathologistName,
+        pathologistDegree,
+      });
+      setPreviewPdfState({ blob, filename });
+    } catch (err) {
+      console.error('Preview PDF error:', err);
+      const errMsg = isMr ? '❌ PDF दाखवताना अडचण आली.' : '❌ Failed to open PDF preview.';
+      setWaReportStatus(errMsg);
+      setDeliveryToast(errMsg);
+    } finally {
+      setIsExportingPdf(false);
+    }
+  };
+
+  const handleSharePdfWhatsApp = async (forceNativeShare = false) => {
+    if (isPrintBlockedByDue) {
+      setPendingPrintMode('all');
+      setShowUnpaidGateModal(true);
+      return;
+    }
+    try {
+      setIsExportingPdf(true);
+      const msgText = (waReportMessage || buildWhatsAppReportNotificationText(report, settings)).trim();
+      const targetMobile = waReportMobile.trim() || patient.contact || '';
+      const hasDirectPhone = Boolean(normalizeWhatsAppPhone(targetMobile));
       const { blob, filename } = await generateVectorPdfReport({
         report,
         settings,
@@ -762,40 +836,141 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
 
       const file = new File([blob], filename, { type: 'application/pdf' });
       const nav = navigator as any;
-      if (nav?.canShare && nav.canShare({ files: [file] }) && typeof nav.share === 'function') {
+      // Only use native Share sheet when explicitly requested or when no target phone number is given
+      if ((forceNativeShare || !hasDirectPhone) && nav?.canShare && nav.canShare({ files: [file] }) && typeof nav.share === 'function') {
         try {
           await nav.share({
             files: [file],
             title: `${capitalizeProperly(patient.fullName || 'Patient')} - Pathology Report`,
-            text,
+            text: msgText,
           });
+          logAuditEdit({
+            entityType: 'PatientReport',
+            entityId: report.patient.patientId,
+            field: 'WhatsApp Report PDF',
+            oldValue: reportStatus || 'Completed',
+            newValue: `PDF shared via Share sheet (${targetMobile || 'Manual'})`,
+            editedBy: settings.currentUser || 'Owner / Staff',
+            reason: 'PDF report shared via WhatsApp',
+          });
+          setWaReportStatus(isMr ? '✅ PDF रिपोर्ट Share केला!' : '✅ PDF report shared!');
           setDeliveryToast(isMr ? '✅ PDF रिपोर्ट Share केला!' : '✅ PDF report shared!');
           return;
         } catch {}
       }
 
       triggerBlobDownload(blob, filename);
-      try {
-        navigator.clipboard?.writeText(text);
-      } catch {}
+      void safeCopyText(msgText);
 
-      const digits = (patient.contact || '').replace(/\D/g, '');
-      const waUrl =
-        digits.length >= 10
-          ? `https://wa.me/91${digits.slice(-10)}?text=${encodeURIComponent(text)}`
-          : `https://wa.me/?text=${encodeURIComponent(text)}`;
+      const waUrl = buildReportWaHref(targetMobile, msgText);
       setWaShareLink(waUrl);
-      setWaShareMessage(text);
-      setDeliveryToast(
-        isMr
-          ? `✅ "${filename}" PDF डाउनलोड झाला! आता "Open WhatsApp Link" वर क्लिक करून चॅटमध्ये ही PDF फाईल Attach करा.`
-          : `✅ "${filename}" PDF downloaded! Click "Open WhatsApp Link" and attach the downloaded PDF in chat.`
-      );
+      setWaShareMessage(msgText);
+      logAuditEdit({
+        entityType: 'PatientReport',
+        entityId: report.patient.patientId,
+        field: 'WhatsApp Report PDF',
+        oldValue: reportStatus || 'Completed',
+        newValue: `PDF prepared & direct chat opened (${targetMobile || 'Manual'})`,
+        editedBy: settings.currentUser || 'Owner / Staff',
+        reason: 'PDF report prepared for direct WhatsApp number chat',
+      });
+      openWhatsAppAnchor(waUrl);
+      const hint = isMr
+        ? `✅ ${targetMobile} ची WhatsApp चॅट थेट उघडली व "${filename}" सेव्ह केले! चॅटमध्ये ही PDF फाईल जोडून Send दाबा.`
+        : `✅ Direct WhatsApp chat opened for ${targetMobile} and "${filename}" saved! Attach the PDF and tap Send.`;
+      setWaReportStatus(hint);
+      setDeliveryToast(hint);
     } catch (err) {
       console.error('WhatsApp PDF error:', err);
-      setDeliveryToast(isMr ? '❌ WhatsApp PDF तयार करताना अडचण आली.' : '❌ Failed to prepare PDF for WhatsApp.');
+      const errMsg = isMr ? '❌ WhatsApp PDF तयार करताना अडचण आली.' : '❌ Failed to prepare PDF for WhatsApp.';
+      setWaReportStatus(errMsg);
+      setDeliveryToast(errMsg);
     } finally {
       setIsExportingPdf(false);
+    }
+  };
+
+  const handleShareWordWhatsApp = async (forceNativeShare = false) => {
+    if (isPrintBlockedByDue) {
+      setPendingPrintMode('all');
+      setShowUnpaidGateModal(true);
+      return;
+    }
+    try {
+      setIsExportingDocx(true);
+      const msgText = (waReportMessage || buildWhatsAppReportNotificationText(report, settings)).trim();
+      const targetMobile = waReportMobile.trim() || patient.contact || '';
+      const hasDirectPhone = Boolean(normalizeWhatsAppPhone(targetMobile));
+      const { blob, filename } = await generateWordReportDocx({
+        report,
+        settings,
+        testMasters,
+        pages,
+        pageConfig,
+        reportStatus: reportStatus || 'Approved',
+        isDuplicateCopy,
+        storedSignatories,
+        selectedSignatoryIds,
+        leaveBlankSignature,
+        technicianName,
+        pathologistName,
+        pathologistDegree,
+      });
+
+      const file = new File([blob], filename, {
+        type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      });
+      const nav = navigator as any;
+      if ((forceNativeShare || !hasDirectPhone) && nav?.canShare && nav.canShare({ files: [file] }) && typeof nav.share === 'function') {
+        try {
+          await nav.share({
+            files: [file],
+            title: `${capitalizeProperly(patient.fullName || 'Patient')} - Pathology Report (Word)`,
+            text: msgText,
+          });
+          logAuditEdit({
+            entityType: 'PatientReport',
+            entityId: report.patient.patientId,
+            field: 'WhatsApp Report Word',
+            oldValue: reportStatus || 'Completed',
+            newValue: `Word (.docx) shared via Share sheet (${targetMobile || 'Manual'})`,
+            editedBy: settings.currentUser || 'Owner / Staff',
+            reason: 'Word report shared via WhatsApp',
+          });
+          setWaReportStatus(isMr ? '✅ Word (.docx) रिपोर्ट Share केला!' : '✅ Word report shared!');
+          setDeliveryToast(isMr ? '✅ Word (.docx) रिपोर्ट Share केला!' : '✅ Word report shared!');
+          return;
+        } catch {}
+      }
+
+      triggerBlobDownload(blob, filename);
+      void safeCopyText(msgText);
+
+      const waUrl = buildReportWaHref(targetMobile, msgText);
+      setWaShareLink(waUrl);
+      setWaShareMessage(msgText);
+      logAuditEdit({
+        entityType: 'PatientReport',
+        entityId: report.patient.patientId,
+        field: 'WhatsApp Report Word',
+        oldValue: reportStatus || 'Completed',
+        newValue: `Word (.docx) prepared & direct chat opened (${targetMobile || 'Manual'})`,
+        editedBy: settings.currentUser || 'Owner / Staff',
+        reason: 'Word report prepared for direct WhatsApp number chat',
+      });
+      openWhatsAppAnchor(waUrl);
+      const hint = isMr
+        ? `✅ ${targetMobile} ची WhatsApp चॅट थेट उघडली व "${filename}" सेव्ह केले! चॅटमध्ये ही Word फाईल जोडून Send दाबा.`
+        : `✅ Direct WhatsApp chat opened for ${targetMobile} and "${filename}" saved! Attach the Word file and tap Send.`;
+      setWaReportStatus(hint);
+      setDeliveryToast(hint);
+    } catch (err) {
+      console.error('WhatsApp Word error:', err);
+      const errMsg = isMr ? '❌ WhatsApp Word फाईल तयार करताना अडचण आली.' : '❌ Failed to prepare Word file for WhatsApp.';
+      setWaReportStatus(errMsg);
+      setDeliveryToast(errMsg);
+    } finally {
+      setIsExportingDocx(false);
     }
   };
 
@@ -1217,9 +1392,9 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
           </div>
         )}
 
-        {(deliveryToast || waShareLink || showPrintResetBat) && (
+        {(deliveryToast || showPrintResetBat) && (
           <div className="bg-[#DCFCE7] border border-emerald-400 text-[#166534] px-4 py-2.5 rounded-xl text-sm font-bold flex flex-wrap items-center justify-between gap-2">
-            <span>{deliveryToast || 'WhatsApp Full Report Ready'}</span>
+            <span>{deliveryToast || ''}</span>
             <div className="flex flex-wrap items-center gap-2">
               {showPrintResetBat && (
                 <button
@@ -1237,45 +1412,12 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
               )}
               <button
                 type="button"
-                onClick={handleSharePdfWhatsApp}
-                disabled={isExportingPdf}
-                className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-[#1D4ED8] hover:bg-blue-800 text-white rounded-lg text-sm font-bold cursor-pointer"
-              >
-                <MessageCircle className="w-4 h-4" />
-                <span>{isMr ? 'PDF डाउनलोड + WhatsApp वर पाठवा' : 'Send PDF on WhatsApp'}</span>
-              </button>
-              {waShareMessage && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    try {
-                      navigator.clipboard?.writeText(waShareMessage);
-                    } catch {}
-                    setDeliveryToast(isMr ? '✅ संपूर्ण रिपोर्ट मेसेज कॉपी केला!' : '✅ Full report text copied!');
-                  }}
-                  className="min-h-[40px] px-3.5 py-1.5 bg-[#17324D] hover:bg-[#102438] text-white rounded-lg text-sm font-bold cursor-pointer"
-                >
-                  Copy Full Report Text
-                </button>
-              )}
-              {waShareLink && (
-                <a
-                  href={waShareLink}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="min-h-[40px] inline-flex items-center px-4 py-1.5 bg-[#0F766E] hover:bg-[#115E59] text-white rounded-lg text-sm font-bold"
-                >
-                  Open WhatsApp Chat ↗
-                </a>
-              )}
-              <button
-                type="button"
                 onClick={() => {
                   setWaShareLink(null);
                   setDeliveryToast(null);
                   setShowPrintResetBat(false);
                 }}
-                className="min-h-[40px] px-2.5 text-[#166534] hover:text-black font-bold cursor-pointer"
+                className="min-h-[38px] px-2.5 text-[#166534] hover:text-black font-bold cursor-pointer"
               >
                 ✕
               </button>
@@ -3177,6 +3319,166 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
           <span>{isMr ? 'सर्व पेजेस प्रिंट करा (Ctrl+P)' : 'Print All Pages (Ctrl+P)'}</span>
         </button>
       </div>
+      {/* Report WhatsApp Share Modal: Mobile Input + Short Notification + 3 Separate Send Options */}
+      {showReportWaModal && (
+        <div className="no-print fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-lg w-full overflow-hidden text-[#263746] border border-[#D4DEE6] shadow-2xl">
+            <div className="bg-[#17324D] text-white p-4 flex items-center justify-between">
+              <h3 className="font-bold text-lg flex items-center gap-2">
+                <MessageCircle className="w-5 h-5" />
+                <span>{isMr ? 'WhatsApp वर रिपोर्ट पाठवा' : 'Send Report via WhatsApp'}</span>
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowReportWaModal(false)}
+                className="min-h-[38px] px-3 py-1 bg-[#B91C1C] rounded-lg text-white font-bold cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              <div>
+                <label className="text-[15px] font-bold block mb-1.5" htmlFor="report-wa-mobile">
+                  {isMr ? 'WhatsApp मोबाईल नंबर (बदलू शकता):' : 'Recipient WhatsApp Mobile:'}
+                </label>
+                <input
+                  id="report-wa-mobile"
+                  type="tel"
+                  value={waReportMobile}
+                  onChange={(e) => setWaReportMobile(e.target.value)}
+                  placeholder={isMr ? '10 अंकी मोबाईल नंबर टाका' : 'Enter 10-digit mobile number'}
+                  className="w-full min-h-[44px] px-3.5 py-2 border border-[#CBD5E1] rounded-xl text-base font-mono font-bold text-[#17324D]"
+                />
+                {patient.contact && waReportMobile.trim() !== patient.contact.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => setWaReportMobile(patient.contact || '')}
+                    className="mt-1 text-xs font-bold text-[#0F766E] underline cursor-pointer"
+                  >
+                    {isMr ? `मूळ नंबर परत ठेवा: ${patient.contact}` : `Reset to patient number: ${patient.contact}`}
+                  </button>
+                )}
+              </div>
+
+              <div>
+                <label className="text-sm font-bold block mb-1" htmlFor="report-wa-msg">
+                  {isMr ? 'प्रोफेशनल सूचना मेसेज (संपादित करू शकता):' : 'Notification Message (Editable):'}
+                </label>
+                <textarea
+                  id="report-wa-msg"
+                  rows={5}
+                  value={waReportMessage}
+                  onChange={(e) => setWaReportMessage(e.target.value)}
+                  className="w-full p-3 bg-[#F3F6F8] border border-[#CBD5E1] rounded-xl text-sm text-[#17324D] leading-relaxed focus:outline-none focus:ring-2 focus:ring-[#0F766E]"
+                />
+              </div>
+
+              <div className="bg-[#DCFCE7] p-3.5 rounded-xl border border-emerald-300 space-y-2.5">
+                <div className="text-xs font-bold text-[#166534]">
+                  {isMr
+                    ? 'हवा असलेला पर्याय एकेक करून निवडा (फक्त मेसेज / PDF / Word):'
+                    : 'Choose one option at a time:'}
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <button
+                    type="button"
+                    onClick={handleSendReportTextWhatsApp}
+                    className="min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3 py-2 bg-[#166534] hover:bg-emerald-800 text-white rounded-xl text-xs sm:text-sm font-bold cursor-pointer"
+                  >
+                    <MessageCircle className="w-4 h-4 shrink-0" />
+                    <span>{isMr ? 'फक्त मेसेज' : 'Text Only'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isExportingPdf}
+                    onClick={() => handleSharePdfWhatsApp(false)}
+                    className="min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3 py-2 bg-[#1D4ED8] hover:bg-blue-800 text-white rounded-xl text-xs sm:text-sm font-bold cursor-pointer disabled:opacity-60"
+                  >
+                    <FileText className="w-4 h-4 shrink-0" />
+                    <span>{isExportingPdf ? '...' : isMr ? 'PDF पाठवा' : 'Send PDF'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isExportingDocx}
+                    onClick={() => handleShareWordWhatsApp(false)}
+                    className="min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3 py-2 bg-[#0369A1] hover:bg-sky-800 text-white rounded-xl text-xs sm:text-sm font-bold cursor-pointer disabled:opacity-60"
+                  >
+                    <FileText className="w-4 h-4 shrink-0" />
+                    <span>{isExportingDocx ? '...' : isMr ? 'Word पाठवा' : 'Send Word'}</span>
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={isExportingPdf}
+                    onClick={handlePreviewReportPdf}
+                    className="min-h-[36px] px-3 py-1.5 bg-[#17324D] hover:bg-[#102438] text-white rounded-lg text-xs font-bold cursor-pointer disabled:opacity-60"
+                  >
+                    {isMr ? 'PDF पहा (डाउनलोडशिवाय)' : 'View PDF'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await safeCopyText(waReportMessage);
+                      setWaReportCopied(true);
+                      setTimeout(() => setWaReportCopied(false), 2000);
+                    }}
+                    className="min-h-[36px] px-3 py-1.5 bg-white border border-emerald-400 text-[#166534] rounded-lg text-xs font-bold cursor-pointer"
+                  >
+                    {waReportCopied ? (isMr ? '✓ कॉपी झाले!' : '✓ Copied!') : isMr ? 'मेसेज कॉपी करा' : 'Copy Message'}
+                  </button>
+                  <a
+                    href={buildReportWaHref(waReportMobile || patient.contact || '', waReportMessage)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="min-h-[36px] inline-flex items-center px-3 py-1.5 bg-[#0F766E] hover:bg-[#115E59] text-white rounded-lg text-xs font-bold"
+                  >
+                    {isMr ? 'थेट चॅट उघडा ↗' : 'Direct Chat ↗'}
+                  </a>
+                  <button
+                    type="button"
+                    disabled={isExportingPdf}
+                    onClick={() => handleSharePdfWhatsApp(true)}
+                    className="min-h-[36px] px-2.5 py-1.5 bg-white border border-slate-300 text-slate-700 rounded-lg text-[11px] font-bold cursor-pointer"
+                  >
+                    {isMr ? 'Share PDF (नंबर निवडा)' : 'Share PDF App'}
+                  </button>
+                </div>
+                <div className="text-[11px] text-[#14532D] leading-snug">
+                  {isMr
+                    ? 'टिप: "फक्त मेसेज", "PDF पाठवा" आणि "Word पाठवा" थेट या मोबाईल नंबरची WhatsApp चॅट उघडतात (नाव शोधावे लागत नाही).'
+                    : 'Tip: Text/PDF/Word open this exact number directly without searching contacts.'}
+                </div>
+              </div>
+
+              {waReportStatus && (
+                <div className="p-2.5 bg-[#F0FDF4] border border-emerald-300 text-[#166534] rounded-xl text-xs font-bold leading-snug">
+                  {waReportStatus}
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2.5 pt-2 border-t border-[#E9EEF2]">
+                <button
+                  type="button"
+                  onClick={() => setShowReportWaModal(false)}
+                  className="min-h-[42px] px-5 py-2 bg-[#F3F6F8] border border-[#CBD5E1] rounded-xl text-sm font-bold cursor-pointer"
+                >
+                  {isMr ? 'बंद करा' : 'Close'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+      <PdfPreviewModal
+        blob={previewPdfState?.blob || null}
+        filename={previewPdfState?.filename || 'report.pdf'}
+        title={isMr ? 'रिपोर्ट PDF प्रीव्ह्यू' : 'Report PDF Preview'}
+        isMr={isMr}
+        onClose={() => setPreviewPdfState(null)}
+      />
     </div>
   );
 };

@@ -1,5 +1,4 @@
 import React, { useState, useMemo, useEffect } from 'react';
-import * as XLSX from 'xlsx';
 import { PatientLabReport, DoctorProfile, LabSettings, DoctorPayment, DoctorStatementPrintRecord } from '../types/pathology';
 import { 
   getStoredDoctorPayments, 
@@ -14,8 +13,14 @@ import {
   reopenAccountMonthWithApproval,
   isDoctorNameSelf,
   formatLedgerDateDMY,
+  normalizeLedgerDate,
   doesDoctorNameMatch
 } from '../utils/storage';
+import {
+  buildDoctorMonthlySheetData,
+  buildDoctorMonthlyCSV,
+  exportDoctorExcelFile,
+} from '../utils/doctorExcelExport';
 import { 
   Stethoscope, 
   UserPlus, 
@@ -77,13 +82,95 @@ export const DoctorStatementModal: React.FC<DoctorStatementModalProps> = ({
     'monthly-statement' | 'date-wise-ledger' | 'patient-reference' | 'payment-history' | 'all-doctors-summary' | 'mom-comparison' | 'statement-history'
   >('monthly-statement');
 
-  // Filters: default to first non-self active doctor so real referred accounts open immediately
-  const pickDefaultDoctorId = (list: DoctorProfile[]) => {
-    const firstNonSelf = list.find((d) => d.id !== 'doc-self' && !isDoctorNameSelf(d.name));
-    return firstNonSelf?.id || list[0]?.id || 'doc-self';
+  // Deduplicate Self entries and surface any non-self referringDoctor found in saved reports
+  const effectiveDoctors = useMemo<DoctorProfile[]>(() => {
+    const list: DoctorProfile[] = [];
+    let hasSelf = false;
+    const canonicalSelf = doctors.find((d) => d.id === 'doc-self');
+    if (canonicalSelf) {
+      list.push(canonicalSelf);
+      hasSelf = true;
+    }
+    doctors.forEach((d) => {
+      if (d.id === 'doc-self') return;
+      if (isDoctorNameSelf(d.name)) {
+        if (!hasSelf) {
+          list.push(d);
+          hasSelf = true;
+        }
+        return;
+      }
+      if (!list.some((x) => x.id === d.id || doesDoctorNameMatch(x.name, d.name))) {
+        list.push(d);
+      }
+    });
+    // Ensure saved patients referring to a doctor not yet in Doctor Master stay visible
+    reports.forEach((r) => {
+      const refName = (r.patient?.referringDoctor || '').trim();
+      if (!refName || isDoctorNameSelf(refName)) return;
+      const alreadyMatched = list.some((d) => doesDoctorNameMatch(d.name, refName));
+      if (!alreadyMatched) {
+        list.push({
+          id: `doc-auto-${refName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
+          name: refName,
+          qualification: '',
+          clinicName: 'Auto from Saved Patients',
+          mobile: '',
+          address: '',
+          commissionPercentage: 0,
+          active: true,
+        });
+      }
+    });
+    if (!hasSelf) {
+      list.unshift({
+        id: 'doc-self',
+        name: 'Self',
+        qualification: 'Direct Walk-in',
+        clinicName: 'Lab Direct',
+        mobile: '',
+        address: '',
+        commissionPercentage: 0,
+        active: true,
+      });
+    }
+    return list;
+  }, [doctors, reports]);
+
+  // Filters: default to non-self doctor with most patients in selectedMonth (then all reports)
+  const pickDefaultDoctorId = (list: DoctorProfile[], monthKey: string) => {
+    const nonSelf = list.filter((d) => d.id !== 'doc-self' && !isDoctorNameSelf(d.name));
+    if (nonSelf.length === 0) return list[0]?.id || 'doc-self';
+    let bestInMonth: { id: string; count: number } | null = null;
+    let bestOverall: { id: string; count: number } | null = null;
+    nonSelf.forEach((d) => {
+      let monthCnt = 0;
+      let totalCnt = 0;
+      reports.forEach((r) => {
+        if (doesDoctorNameMatch(d.name, r.patient?.referringDoctor)) {
+          totalCnt += 1;
+          const rMonth = normalizeLedgerDate(r.patient?.reportDate || r.createdAt).slice(0, 7);
+          if (rMonth === monthKey) monthCnt += 1;
+        }
+      });
+      if (!bestInMonth || monthCnt > bestInMonth.count) {
+        bestInMonth = { id: d.id, count: monthCnt };
+      }
+      if (!bestOverall || totalCnt > bestOverall.count) {
+        bestOverall = { id: d.id, count: totalCnt };
+      }
+    });
+    if (bestInMonth && (bestInMonth as { id: string; count: number }).count > 0) {
+      return (bestInMonth as { id: string; count: number }).id;
+    }
+    if (bestOverall && (bestOverall as { id: string; count: number }).count > 0) {
+      return (bestOverall as { id: string; count: number }).id;
+    }
+    return nonSelf[0].id;
   };
-  const [selectedDoctorId, setSelectedDoctorId] = useState<string>(() => pickDefaultDoctorId(doctors));
+  const [selectedDoctorId, setSelectedDoctorId] = useState<string>(() => pickDefaultDoctorId(effectiveDoctors, currentMonthStr));
   const [selectedMonth, setSelectedMonth] = useState<string>(currentMonthStr);
+  const [patientListViewMode, setPatientListViewMode] = useState<'sheet' | 'detailed'>('sheet');
 
   // Doctor Payments & Statement Print History from Storage
   const [doctorPayments, setDoctorPayments] = useState<DoctorPayment[]>(getStoredDoctorPayments);
@@ -116,6 +203,7 @@ export const DoctorStatementModal: React.FC<DoctorStatementModalProps> = ({
   const [payError, setPayError] = useState<string | null>(null);
   const [confirmDeleteDocId, setConfirmDeleteDocId] = useState<string | null>(null);
   const [isEditingCommission, setIsEditingCommission] = useState(false);
+  const [editDoctorNameVal, setEditDoctorNameVal] = useState<string>('');
   const [editCommissionVal, setEditCommissionVal] = useState<number>(0);
 
   useEffect(() => {
@@ -127,18 +215,29 @@ export const DoctorStatementModal: React.FC<DoctorStatementModalProps> = ({
     setConfirmDeleteDocId(null);
     setPayError(null);
     setIsEditingCommission(false);
-    setPayDate(todayStr);
+    setPayDate(todayStr.startsWith(selectedMonth) ? todayStr : `${selectedMonth}-01`);
+    // When reopening, avoid staying stuck on an empty Self entry if a real doctor exists
+    const current = effectiveDoctors.find((d) => d.id === selectedDoctorId);
+    const currentIsSelf = !current || current.id === 'doc-self' || isDoctorNameSelf(current.name);
+    if (currentIsSelf) {
+      const smartId = pickDefaultDoctorId(effectiveDoctors, selectedMonth);
+      if (smartId && smartId !== selectedDoctorId) {
+        setSelectedDoctorId(smartId);
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, settings, todayStr]);
 
   useEffect(() => {
-    if (doctors.length > 0 && !doctors.some((d) => d.id === selectedDoctorId)) {
-      setSelectedDoctorId(pickDefaultDoctorId(doctors));
+    if (effectiveDoctors.length > 0 && !effectiveDoctors.some((d) => d.id === selectedDoctorId)) {
+      setSelectedDoctorId(pickDefaultDoctorId(effectiveDoctors, selectedMonth));
     }
-  }, [doctors, selectedDoctorId]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [effectiveDoctors, selectedDoctorId]);
 
   const currentDoctor = useMemo(() => {
-    return doctors.find((d) => d.id === selectedDoctorId) || doctors[0];
-  }, [doctors, selectedDoctorId]);
+    return effectiveDoctors.find((d) => d.id === selectedDoctorId) || effectiveDoctors[0];
+  }, [effectiveDoctors, selectedDoctorId]);
 
   // Compute monthly ledger with opening balance, valid charges, payments, and closing balance
   const ledger = useMemo(() => {
@@ -154,6 +253,35 @@ export const DoctorStatementModal: React.FC<DoctorStatementModalProps> = ({
     return computeDoctorMonthlyLedger(currentDoctor.name, selectedMonth, reports, doctorPayments);
   }, [currentDoctor, selectedMonth, reports, doctorPayments]);
 
+  // Exact photo-matched monthly sheet data (DATE | PATIENT NAME | TOTAL | BALANCE | FREE | DISCOUNT)
+  const monthlySheetData = useMemo(() => {
+    return buildDoctorMonthlySheetData(selectedMonth, ledger.monthEntries);
+  }, [selectedMonth, ledger.monthEntries]);
+
+  // Shared filtered payments list for selected doctor (fixes header count vs table mismatch)
+  const filteredDoctorPayments = useMemo(() => {
+    if (!currentDoctor) return [];
+    return doctorPayments.filter(
+      (p) => p.doctorId === currentDoctor.id || doesDoctorNameMatch(currentDoctor.name, p.doctorName)
+    );
+  }, [doctorPayments, currentDoctor]);
+
+  // If selected doctor has 0 patients in selectedMonth, find most recent month with saved patients
+  const latestPatientMonthHint = useMemo(() => {
+    if (!currentDoctor || monthlySheetData.rows.length > 0) return null;
+    const monthsMap = new Map<string, number>();
+    reports.forEach((r) => {
+      if (doesDoctorNameMatch(currentDoctor.name, r.patient?.referringDoctor)) {
+        const m = normalizeLedgerDate(r.patient?.reportDate || r.createdAt).slice(0, 7);
+        if (m && m !== selectedMonth) {
+          monthsMap.set(m, (monthsMap.get(m) || 0) + 1);
+        }
+      }
+    });
+    const sortedMonths = Array.from(monthsMap.entries()).sort((a, b) => b[0].localeCompare(a[0]));
+    return sortedMonths.length > 0 ? { month: sortedMonths[0][0], count: sortedMonths[0][1] } : null;
+  }, [currentDoctor, monthlySheetData.rows.length, reports, selectedMonth]);
+
   // Previous Month ledger for Comparison Report
   const prevMonthLedger = useMemo(() => {
     if (!currentDoctor) return { totalValidCharges: 0, totalPaymentsMade: 0, closingBalance: 0 };
@@ -162,7 +290,7 @@ export const DoctorStatementModal: React.FC<DoctorStatementModalProps> = ({
 
   // All doctors monthly summary
   const allDoctorsSummary = useMemo(() => {
-    return doctors.map((doc) => {
+    return effectiveDoctors.map((doc) => {
       const docLedger = computeDoctorMonthlyLedger(doc.name, selectedMonth, reports, doctorPayments);
       return {
         doctor: doc,
@@ -175,7 +303,7 @@ export const DoctorStatementModal: React.FC<DoctorStatementModalProps> = ({
         ).length,
       };
     });
-  }, [doctors, selectedMonth, reports, doctorPayments]);
+  }, [effectiveDoctors, selectedMonth, reports, doctorPayments]);
 
   if (!isOpen) return null;
 
@@ -276,152 +404,46 @@ export const DoctorStatementModal: React.FC<DoctorStatementModalProps> = ({
   };
 
   const handleExportCSV = () => {
-    const BOM = '\uFEFF';
-    let lines: string[] = [];
-
-    if (activeReportTab === 'all-doctors-summary') {
-      lines = [
-        `"${settings.labName} - All Doctors Monthly Summary (${selectedMonth})"`,
-        '',
-        '"Doctor Name","Clinic","Patient Count","Opening Balance","Valid Charges","Payments Made","Closing Balance"',
-        ...allDoctorsSummary.map((d) =>
-          `"${d.doctor.name}","${d.doctor.clinicName || '-'}",${d.patientCount},${d.openingBalance},${d.totalValidCharges},${d.totalPaymentsMade},${d.closingBalance}`
-        ),
-      ];
-    } else {
-      lines = [
-        `"${settings.labName} - Doctor Statement / Ledger"`,
-        `"Doctor: ${currentDoctor?.name || 'All'}"`,
-        `"Month: ${selectedMonth}"`,
-        `"Opening Balance: ₹${ledger.openingBalance}"`,
-        '',
-        '"Date","Particulars / Patient Reference","Bill No. / Ref","Bill Amount","Valid Charges (₹)","Paid to Doctor (₹)","Running Balance (₹)"',
-        ...ledger.monthEntries.map((e) =>
-          `"${e.date}","${e.patientName}","${e.billNumber}",${e.billAmount},${e.validCharge},${e.paidToDoctor},${e.balance}`
-        ),
-        '',
-        '"--- SUMMARY ---"',
-        `"Opening Balance",${ledger.openingBalance}`,
-        `"Total Valid Charges",${ledger.totalValidCharges}`,
-        `"Total Payments Made",${ledger.totalPaymentsMade}`,
-        `"Closing Balance",${ledger.closingBalance}`,
-      ];
-    }
-
-    const blob = new Blob([BOM + lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+    const csvContent = buildDoctorMonthlyCSV({
+      doctor: currentDoctor,
+      monthStr: selectedMonth,
+      ledger,
+      settings,
+      allDoctorsSummary,
+      includeAllDoctorsOnly: activeReportTab === 'all-doctors-summary',
+    });
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `Doctor_Statement_${(currentDoctor?.name || 'All').replace(/[^a-zA-Z0-9]/g, '_')}_${selectedMonth}.csv`;
+    a.download = `Doctor_Sheet_${(currentDoctor?.name || 'All').replace(/[^a-zA-Z0-9]/g, '_')}_${selectedMonth}.csv`;
     a.click();
     URL.revokeObjectURL(url);
-  };
-
-  // Native Print-Ready Excel (.xlsx) Export — 100% offline via xlsx
-  const handleExportExcel = () => {
-    const wb = XLSX.utils.book_new();
-    const isAllTab = activeReportTab === 'all-doctors-summary';
-    if (isAllTab) {
-      const aoa: Array<Array<string | number>> = [
-        [`${settings.labName} - All Doctors Monthly Summary`],
-        [`Month: ${selectedMonth}`, '', '', `Printed: ${formatLedgerDateDMY(todayStr)}`],
-        [],
-        ['Doctor Name', 'Clinic / Hospital', 'Rate (%)', 'Patients', 'Opening Balance (INR)', 'Charges (INR)', 'Paid (INR)', 'Closing Balance (INR)'],
-        ...allDoctorsSummary.map((d) => [
-          d.doctor.name,
-          d.doctor.clinicName || '-',
-          d.doctor.commissionPercentage ?? 0,
-          d.patientCount,
-          d.openingBalance,
-          d.totalValidCharges,
-          d.totalPaymentsMade,
-          d.closingBalance,
-        ]),
-        [],
-        [
-          'TOTAL',
-          '',
-          '',
-          allDoctorsSummary.reduce((s, d) => s + d.patientCount, 0),
-          allDoctorsSummary.reduce((s, d) => s + d.openingBalance, 0),
-          allDoctorsSummary.reduce((s, d) => s + d.totalValidCharges, 0),
-          allDoctorsSummary.reduce((s, d) => s + d.totalPaymentsMade, 0),
-          allDoctorsSummary.reduce((s, d) => s + d.closingBalance, 0),
-        ],
-      ];
-      const ws = XLSX.utils.aoa_to_sheet(aoa);
-      ws['!cols'] = [
-        { wch: 28 },
-        { wch: 22 },
-        { wch: 10 },
-        { wch: 10 },
-        { wch: 18 },
-        { wch: 16 },
-        { wch: 14 },
-        { wch: 18 },
-      ];
-      ws['!merges'] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: 7 } }];
-      (ws as Record<string, unknown>)['!pageSetup'] = { paperSize: 9, orientation: 'landscape', fitToWidth: 1, fitToHeight: 0 };
-      XLSX.utils.book_append_sheet(wb, ws, 'All Doctors');
-      XLSX.writeFile(wb, `All_Doctors_Summary_${selectedMonth}.xlsx`);
-    } else {
-      const docName = currentDoctor?.name || 'Doctor';
-      const rate = currentDoctor?.commissionPercentage ?? 0;
-      const aoa: Array<Array<string | number>> = [
-        [`${settings.labName} - Doctor Monthly Statement / Ledger`],
-        [`Doctor: ${docName}`, '', `Clinic: ${currentDoctor?.clinicName || '-'}`, '', `Rate: ${rate}%`, `Month: ${selectedMonth}`],
-        [`Printed On: ${formatLedgerDateDMY(todayStr)}`, '', '', '', `Opening Balance: INR ${ledger.openingBalance}`],
-        [],
-        ['Date', 'Particulars / Patient Reference', 'Bill / Ref No', 'Status', 'Bill Amount (INR)', 'Charges (INR)', 'Paid to Doctor (INR)', 'Running Balance (INR)'],
-        [
-          formatLedgerDateDMY(`${selectedMonth}-01`),
-          'Opening Balance Brought Forward',
-          'B/F',
-          '',
-          '',
-          '',
-          '',
-          ledger.openingBalance,
-        ],
-        ...ledger.monthEntries.map((e) => [
-          formatLedgerDateDMY(e.date),
-          e.patientName,
-          e.billNumber,
-          e.statusNote || '',
-          e.billAmount > 0 ? e.billAmount : '',
-          e.validCharge !== 0 ? e.validCharge : '',
-          e.paidToDoctor > 0 ? e.paidToDoctor : '',
-          e.balance,
-        ]),
-        [],
-        ['', 'SUMMARY (TOTALS)', '', '', '', ledger.totalValidCharges, ledger.totalPaymentsMade, ledger.closingBalance],
-        ['', 'Opening Balance (INR)', ledger.openingBalance],
-        ['', 'Total Charges / Adjustments (INR)', ledger.totalValidCharges],
-        ['', 'Total Payments Made (INR)', ledger.totalPaymentsMade],
-        ['', 'Closing Balance (INR)', ledger.closingBalance],
-      ];
-      const ws = XLSX.utils.aoa_to_sheet(aoa);
-      ws['!cols'] = [
-        { wch: 13 },
-        { wch: 32 },
-        { wch: 16 },
-        { wch: 13 },
-        { wch: 15 },
-        { wch: 14 },
-        { wch: 16 },
-        { wch: 18 },
-      ];
-      ws['!merges'] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: 7 } }];
-      (ws as Record<string, unknown>)['!pageSetup'] = { paperSize: 9, orientation: 'portrait', fitToWidth: 1, fitToHeight: 0 };
-      XLSX.utils.book_append_sheet(wb, ws, 'Doctor Ledger');
-      XLSX.writeFile(wb, `Doctor_Ledger_${docName.replace(/[^a-zA-Z0-9]/g, '_')}_${selectedMonth}.xlsx`);
-    }
     setPrintToast(
       isMr
-        ? 'Excel (.xlsx) फाइल तयार व डाउनलोड झाली — थेट प्रिंट किंवा WhatsApp करता येईल!'
-        : 'Excel (.xlsx) file downloaded — print-ready & shareable!'
+        ? 'CSV फाइल डाउनलोड झाली!'
+        : 'CSV file downloaded!'
     );
-    setTimeout(() => setPrintToast(null), 3500);
+    setTimeout(() => setPrintToast(null), 3000);
+  };
+
+  // Exact Photo-Matched Print-Ready Excel (.xlsx) Export with live =SUM formulas — 100% offline via xlsx
+  const handleExportExcel = () => {
+    const fileName = exportDoctorExcelFile({
+      doctor: currentDoctor,
+      monthStr: selectedMonth,
+      ledger,
+      settings,
+      allDoctorsSummary,
+      includeAllDoctorsOnly: activeReportTab === 'all-doctors-summary',
+      printedOnDMY: formatLedgerDateDMY(todayStr),
+    });
+    setPrintToast(
+      isMr
+        ? `Excel फाइल (${fileName}) तयार — शीट टॅब ${monthlySheetData.sheetTabName} व पूर्ण लेजर दोन्ही समाविष्ट!`
+        : `Excel (${fileName}) downloaded with ${monthlySheetData.sheetTabName} sheet & live formulas!`
+    );
+    setTimeout(() => setPrintToast(null), 4000);
   };
 
   return (
@@ -602,17 +624,25 @@ export const DoctorStatementModal: React.FC<DoctorStatementModalProps> = ({
                 }}
                 className="px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-bold text-slate-900 shadow-2xs"
               >
-                {doctors.map((d) => (
+                {effectiveDoctors.map((d) => (
                   <option key={d.id} value={d.id}>
-                    {d.name} {d.clinicName ? `(${d.clinicName})` : ''} {!isDoctorNameSelf(d.name) && d.id !== 'doc-self' ? `• ${d.commissionPercentage ?? 0}%` : ''}
+                    {d.name} {d.clinicName ? `(${d.clinicName})` : ''} • {d.commissionPercentage ?? 0}%
                   </option>
                 ))}
               </select>
 
-              {/* Inline Editable Commission % for Selected Non-Self Doctor */}
-              {currentDoctor && currentDoctor.id !== 'doc-self' && !isDoctorNameSelf(currentDoctor.name) && (
+              {/* Inline Editable Name & Commission % for ANY Doctor (including Self & 0% rates) */}
+              {currentDoctor && (
                 isEditingCommission ? (
-                  <div className="inline-flex items-center gap-1 bg-indigo-50 border border-indigo-300 px-2 py-0.5 rounded-lg">
+                  <div className="inline-flex flex-wrap items-center gap-1.5 bg-indigo-50 border border-indigo-300 px-2 py-1 rounded-lg">
+                    <span className="text-[11px] font-bold text-indigo-900">{isMr ? 'नाव:' : 'Name:'}</span>
+                    <input
+                      type="text"
+                      value={editDoctorNameVal}
+                      onChange={(e) => setEditDoctorNameVal(e.target.value)}
+                      className="w-40 px-1.5 py-0.5 bg-white border border-indigo-300 rounded font-bold text-xs text-slate-900"
+                      placeholder={isMr ? 'डॉक्टर नाव' : 'Doctor name'}
+                    />
                     <span className="text-[11px] font-bold text-indigo-900">{isMr ? 'कमिशन %:' : 'Rate %:'}</span>
                     <input
                       type="number"
@@ -621,20 +651,40 @@ export const DoctorStatementModal: React.FC<DoctorStatementModalProps> = ({
                       step={0.5}
                       value={editCommissionVal}
                       onChange={(e) => setEditCommissionVal(Math.min(100, Math.max(0, Number(e.target.value) || 0)))}
-                      className="w-14 px-1.5 py-0.5 bg-white border border-indigo-300 rounded font-mono font-bold text-xs text-indigo-900"
+                      className="w-16 px-1.5 py-0.5 bg-white border border-indigo-300 rounded font-mono font-bold text-xs text-indigo-900"
                     />
                     <button
                       type="button"
                       onClick={() => {
-                        if (onUpdateDoctor) {
-                          onUpdateDoctor(currentDoctor.id, { commissionPercentage: editCommissionVal });
+                        const cleanName = editDoctorNameVal.trim() || currentDoctor.name;
+                        if (currentDoctor.id.startsWith('doc-auto-')) {
+                          onAddDoctor({
+                            name: cleanName,
+                            qualification: currentDoctor.qualification || '',
+                            clinicName: '',
+                            mobile: currentDoctor.mobile || '',
+                            address: currentDoctor.address || '',
+                            commissionPercentage: editCommissionVal,
+                            active: true,
+                          });
+                        } else if (onUpdateDoctor) {
+                          onUpdateDoctor(currentDoctor.id, {
+                            name: cleanName,
+                            commissionPercentage: editCommissionVal,
+                          });
                         }
                         setIsEditingCommission(false);
+                        setPrintToast(
+                          isMr
+                            ? `डॉक्टर "${cleanName}" (${editCommissionVal}%) अद्ययावत केले!`
+                            : `Doctor "${cleanName}" (${editCommissionVal}%) updated!`
+                        );
+                        setTimeout(() => setPrintToast(null), 3000);
                       }}
                       className="p-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded cursor-pointer"
-                      title={isMr ? 'सेव्ह करा' : 'Save Rate'}
+                      title={isMr ? 'सेव्ह करा' : 'Save Name & Rate'}
                     >
-                      <Check className="w-3 h-3" />
+                      <Check className="w-3.5 h-3.5" />
                     </button>
                     <button
                       type="button"
@@ -647,8 +697,9 @@ export const DoctorStatementModal: React.FC<DoctorStatementModalProps> = ({
                 ) : (
                   <button
                     type="button"
-                    disabled={!onUpdateDoctor}
+                    disabled={!onUpdateDoctor && !currentDoctor.id.startsWith('doc-auto-')}
                     onClick={() => {
+                      setEditDoctorNameVal(currentDoctor.name);
                       setEditCommissionVal(currentDoctor.commissionPercentage ?? 0);
                       setIsEditingCommission(true);
                     }}
@@ -656,11 +707,11 @@ export const DoctorStatementModal: React.FC<DoctorStatementModalProps> = ({
                       (currentDoctor.commissionPercentage ?? 0) === 0
                         ? 'bg-amber-50 border-amber-300 text-amber-900 hover:bg-amber-100'
                         : 'bg-indigo-50 border-indigo-200 text-indigo-900 hover:bg-indigo-100'
-                    } ${onUpdateDoctor ? 'cursor-pointer' : 'cursor-default'}`}
-                    title={isMr ? 'या डॉक्टरची कमिशन टक्केवारी बदला' : 'Edit doctor commission %'}
+                    } ${onUpdateDoctor || currentDoctor.id.startsWith('doc-auto-') ? 'cursor-pointer' : 'cursor-default'}`}
+                    title={isMr ? 'डॉक्टरचे नाव किंवा कमिशन % एडिट करा (0% असले तरीही)' : 'Edit doctor name or commission % (including 0%)'}
                   >
                     <Pencil className="w-3 h-3" />
-                    <span>{currentDoctor.commissionPercentage ?? 0}%</span>
+                    <span>{isMr ? `एडिट (${currentDoctor.commissionPercentage ?? 0}%)` : `Edit (${currentDoctor.commissionPercentage ?? 0}%)`}</span>
                   </button>
                 )
               )}
@@ -670,7 +721,7 @@ export const DoctorStatementModal: React.FC<DoctorStatementModalProps> = ({
                 type="month"
                 value={selectedMonth}
                 onChange={(e) => setSelectedMonth(e.target.value)}
-                className="px-2 py-1 bg-white border border-slate-300 rounded-lg text-xs font-bold font-mono"
+                className="min-w-[145px] px-2 py-1 bg-white border border-slate-300 rounded-lg text-xs font-bold font-mono"
               />
 
               <button
@@ -685,6 +736,7 @@ export const DoctorStatementModal: React.FC<DoctorStatementModalProps> = ({
               {onDeleteDoctor &&
                 currentDoctor &&
                 currentDoctor.id !== 'doc-self' &&
+                !currentDoctor.id.startsWith('doc-auto-') &&
                 !isDoctorNameSelf(currentDoctor.name) && (
                   confirmDeleteDocId === currentDoctor.id ? (
                     <div className="flex items-center gap-1 bg-rose-50 border border-rose-300 px-2 py-0.5 rounded-lg">
@@ -755,6 +807,7 @@ export const DoctorStatementModal: React.FC<DoctorStatementModalProps> = ({
                 type="button"
                 disabled={isMonthClosed}
                 onClick={() => {
+                  setPayDate(todayStr.startsWith(selectedMonth) ? todayStr : `${selectedMonth}-01`);
                   setPayAmount(ledger.closingBalance > 0 ? ledger.closingBalance : '');
                   setShowPayModal(true);
                 }}
@@ -1197,7 +1250,7 @@ export const DoctorStatementModal: React.FC<DoctorStatementModalProps> = ({
                       <th className="py-2 px-2.5 text-right">{isMr ? 'देय मानधन (₹)' : 'Charges (₹)'}</th>
                       <th className="py-2 px-2.5 text-right">{isMr ? 'दिलेले पेमेंट (₹)' : 'Paid (₹)'}</th>
                       <th className="py-2 px-2.5 text-right">{isMr ? 'अंतिम बाकी (₹)' : 'Closing (₹)'}</th>
-                      {onDeleteDoctor && <th className="py-2 px-2.5 text-center">{isMr ? 'कृती' : 'Action'}</th>}
+                      <th className="py-2 px-2.5 text-center">{isMr ? 'कृती' : 'Action'}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -1205,9 +1258,18 @@ export const DoctorStatementModal: React.FC<DoctorStatementModalProps> = ({
                       const canDelete =
                         Boolean(onDeleteDoctor) &&
                         item.doctor.id !== 'doc-self' &&
+                        !item.doctor.id.startsWith('doc-auto-') &&
                         !isDoctorNameSelf(item.doctor.name);
                       return (
-                        <tr key={item.doctor.id} className="hover:bg-slate-50 transition">
+                        <tr
+                          key={item.doctor.id}
+                          onClick={() => {
+                            setSelectedDoctorId(item.doctor.id);
+                            setActiveReportTab('patient-reference');
+                          }}
+                          className="hover:bg-indigo-50/60 transition cursor-pointer"
+                          title={isMr ? 'या डॉक्टरचे रुग्ण व हिशोब पाहण्यासाठी क्लिक करा' : 'Click to open doctor patient list & sheet'}
+                        >
                           <td className="py-2 px-2.5 font-bold text-slate-900">{item.doctor.name}</td>
                           <td className="py-2 px-2.5 text-slate-600">{item.doctor.clinicName || '-'}</td>
                           <td className="py-2 px-2.5 text-center font-mono font-bold text-sky-800">{item.patientCount}</td>
@@ -1217,15 +1279,29 @@ export const DoctorStatementModal: React.FC<DoctorStatementModalProps> = ({
                           <td className={`py-2 px-2.5 text-right font-mono font-black ${item.closingBalance > 0 ? 'text-rose-600' : 'text-emerald-700'}`}>
                             ₹{item.closingBalance}
                           </td>
-                          {onDeleteDoctor && (
-                            <td className="py-2 px-2.5 text-center">
-                              {canDelete ? (
+                          <td className="py-2 px-2.5 text-center" onClick={(ev) => ev.stopPropagation()}>
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedDoctorId(item.doctor.id);
+                                  setEditDoctorNameVal(item.doctor.name);
+                                  setEditCommissionVal(item.doctor.commissionPercentage ?? 0);
+                                  setIsEditingCommission(true);
+                                  setActiveReportTab('patient-reference');
+                                }}
+                                className="p-1 text-indigo-600 hover:bg-indigo-50 rounded cursor-pointer"
+                                title={isMr ? 'नाव किंवा कमिशन % एडिट करा' : 'Edit name or commission %'}
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                              </button>
+                              {canDelete && (
                                 confirmDeleteDocId === item.doctor.id ? (
                                   <div className="inline-flex items-center gap-1 bg-rose-50 border border-rose-300 px-1.5 py-0.5 rounded">
                                     <button
                                       type="button"
                                       onClick={() => {
-                                        onDeleteDoctor(item.doctor.id);
+                                        onDeleteDoctor!(item.doctor.id);
                                         setConfirmDeleteDocId(null);
                                       }}
                                       className="text-[11px] font-black text-rose-700 cursor-pointer"
@@ -1250,11 +1326,9 @@ export const DoctorStatementModal: React.FC<DoctorStatementModalProps> = ({
                                     <Trash2 className="w-3.5 h-3.5" />
                                   </button>
                                 )
-                              ) : (
-                                <span className="text-[10px] text-slate-400">-</span>
                               )}
-                            </td>
-                          )}
+                            </div>
+                          </td>
                         </tr>
                       );
                     })}
@@ -1320,7 +1394,7 @@ export const DoctorStatementModal: React.FC<DoctorStatementModalProps> = ({
                   {currentDoctor?.name} • {isMr ? 'डॉक्टर पेमेंट नोंदी' : 'Doctor Payments History'}
                 </span>
                 <span className="text-[10px] text-slate-500 font-mono">
-                  {doctorPayments.filter((p) => p.doctorId === currentDoctor?.id).length} {isMr ? 'नोंदी' : 'records'}
+                  {filteredDoctorPayments.length} {isMr ? 'नोंदी' : 'records'}
                 </span>
               </div>
 
@@ -1336,20 +1410,18 @@ export const DoctorStatementModal: React.FC<DoctorStatementModalProps> = ({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {doctorPayments
-                      .filter((p) => p.doctorId === currentDoctor?.id || (currentDoctor ? doesDoctorNameMatch(currentDoctor.name, p.doctorName) : false))
-                      .map((p) => (
-                        <tr key={p.id} className="hover:bg-slate-50">
-                          <td className="py-2 px-2.5 font-mono text-slate-600">{formatLedgerDateDMY(p.paymentDate)}</td>
-                          <td className="py-2 px-2.5 font-bold text-slate-800">{p.entryType && p.entryType !== 'Payment' ? p.entryType : p.paymentMode}</td>
-                          <td className="py-2 px-2.5 font-mono text-[11px] text-slate-600">{p.transactionId || p.reference || '-'}</td>
-                          <td className="py-2 px-2.5 text-slate-600">{p.remarks || '-'}</td>
-                          <td className={`py-2 px-2.5 text-right font-mono font-black ${p.entryType === 'Direct Deduction' ? 'text-rose-700' : 'text-emerald-700'}`}>
-                            {p.entryType === 'Direct Deduction' ? `-₹${p.amount}` : `₹${p.amount}`}
-                          </td>
-                        </tr>
-                      ))}
-                    {doctorPayments.filter((p) => p.doctorId === currentDoctor?.id || (currentDoctor ? doesDoctorNameMatch(currentDoctor.name, p.doctorName) : false)).length === 0 && (
+                    {filteredDoctorPayments.map((p) => (
+                      <tr key={p.id} className="hover:bg-slate-50">
+                        <td className="py-2 px-2.5 font-mono text-slate-600">{formatLedgerDateDMY(p.paymentDate)}</td>
+                        <td className="py-2 px-2.5 font-bold text-slate-800">{p.entryType && p.entryType !== 'Payment' ? p.entryType : p.paymentMode}</td>
+                        <td className="py-2 px-2.5 font-mono text-[11px] text-slate-600">{p.transactionId || p.reference || '-'}</td>
+                        <td className="py-2 px-2.5 text-slate-600">{p.remarks || '-'}</td>
+                        <td className={`py-2 px-2.5 text-right font-mono font-black ${p.entryType === 'Direct Deduction' ? 'text-rose-700' : 'text-emerald-700'}`}>
+                          {p.entryType === 'Direct Deduction' ? `-₹${p.amount}` : `₹${p.amount}`}
+                        </td>
+                      </tr>
+                    ))}
+                    {filteredDoctorPayments.length === 0 && (
                       <tr>
                         <td colSpan={5} className="py-6 text-center text-slate-400 text-xs">
                           {isMr ? 'या डॉक्टरसाठी अद्याप कोणतीही पेमेंट नोंद नाही.' : 'No payment records found for this doctor.'}
@@ -1362,68 +1434,177 @@ export const DoctorStatementModal: React.FC<DoctorStatementModalProps> = ({
             </div>
           )}
 
-          {/* VIEW 5: PATIENT REFERENCE LIST */}
+          {/* VIEW 5: PATIENT REFERENCE LIST — EXACT PHOTO-MATCHED EXCEL SHEET VIEW + DETAILED TOGGLE */}
           {activeReportTab === 'patient-reference' && (
             <div className="bg-white rounded-xl border border-slate-200 overflow-hidden shadow-xs">
-              <div className="p-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between text-xs font-bold">
+              <div className="p-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs font-bold">
                 <span className="uppercase text-slate-800 tracking-wider">
-                  {currentDoctor?.name} • {isMr ? 'रुग्ण संदर्भ यादी' : 'Patient Reference List'} ({selectedMonth})
+                  {currentDoctor?.name} • {monthlySheetData.rangeLabel}
                 </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setPatientListViewMode('sheet')}
+                    className={`px-2 py-0.5 rounded text-[11px] font-bold cursor-pointer border ${
+                      patientListViewMode === 'sheet'
+                        ? 'bg-teal-700 text-white border-teal-700'
+                        : 'bg-white text-slate-700 border-slate-300'
+                    }`}
+                  >
+                    {isMr ? 'Excel शीट फॉरमॅट' : 'Excel Sheet'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPatientListViewMode('detailed')}
+                    className={`px-2 py-0.5 rounded text-[11px] font-bold cursor-pointer border ${
+                      patientListViewMode === 'detailed'
+                        ? 'bg-indigo-600 text-white border-indigo-600'
+                        : 'bg-white text-slate-700 border-slate-300'
+                    }`}
+                  >
+                    {isMr ? 'सविस्तर बिल' : 'Detailed'}
+                  </button>
+                </div>
               </div>
-              <div className="overflow-x-auto max-h-80 overflow-y-auto">
-                <table className="w-full text-left text-xs border-collapse">
-                  <thead>
-                    <tr className="border-b border-slate-200 text-[10px] font-bold text-slate-500 uppercase bg-slate-100/70">
-                      <th className="py-2 px-2.5">{isMr ? 'तारीख' : 'Date'}</th>
-                      <th className="py-2 px-2.5">{isMr ? 'रुग्ण नाव' : 'Patient Name'}</th>
-                      <th className="py-2 px-2.5">{isMr ? 'बिल क्र.' : 'Bill No'}</th>
-                      <th className="py-2 px-2.5">{isMr ? 'स्थिती' : 'Status'}</th>
-                      <th className="py-2 px-2.5 text-right">{isMr ? 'एकूण बिल (₹)' : 'Bill (₹)'}</th>
-                      <th className="py-2 px-2.5 text-right">{isMr ? 'देय मानधन (₹)' : 'Charge (₹)'}</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {(() => {
-                      const patientRows = ledger.monthEntries.filter(
-                        (e) => e.entryKind === 'patient' || (!e.entryKind && !e.patientName.startsWith('['))
-                      );
-                      if (patientRows.length === 0) {
-                        return (
+
+              {patientListViewMode === 'sheet' ? (
+                <div className="p-3 space-y-3">
+                  <div className="overflow-x-auto border border-slate-300 rounded-lg">
+                    <table className="w-full text-left text-xs border-collapse font-mono">
+                      <thead>
+                        <tr className="bg-slate-100 border-b border-slate-300 text-[11px] font-black text-slate-900">
+                          <th colSpan={6} className="py-1.5 px-3 tracking-wide">
+                            {monthlySheetData.rangeLabel}
+                          </th>
+                        </tr>
+                        <tr className="bg-slate-50 border-b-2 border-slate-400 text-[11px] font-black text-slate-800 uppercase">
+                          <th className="py-2 px-2.5 text-center w-14 border-r border-slate-200">DATE</th>
+                          <th className="py-2 px-2.5 border-r border-slate-200">PATIENT NAME</th>
+                          <th className="py-2 px-2.5 text-right w-24 border-r border-slate-200">TOTAL</th>
+                          <th className="py-2 px-2.5 text-right w-24 border-r border-slate-200">BALANCE</th>
+                          <th className="py-2 px-2.5 text-right w-24 border-r border-slate-200">FREE</th>
+                          <th className="py-2 px-2.5 text-right w-24">DISCOUNT</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-200">
+                        {monthlySheetData.rows.length === 0 ? (
                           <tr>
-                            <td colSpan={6} className="py-6 text-center text-slate-400 text-xs">
-                              {isMr
-                                ? `${selectedMonth} मध्ये या डॉक्टरचे कोणतेही रुग्ण आढळले नाहीत.`
-                                : `No referred patients found for this doctor in ${selectedMonth}.`}
+                            <td colSpan={6} className="py-6 px-3 text-center text-slate-500 font-sans text-xs space-y-2">
+                              <div>
+                                {isMr
+                                  ? `${selectedMonth} मध्ये या डॉक्टरचे कोणतेही रुग्ण आढळले नाहीत.`
+                                  : `No referred patients found for this doctor in ${selectedMonth}.`}
+                              </div>
+                              {latestPatientMonthHint && (
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedMonth(latestPatientMonthHint.month)}
+                                  className="px-3 py-1 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg text-[11px] font-bold cursor-pointer"
+                                >
+                                  {isMr
+                                    ? `${latestPatientMonthHint.month} मधील ${latestPatientMonthHint.count} रुग्ण पहा`
+                                    : `View ${latestPatientMonthHint.count} patient(s) in ${latestPatientMonthHint.month}`}
+                                </button>
+                              )}
                             </td>
                           </tr>
-                        );
-                      }
-                      return patientRows.map((e, idx) => (
-                        <tr key={idx} className="hover:bg-slate-50">
-                          <td className="py-2 px-2.5 font-mono text-slate-600 whitespace-nowrap">{formatLedgerDateDMY(e.date)}</td>
-                          <td className="py-2 px-2.5 font-bold text-slate-900">{e.patientName}</td>
-                          <td className="py-2 px-2.5 font-mono text-sky-700">{e.billNumber}</td>
-                          <td className="py-2 px-2.5 text-[10px]">
-                            <span className={`px-1.5 py-0.5 rounded font-bold ${
-                              e.statusNote === 'Unpaid due'
-                                ? 'bg-amber-100 text-amber-900'
-                                : e.statusNote === '0% rate'
-                                ? 'bg-slate-100 text-slate-700'
-                                : e.statusNote === 'Cancelled'
-                                ? 'bg-rose-100 text-rose-800'
-                                : 'bg-emerald-50 text-emerald-800'
-                            }`}>
-                              {e.statusNote || 'OK'}
-                            </span>
-                          </td>
-                          <td className="py-2 px-2.5 text-right font-mono text-slate-700">₹{e.billAmount}</td>
-                          <td className="py-2 px-2.5 text-right font-mono font-bold text-indigo-700">₹{e.validCharge}</td>
+                        ) : (
+                          monthlySheetData.rows.map((r, idx) => (
+                            <tr key={idx} className="hover:bg-slate-50">
+                              <td className="py-1.5 px-2.5 text-center font-bold text-slate-700 border-r border-slate-200">{r.day}</td>
+                              <td className="py-1.5 px-2.5 font-sans font-bold text-slate-900 border-r border-slate-200">{r.patientName}</td>
+                              <td className="py-1.5 px-2.5 text-right font-bold text-slate-900 border-r border-slate-200">{r.total > 0 ? r.total : ''}</td>
+                              <td className="py-1.5 px-2.5 text-right font-bold text-amber-800 border-r border-slate-200">{r.balance > 0 ? r.balance : ''}</td>
+                              <td className="py-1.5 px-2.5 text-right font-bold text-sky-800 border-r border-slate-200">{r.free > 0 ? r.free : ''}</td>
+                              <td className="py-1.5 px-2.5 text-right font-bold text-purple-800">{r.discount > 0 ? r.discount : ''}</td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                      <tfoot>
+                        <tr className="bg-slate-100 border-t-2 border-slate-800 font-black text-slate-950">
+                          <td className="py-2 px-2.5 border-r border-slate-200"></td>
+                          <td className="py-2 px-2.5 font-sans uppercase border-r border-slate-200">TOTAL</td>
+                          <td className="py-2 px-2.5 text-right border-r border-slate-200">{monthlySheetData.totalSum}</td>
+                          <td className="py-2 px-2.5 text-right text-amber-900 border-r border-slate-200">{monthlySheetData.balanceSum}</td>
+                          <td className="py-2 px-2.5 text-right text-sky-900 border-r border-slate-200">{monthlySheetData.freeSum}</td>
+                          <td className="py-2 px-2.5 text-right text-purple-900">{monthlySheetData.discountSum}</td>
                         </tr>
-                      ));
-                    })()}
-                  </tbody>
-                </table>
-              </div>
+                      </tfoot>
+                    </table>
+                  </div>
+
+                  {/* Exact Bottom Calculation Summary matching user Excel photo */}
+                  <div className="bg-slate-50 border border-slate-300 rounded-lg p-3 font-mono text-xs space-y-1">
+                    <div className="text-slate-800 font-bold">
+                      TOTAL = {monthlySheetData.totalSum} - {monthlySheetData.balanceSum} = {monthlySheetData.netPayForDoctor}
+                    </div>
+                    <div className="text-sm font-black text-emerald-800 border-b border-slate-200 pb-2">
+                      TOTAL = {monthlySheetData.netPayForDoctor} PAY FOR DOCTOR
+                    </div>
+                    <div className="pt-1 space-y-0.5 text-[11px] font-bold">
+                      <div className="text-amber-900">TOTAL BALANCE = {monthlySheetData.balanceSum}</div>
+                      <div className="text-sky-900">TOTAL FREE = {monthlySheetData.freeSum}</div>
+                      <div className="text-purple-900">TOTAL DISCOUNT = {monthlySheetData.discountSum}</div>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="overflow-x-auto max-h-80 overflow-y-auto">
+                  <table className="w-full text-left text-xs border-collapse">
+                    <thead>
+                      <tr className="border-b border-slate-200 text-[10px] font-bold text-slate-500 uppercase bg-slate-100/70">
+                        <th className="py-2 px-2.5">{isMr ? 'तारीख' : 'Date'}</th>
+                        <th className="py-2 px-2.5">{isMr ? 'रुग्ण नाव' : 'Patient Name'}</th>
+                        <th className="py-2 px-2.5">{isMr ? 'बिल क्र.' : 'Bill No'}</th>
+                        <th className="py-2 px-2.5">{isMr ? 'स्थिती' : 'Status'}</th>
+                        <th className="py-2 px-2.5 text-right">{isMr ? 'एकूण बिल (₹)' : 'Bill (₹)'}</th>
+                        <th className="py-2 px-2.5 text-right">{isMr ? 'देय मानधन (₹)' : 'Charge (₹)'}</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {(() => {
+                        const patientRows = ledger.monthEntries.filter(
+                          (e) => e.entryKind === 'patient' || (!e.entryKind && !e.patientName.startsWith('['))
+                        );
+                        if (patientRows.length === 0) {
+                          return (
+                            <tr>
+                              <td colSpan={6} className="py-6 text-center text-slate-400 text-xs">
+                                {isMr
+                                  ? `${selectedMonth} मध्ये या डॉक्टरचे कोणतेही रुग्ण आढळले नाहीत.`
+                                  : `No referred patients found for this doctor in ${selectedMonth}.`}
+                              </td>
+                            </tr>
+                          );
+                        }
+                        return patientRows.map((e, idx) => (
+                          <tr key={idx} className="hover:bg-slate-50">
+                            <td className="py-2 px-2.5 font-mono text-slate-600 whitespace-nowrap">{formatLedgerDateDMY(e.date)}</td>
+                            <td className="py-2 px-2.5 font-bold text-slate-900">{e.patientName}</td>
+                            <td className="py-2 px-2.5 font-mono text-sky-700">{e.billNumber}</td>
+                            <td className="py-2 px-2.5 text-[10px]">
+                              <span className={`px-1.5 py-0.5 rounded font-bold ${
+                                e.statusNote === 'Unpaid due'
+                                  ? 'bg-amber-100 text-amber-900'
+                                  : e.statusNote === '0% rate'
+                                  ? 'bg-slate-100 text-slate-700'
+                                  : e.statusNote === 'Cancelled'
+                                  ? 'bg-rose-100 text-rose-800'
+                                  : 'bg-emerald-50 text-emerald-800'
+                              }`}>
+                                {e.statusNote || 'OK'}
+                              </span>
+                            </td>
+                            <td className="py-2 px-2.5 text-right font-mono text-slate-700">₹{e.billAmount}</td>
+                            <td className="py-2 px-2.5 text-right font-mono font-bold text-indigo-700">₹{e.validCharge}</td>
+                          </tr>
+                        ));
+                      })()}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
           )}
 

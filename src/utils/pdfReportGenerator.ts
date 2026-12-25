@@ -165,6 +165,35 @@ export function getPrintFlagSymbol(
   return null;
 }
 
+export function buildWhatsAppReportNotificationText(
+  report: PatientLabReport,
+  settings: LabSettings
+): string {
+  const { patient } = report;
+  const cleanName = capitalizeProperly(patient.fullName || 'Patient');
+  const labName = String(settings.labName || 'Pathology Laboratory').trim();
+  const dateStr = formatDisplayDate(
+    patient.reportDate || patient.sampleCollectionDate || '',
+    settings.dateFormat || 'DD-MM-YYYY'
+  );
+  const lines = [
+    `नमस्कार ${cleanName},`,
+    '',
+    `${labName} मधून आपला तपासणी रिपोर्ट (PID #${patient.patientId || '-'}, दिनांक ${dateStr}) तयार झाला आहे.`,
+    'कृपया सोबत जोडलेला रिपोर्ट तपासून घ्यावा किंवा लॅबमधून त्याची हार्ड कॉपी कलेक्ट करून घ्यावी.',
+    settings.phone ? `संपर्क: ${settings.phone}` : '',
+    '',
+    'धन्यवाद,',
+    labName,
+  ];
+  return lines
+    .filter((l, idx, arr) => !(l === '' && arr[idx - 1] === ''))
+    .filter((l) => l !== '' || true)
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 export function buildWhatsAppReportText(
   report: PatientLabReport,
   settings: LabSettings,

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Calculator, FlaskConical, Copy, Check, Delete, RotateCcw } from 'lucide-react';
+import { safeCopyText } from '../utils/safeClipboard';
 
 interface CalculatorPanelProps {
   language: 'mr' | 'en';
@@ -232,13 +233,9 @@ export const CalculatorPanel: React.FC<CalculatorPanelProps> = ({ language }) =>
   }, [applyOperator, applyPercent, backspace, calculateEquals, clearEntry, inputDigit, inputDot, mode]);
 
   const copyValue = (key: string, value: string) => {
-    try {
-      navigator.clipboard?.writeText(value);
-      setCopiedKey(key);
-      window.setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 1200);
-    } catch {
-      // clipboard optional offline
-    }
+    void safeCopyText(value);
+    setCopiedKey(key);
+    window.setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 1200);
   };
 
   // ================= 2. LAB ANALYZER CALCULATED PARAMETERS STATE =================
