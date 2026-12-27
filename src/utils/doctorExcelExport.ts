@@ -17,6 +17,8 @@ export interface DoctorLedgerEntryLike {
   discountAmount?: number;
   netPayable?: number;
   paidAmount?: number;
+  doctorCollectedAmount?: number;
+  overpaymentAmount?: number;
   isCancelled?: boolean;
 }
 
@@ -44,6 +46,9 @@ export interface DoctorMonthlySheetSummary {
   freeSum: number;
   discountSum: number;
   netPayForDoctor: number; // totalSum - balanceSum
+  doctorCollectedSum: number;
+  overpaymentSum: number;
+  netCommissionSum: number;
 }
 
 export interface AllDoctorsSummaryItemLike {
@@ -165,6 +170,15 @@ export function buildDoctorMonthlySheetData(
   const freeSum = round2(rows.reduce((s, r) => s + r.free, 0));
   const discountSum = round2(rows.reduce((s, r) => s + r.discount, 0));
   const netPayForDoctor = round2(totalSum - balanceSum);
+  const doctorCollectedSum = round2(
+    sorted.reduce((s, e) => s + Math.max(0, Number(e.doctorCollectedAmount) || 0), 0)
+  );
+  const overpaymentSum = round2(
+    sorted.reduce((s, e) => s + Math.max(0, Number(e.overpaymentAmount) || 0), 0)
+  );
+  const netCommissionSum = round2(
+    sorted.reduce((s, e) => s + (Number(e.validCharge) || 0), 0)
+  );
 
   return {
     monthStr: (monthStr || '').trim().slice(0, 7),
@@ -176,6 +190,9 @@ export function buildDoctorMonthlySheetData(
     freeSum,
     discountSum,
     netPayForDoctor,
+    doctorCollectedSum,
+    overpaymentSum,
+    netCommissionSum,
   };
 }
 
@@ -297,7 +314,23 @@ function buildPhotoMatchedWorksheet(
   });
   setCell(calcRow5, 2, { t: 'n', f: `F${totExcelRow}`, v: sheet.discountSum });
 
-  ws['!ref'] = XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: calcRow5, c: 5 } });
+  // Clean reconciliation note rows below the exact photo block
+  let lastRowIdx = calcRow5;
+  if (sheet.doctorCollectedSum > 0) {
+    lastRowIdx += 2;
+    setCell(lastRowIdx, 1, { t: 's', v: `DOCTOR COLLECTED DIRECTLY = ${sheet.doctorCollectedSum}` });
+    setCell(lastRowIdx, 2, { t: 'n', v: sheet.doctorCollectedSum });
+  }
+  if (sheet.overpaymentSum > 0) {
+    lastRowIdx += 1;
+    setCell(lastRowIdx, 1, { t: 's', v: `OVERPAYMENT (EXTRA / REFUND) = ${sheet.overpaymentSum}` });
+    setCell(lastRowIdx, 2, { t: 'n', v: sheet.overpaymentSum });
+  }
+  lastRowIdx += 1;
+  setCell(lastRowIdx, 1, { t: 's', v: `NET COMMISSION PAYABLE = ${sheet.netCommissionSum}` });
+  setCell(lastRowIdx, 2, { t: 'n', v: sheet.netCommissionSum });
+
+  ws['!ref'] = XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: lastRowIdx, c: 5 } });
   ws['!cols'] = [
     { wch: 10 }, // DATE
     { wch: 34 }, // PATIENT NAME
@@ -508,6 +541,13 @@ export function buildDoctorMonthlyCSV(params: {
     ['', esc(`TOTAL BALANCE = ${sheet.balanceSum}`)].join(','),
     ['', esc(`TOTAL FREE = ${sheet.freeSum}`)].join(','),
     ['', esc(`TOTAL DISCOUNT = ${sheet.discountSum}`)].join(','),
+    ...(sheet.doctorCollectedSum > 0
+      ? [['', esc(`DOCTOR COLLECTED DIRECTLY = ${sheet.doctorCollectedSum}`)].join(',')]
+      : []),
+    ...(sheet.overpaymentSum > 0
+      ? [['', esc(`OVERPAYMENT (EXTRA / REFUND) = ${sheet.overpaymentSum}`)].join(',')]
+      : []),
+    ['', esc(`NET COMMISSION PAYABLE = ${sheet.netCommissionSum}`)].join(','),
     '',
     esc('--- COMMISSION & PAYMENT LEDGER ---'),
     ['Opening Balance', 'Valid Charges', 'Payments Made', 'Closing Balance'].map(esc).join(','),

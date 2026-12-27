@@ -20,7 +20,7 @@ const MONTH_FOLDERS = [
   '12_December',
 ];
 
-function buildLazyDateArchivePath(rootDir, dateStr, filename) {
+function buildLazyDateArchivePath(rootDir, dateStr, filename, categoryFolder) {
   const cleanDate = /^\d{4}-\d{2}-\d{2}$/.test(String(dateStr || '').trim())
     ? String(dateStr).trim()
     : new Date().toISOString().slice(0, 10);
@@ -28,11 +28,16 @@ function buildLazyDateArchivePath(rootDir, dateStr, filename) {
   const mIdx = Math.max(0, Math.min(11, parseInt(cleanDate.slice(5, 7), 10) - 1 || 0));
   const monthFolder = MONTH_FOLDERS[mIdx];
   const safeName = String(filename || 'PathoLab_Document.bin').replace(/[<>:"/\\|?*\x00-\x1F]+/g, '_');
-  const dirPath = path.join(rootDir, year, monthFolder, cleanDate);
+  const safeCategory =
+    categoryFolder === 'Reports' || categoryFolder === 'Bills' ? categoryFolder : '';
+  const segments = safeCategory
+    ? [safeCategory, year, monthFolder, cleanDate]
+    : [year, monthFolder, cleanDate];
+  const dirPath = path.join(rootDir, ...segments);
   return {
     dirPath,
     filePath: path.join(dirPath, safeName),
-    relativePath: path.join(year, monthFolder, cleanDate, safeName),
+    relativePath: path.join(...segments, safeName),
   };
 }
 
@@ -1120,14 +1125,40 @@ ipcMain.handle('patholab:print-to-pdf', async (_event, options = {}) => {
   }
 });
 
-ipcMain.handle('patholab:select-archive-folder', async () => {
+ipcMain.handle('patholab:list-drives', async () => {
+  try {
+    if (process.platform === 'win32') {
+      const drives = [];
+      for (let code = 67; code <= 90; code++) {
+        const letter = `${String.fromCharCode(code)}:`;
+        const root = `${letter}\\`;
+        try {
+          if (fs.existsSync(root)) drives.push(letter);
+        } catch {
+          // skip unreadable optical/network drives
+        }
+      }
+      return { ok: true, drives };
+    }
+    return { ok: true, drives: [] };
+  } catch {
+    return { ok: false, drives: [] };
+  }
+});
+
+ipcMain.handle('patholab:select-archive-folder', async (_event, defaultPath) => {
   if (!mainWindow || mainWindow.isDestroyed()) {
     return { canceled: true };
   }
-  const res = await dialog.showOpenDialog(mainWindow, {
-    title: 'Select PathoLab Pro Auto-Save Root Archive Folder',
+  const cleanDefault = String(defaultPath || '').trim();
+  const options = {
+    title: 'Select PathoLab Pro Auto-Save Archive Folder',
     properties: ['openDirectory', 'createDirectory'],
-  });
+  };
+  if (cleanDefault && fs.existsSync(cleanDefault)) {
+    options.defaultPath = cleanDefault;
+  }
+  const res = await dialog.showOpenDialog(mainWindow, options);
   if (res.canceled || !res.filePaths || res.filePaths.length === 0) {
     return { canceled: true };
   }
@@ -1143,7 +1174,12 @@ ipcMain.handle('patholab:save-document-atomic', async (_event, payload = {}) => 
     if (!bytes || (bytes.length || bytes.byteLength || 0) === 0) {
       return { ok: false, error: 'EMPTY_DOCUMENT_BYTES' };
     }
-    const { filePath, relativePath } = buildLazyDateArchivePath(rootDir, payload?.dateStr, payload?.filename);
+    const { filePath, relativePath } = buildLazyDateArchivePath(
+      rootDir,
+      payload?.dateStr,
+      payload?.filename,
+      payload?.categoryFolder
+    );
     const result = writeFileAtomicSafe(filePath, Buffer.from(bytes));
     return { ...result, relativePath, rootFolder: rootDir };
   } catch (err) {

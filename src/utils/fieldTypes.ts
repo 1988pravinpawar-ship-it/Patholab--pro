@@ -425,48 +425,164 @@ export function findPreviousResultForParameter(
   return null;
 }
 
+export type CbcDiffRole =
+  | 'neut'
+  | 'lymph5'
+  | 'eos'
+  | 'mono'
+  | 'baso'
+  | 'lymph3'
+  | 'mid3'
+  | 'gran3';
+
+/**
+ * Identify whether a result row is a 5-part or 3-part CBC Differential Count percentage field.
+ * Explicitly excludes absolute counts (ANC/ALC/AEC/AMC/ABC).
+ */
+export function classifyCbcDiffRole(
+  item: Pick<TestResultValue, 'testId' | 'testName'>
+): CbcDiffRole | null {
+  const id = (item.testId || '').toLowerCase();
+  const name = (item.testName || '').toLowerCase();
+  const combined = `${id} ${name}`;
+  if (
+    combined.includes('anc') ||
+    combined.includes('alc') ||
+    combined.includes('aec') ||
+    combined.includes('amc') ||
+    combined.includes('abc') ||
+    combined.includes('absolute')
+  ) {
+    return null;
+  }
+  // Check 3-part first so "lymph%" is not confused with 5-part "lympho"
+  if (combined.includes('lymph%') || combined.includes('cbc-3part-lymph')) return 'lymph3';
+  if (combined.includes('mid%') || combined.includes('cbc-3part-mid')) return 'mid3';
+  if (combined.includes('gran%') || combined.includes('cbc-3part-gran')) return 'gran3';
+
+  if (combined.includes('neutro') || combined.includes('cbc-neut')) return 'neut';
+  if (combined.includes('lympho') || combined.includes('cbc-lymph')) return 'lymph5';
+  if (combined.includes('eosino') || combined.includes('cbc-eos')) return 'eos';
+  if (combined.includes('mono') || combined.includes('cbc-mono')) return 'mono';
+  if (combined.includes('baso') || combined.includes('cbc-baso')) return 'baso';
+  return null;
+}
+
+/**
+ * Auto-calculate Eosinophils = 100 - (Neutrophils + Lymphocytes + Monocytes).
+ * Basophils is intentionally excluded from auto-calculation so when Basophils
+ * needs to be entered, the operator manually adjusts the differential total to 100%.
+ * Runs ONLY when the edited row is Neutrophils, Lymphocytes, or Monocytes,
+ * so direct manual edits to Eosinophils or Basophils are never overwritten.
+ */
+export function autoCalculateCbcEosinophils(
+  results: TestResultValue[],
+  editedIndex: number,
+  testMasters?: TestParameter[],
+  _gender?: 'Male' | 'Female' | 'Other',
+  _ageYears?: number
+): TestResultValue[] {
+  const editedRow = results[editedIndex];
+  if (!editedRow) return results;
+  const role = classifyCbcDiffRole(editedRow);
+  if (role !== 'neut' && role !== 'lymph5' && role !== 'mono') {
+    return results;
+  }
+
+  const findIndexByRole = (target: CbcDiffRole) =>
+    results.findIndex((r) => classifyCbcDiffRole(r) === target);
+
+  const parseNumAt = (idx: number): number | null => {
+    if (idx < 0) return null;
+    const raw = (results[idx]?.result || '').trim();
+    if (!raw || raw === '-') return null;
+    const num = parseFloat(raw.replace(/,/g, ''));
+    return isNaN(num) ? null : num;
+  };
+
+  const eosIdx = findIndexByRole('eos');
+  if (eosIdx < 0) return results;
+
+  const neut = parseNumAt(findIndexByRole('neut'));
+  const lymph = parseNumAt(findIndexByRole('lymph5'));
+  const mono = parseNumAt(findIndexByRole('mono'));
+
+  if (neut === null || lymph === null || mono === null) {
+    return results;
+  }
+  if (neut < 0 || lymph < 0 || mono < 0) {
+    return results;
+  }
+
+  const enteredSum = Math.round((neut + lymph + mono) * 10) / 10;
+  const computedEos = Math.round((100 - enteredSum) * 10) / 10;
+
+  const eosRow = results[eosIdx];
+  const eosMaster = testMasters?.find((m) => m.id === eosRow.testId);
+  const minNormal = eosMaster?.minNormal ?? 1;
+  const maxNormal = eosMaster?.maxNormal ?? 6;
+
+  let nextStatus: TestResultValue['status'] = 'normal';
+  let warning: string | undefined = undefined;
+  if (computedEos < 0) {
+    nextStatus = 'critical';
+    warning = `N+L+M ची बेरीज ${enteredSum}% आहे (१००% पेक्षा जास्त)! इओसिनोफिल्स ऋण (${computedEos}%) झाले आहे — कृपया आकडे तपासा.`;
+  } else if (computedEos > maxNormal) {
+    nextStatus = 'high';
+  } else if (computedEos < minNormal) {
+    nextStatus = 'low';
+  }
+
+  const next = [...results];
+  next[eosIdx] = {
+    ...eosRow,
+    result: String(computedEos),
+    numericResult: computedEos,
+    status: nextStatus,
+    calculationWarning: warning,
+  };
+  return next;
+}
+
 /**
  * Validate Differential Count sum in CBC
  * Supports 5-part (Neutrophils + Lymphocytes + Eosinophils + Monocytes + Basophils)
  * and 3-part (Lymph% + Mid% + Gran%) separately without mixing.
- * STRICT RULE: Differential sum MUST equal exactly 100% (NO 98-102% tolerance).
+ * STRICT RULE: Differential sum MUST equal exactly 100% (NO 98-102% tolerance)
+ * and no component may be negative.
  */
 export function validateCbcDifferentialCount(results: TestResultValue[]): {
   isDifferentialPresent: boolean;
   mode?: '5-part' | '3-part' | 'mixed';
   totalPercentage: number;
   isExact100: boolean;
+  hasNegativeValue: boolean;
+  filledCount: number;
+  shouldBlockFinalization: boolean;
   warning?: string;
 } {
-  const getVal = (patterns: string[]): number | null => {
-    const found = results.find((r) => {
-      const id = (r.testId || '').toLowerCase();
-      const name = (r.testName || '').toLowerCase();
-      const combined = `${id} ${name}`;
-      if (combined.includes('anc') || combined.includes('alc') || combined.includes('aec') || combined.includes('amc') || combined.includes('abc') || combined.includes('absolute')) {
-        return false;
-      }
-      return patterns.some((p) => combined.includes(p));
-    });
+  const getValByRole = (targetRole: CbcDiffRole): number | null => {
+    const found = results.find((r) => classifyCbcDiffRole(r) === targetRole);
     if (!found || !found.result || found.result.trim() === '' || found.result.trim() === '-') return null;
     const num = parseFloat(found.result.replace(/,/g, ''));
     return isNaN(num) ? null : num;
   };
 
   // 5-part components
-  const neut = getVal(['neutro', 'cbc-neut']);
-  const lymph5 = getVal(['lympho', 'cbc-lymph']);
-  const eosino = getVal(['eosino', 'cbc-eos']);
-  const mono = getVal(['mono', 'cbc-mono']);
-  const baso = getVal(['baso', 'cbc-baso']);
+  const neut = getValByRole('neut');
+  const lymph5 = getValByRole('lymph5');
+  const eosino = getValByRole('eos');
+  const mono = getValByRole('mono');
+  const baso = getValByRole('baso');
 
   // 3-part components (strictly separate from 5-part)
-  const lymph3 = getVal(['lymph%', 'cbc-3part-lymph']);
-  const mid3 = getVal(['mid%', 'cbc-3part-mid']);
-  const gran3 = getVal(['gran%', 'cbc-3part-gran']);
+  const lymph3 = getValByRole('lymph3');
+  const mid3 = getValByRole('mid3');
+  const gran3 = getValByRole('gran3');
 
   const fivePartVals = [neut, lymph5, eosino, mono, baso].filter((v) => v !== null) as number[];
   const threePartVals = [lymph3, mid3, gran3].filter((v) => v !== null) as number[];
+  const hasNegative = [...fivePartVals, ...threePartVals].some((v) => v < 0);
 
   if (fivePartVals.length >= 2 && threePartVals.length >= 2) {
     return {
@@ -474,32 +590,114 @@ export function validateCbcDifferentialCount(results: TestResultValue[]): {
       mode: 'mixed',
       totalPercentage: 0,
       isExact100: false,
+      hasNegativeValue: hasNegative,
+      filledCount: fivePartVals.length + threePartVals.length,
+      shouldBlockFinalization: true,
       warning: '३-पार्ट (Lymph%/Mid%/Gran%) आणि ५-पार्ट (Neut/Lymph/Eos/Mono/Baso) डिफरेंशियल एकाच वेळी मिसळले आहेत — कृपया एकच योग्य पद्धत वापरा.',
     };
   }
 
-  if (threePartVals.length === 3) {
+  if (threePartVals.length > 0 && fivePartVals.length === 0) {
     const sum3 = threePartVals.reduce((s, v) => s + v, 0);
     const rounded3 = Math.round(sum3 * 10) / 10;
-    if (rounded3 !== 100) {
+    if (hasNegative) {
       return {
         isDifferentialPresent: true,
         mode: '3-part',
         totalPercentage: rounded3,
         isExact100: false,
-        warning: `३-पार्ट डिफरेंशियल बेरीज ${rounded3}% आहे — १००% असणे आवश्यक आहे.`,
+        hasNegativeValue: true,
+        filledCount: threePartVals.length,
+        shouldBlockFinalization: true,
+        warning: `३-पार्ट डिफरेंशियलमध्ये ऋण (-) मूल्य आढळले आहे — कृपया दुरुस्त करा (एकूण बेरीज ${rounded3}%).`,
       };
     }
-    return { isDifferentialPresent: true, mode: '3-part', totalPercentage: rounded3, isExact100: true };
+    if (rounded3 > 100 || (threePartVals.length === 3 && rounded3 !== 100)) {
+      return {
+        isDifferentialPresent: true,
+        mode: '3-part',
+        totalPercentage: rounded3,
+        isExact100: false,
+        hasNegativeValue: false,
+        filledCount: threePartVals.length,
+        shouldBlockFinalization: true,
+        warning: `३-पार्ट डिफरेंशियल बेरीज ${rounded3}% आहे — ती तंतोतंत १००% असणे आवश्यक आहे.`,
+      };
+    }
+    if (threePartVals.length < 3) {
+      return {
+        isDifferentialPresent: false,
+        mode: '3-part',
+        totalPercentage: rounded3,
+        isExact100: true,
+        hasNegativeValue: false,
+        filledCount: threePartVals.length,
+        shouldBlockFinalization: false,
+      };
+    }
+    return {
+      isDifferentialPresent: true,
+      mode: '3-part',
+      totalPercentage: rounded3,
+      isExact100: true,
+      hasNegativeValue: false,
+      filledCount: threePartVals.length,
+      shouldBlockFinalization: false,
+    };
   }
 
-  const countNonNull5 = [neut, lymph5, eosino, mono, baso].filter((v) => v !== null).length;
-  if (countNonNull5 < 3) {
-    return { isDifferentialPresent: false, totalPercentage: 0, isExact100: true };
-  }
-
+  const countNonNull5 = fivePartVals.length;
   const sum5 = (neut || 0) + (lymph5 || 0) + (eosino || 0) + (mono || 0) + (baso || 0);
   const rounded5 = Math.round(sum5 * 10) / 10;
+
+  if (countNonNull5 === 0) {
+    return {
+      isDifferentialPresent: false,
+      totalPercentage: 0,
+      isExact100: true,
+      hasNegativeValue: false,
+      filledCount: 0,
+      shouldBlockFinalization: false,
+    };
+  }
+
+  if (hasNegative) {
+    return {
+      isDifferentialPresent: true,
+      mode: '5-part',
+      totalPercentage: rounded5,
+      isExact100: false,
+      hasNegativeValue: true,
+      filledCount: countNonNull5,
+      shouldBlockFinalization: true,
+      warning: `डिफरेंशियल काउंटमध्ये ऋण (-) मूल्य आहे (बेरीज ${rounded5}%). कृपया १००% च्या आत वैध आकडे टाका — सेव्ह/प्रिंट लॉक आहे.`,
+    };
+  }
+
+  if (rounded5 > 100) {
+    return {
+      isDifferentialPresent: true,
+      mode: '5-part',
+      totalPercentage: rounded5,
+      isExact100: false,
+      hasNegativeValue: false,
+      filledCount: countNonNull5,
+      shouldBlockFinalization: true,
+      warning: `डिफरेंशियल पेशींची बेरीज ${rounded5}% झाली आहे (१००% पेक्षा जास्त)! १००% होईपर्यंत सेव्ह/प्रिंट लॉक आहे.`,
+    };
+  }
+
+  if (countNonNull5 < 3) {
+    return {
+      isDifferentialPresent: false,
+      mode: '5-part',
+      totalPercentage: rounded5,
+      isExact100: true,
+      hasNegativeValue: false,
+      filledCount: countNonNull5,
+      shouldBlockFinalization: false,
+    };
+  }
 
   if (rounded5 !== 100) {
     return {
@@ -507,11 +705,22 @@ export function validateCbcDifferentialCount(results: TestResultValue[]): {
       mode: '5-part',
       totalPercentage: rounded5,
       isExact100: false,
-      warning: `डिफरेंशियल पेशींची बेरीज ${rounded5}% आहे — ती तंतोतंत १००% असणे आवश्यक आहे (९८–१०२% सवलत बंद आहे).`,
+      hasNegativeValue: false,
+      filledCount: countNonNull5,
+      shouldBlockFinalization: true,
+      warning: `डिफरेंशियल पेशींची बेरीज ${rounded5}% आहे — ती तंतोतंत १००% असणे आवश्यक आहे. १००% होईपर्यंत सेव्ह/प्रिंट लॉक आहे.`,
     };
   }
 
-  return { isDifferentialPresent: true, mode: '5-part', totalPercentage: rounded5, isExact100: true };
+  return {
+    isDifferentialPresent: true,
+    mode: '5-part',
+    totalPercentage: rounded5,
+    isExact100: true,
+    hasNegativeValue: false,
+    filledCount: countNonNull5,
+    shouldBlockFinalization: false,
+  };
 }
 
 /**

@@ -32,6 +32,11 @@ import {
 import { parsePatientAgeYears } from './calculator';
 import { PaginatedReportPage } from './reportPagination';
 import {
+  DEFAULT_MEDICO_LEGAL_DISCLAIMER,
+  isPageInterpretationsCombined,
+  resolveProfileInterpretation,
+} from './profileInterpretations';
+import {
   drawCanvasBarcode,
   getHematologySubSectionHeading,
   getPrintFlagSymbol,
@@ -40,6 +45,7 @@ import {
 } from './pdfReportGenerator';
 import { getBillShortTestName, getDisplayTestName } from './testDisplay';
 import { capitalizeProperly } from './textFormatting';
+import { formatNumericUhid } from './uhidHelper';
 import { buildPatientDocumentFilename } from './documentFilename';
 import {
   computeBillAutoScale,
@@ -55,6 +61,29 @@ import {
   getStoredBarcodeConfig,
   renderCode128PngDataUrl,
 } from './barcodeEngine';
+import {
+  isTargetBlackAndWhite,
+  resolveUnifiedDocumentLayoutMm,
+} from './unifiedDocumentLayout';
+import { loadDigitalLetterhead } from './letterheadStorage';
+
+function getImageRatioSafe(dataUrl?: string): Promise<number> {
+  if (!dataUrl || typeof Image === 'undefined') return Promise.resolve(3.5);
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      const w = img.naturalWidth || img.width || 350;
+      const h = img.naturalHeight || img.height || 100;
+      resolve(Math.max(0.3, Math.min(12, w / Math.max(1, h))));
+    };
+    img.onerror = () => resolve(3.5);
+    img.src = dataUrl;
+  });
+}
+
+function getDocxImageType(dataUrl: string): 'png' | 'jpg' {
+  return dataUrl.startsWith('data:image/png') ? 'png' : 'jpg';
+}
 
 function mapDocxFont(fontFamily?: PrintPageSettings['fontFamily']): string {
   switch (fontFamily) {
@@ -166,8 +195,30 @@ export async function generateWordReportDocx(
   const isLandscape = pageConfig.orientation === 'Landscape';
   const pageWidthMm = isA5 ? (isLandscape ? 210 : 148) : isLandscape ? 297 : 210;
   const pageHeightMm = isA5 ? (isLandscape ? 148 : 210) : isLandscape ? 210 : 297;
-  const pal = getPrintPalette(pageConfig.printColorMode);
+  const uWordLayout = resolveUnifiedDocumentLayoutMm({
+    target: 'word',
+    unified: settings.unifiedPrintControl,
+    pageConfig,
+  });
+  const wordIsBw = settings.unifiedPrintControl
+    ? isTargetBlackAndWhite(settings.unifiedPrintControl, 'word') ||
+      isTargetBlackAndWhite(settings.unifiedPrintControl, 'report')
+    : pageConfig.printColorMode !== 'color';
+  const pal = getPrintPalette(wordIsBw ? 'bw' : 'color');
   const hColor = (c: string) => c.replace('#', '').toUpperCase();
+  const reportLh = typeof document !== 'undefined' ? await loadDigitalLetterhead('report') : null;
+  const lhHeaderImgBytes =
+    reportLh?.mode === 'images' && reportLh.headerImageDataUrl
+      ? dataUrlToUint8Array(reportLh.headerImageDataUrl)
+      : null;
+  const lhHeaderImgRatio = lhHeaderImgBytes
+    ? await getImageRatioSafe(reportLh!.headerImageDataUrl)
+    : 4;
+  const lhLogoBytes =
+    reportLh?.logoDataUrl ? dataUrlToUint8Array(reportLh.logoDataUrl) : null;
+  const lhLogoRatio = lhLogoBytes
+    ? await getImageRatioSafe(reportLh!.logoDataUrl)
+    : 1;
 
   // Pre-resolve independent static Report Payment QR (NO amount lock)
   let staticReportQrBytes: Uint8Array | null = null;
@@ -293,7 +344,105 @@ export async function generateWordReportDocx(
       children.push(new Paragraph({ pageBreakBefore: true, spacing: { after: 0 }, children: [] }));
     }
 
-    if (pageConfig.showLabHeader) {
+    if (reportLh?.mode === 'preprinted') {
+      children.push(
+        new Paragraph({
+          spacing: { before: 0, after: Math.round(uWordLayout.headerHeightMm * 56.7) },
+          children: [],
+        })
+      );
+    } else if (reportLh?.mode === 'images' && lhHeaderImgBytes && reportLh.headerImageDataUrl) {
+      const targetHpx = Math.round(Math.max(36, Math.min(200, (reportLh.headerImageHeightMm || uWordLayout.headerHeightMm) * 3.78)));
+      const maxWpx = Math.round((pageWidthMm - uWordLayout.marginLeftMm - uWordLayout.marginRightMm) * 3.78);
+      const drawWpx = Math.min(maxWpx, Math.round(targetHpx * lhHeaderImgRatio));
+      const drawHpx = Math.max(24, Math.round(drawWpx / lhHeaderImgRatio));
+      children.push(
+        new Paragraph({
+          alignment: AlignmentType.CENTER,
+          spacing: { after: 80 },
+          border:
+            pageConfig.showHeaderDivider === false
+              ? undefined
+              : { bottom: { style: BorderStyle.SINGLE, size: 12, color: hColor(pal.accentBorder) } },
+          children: [
+            new ImageRun({
+              type: getDocxImageType(reportLh.headerImageDataUrl),
+              data: lhHeaderImgBytes,
+              transformation: { width: drawWpx, height: drawHpx },
+            }),
+          ],
+        })
+      );
+    } else if (reportLh?.mode === 'manual' && reportLh.headerLines.some((l) => l.text.trim())) {
+      const validLines = reportLh.headerLines.filter((l) => l.text.trim());
+      if (lhLogoBytes && reportLh.logoDataUrl) {
+        const lhPx = Math.round(Math.max(24, Math.min(120, (reportLh.logoHeightMm || 16) * 3.78)));
+        const lwPx = Math.round(lhPx * lhLogoRatio);
+        children.push(
+          new Paragraph({
+            alignment:
+              reportLh.logoPosition === 'center'
+                ? AlignmentType.CENTER
+                : reportLh.logoPosition === 'right'
+                ? AlignmentType.RIGHT
+                : AlignmentType.LEFT,
+            spacing: { after: 30 },
+            children: [
+              new ImageRun({
+                type: getDocxImageType(reportLh.logoDataUrl),
+                data: lhLogoBytes,
+                transformation: { width: lwPx, height: lhPx },
+              }),
+            ],
+          })
+        );
+      }
+      validLines.forEach((ln, li) => {
+        const isLastLine = li === validLines.length - 1;
+        children.push(
+          new Paragraph({
+            alignment:
+              ln.align === 'center'
+                ? AlignmentType.CENTER
+                : ln.align === 'right'
+                ? AlignmentType.RIGHT
+                : AlignmentType.LEFT,
+            spacing: { after: isLastLine ? 90 : 24, line: lineSpacingDocx },
+            border:
+              isLastLine && pageConfig.showHeaderDivider !== false
+                ? { bottom: { style: BorderStyle.SINGLE, size: 12, color: hColor(pal.accentBorder) } }
+                : undefined,
+            children: [
+              new TextRun({
+                text: ln.text,
+                bold: Boolean(ln.bold),
+                italics: Boolean(ln.italic),
+                size: Math.max(12, Math.round((ln.fontSizePt || 10) * 2)),
+                color: wordIsBw && reportLh.colorMode !== 'color' ? '000000' : hColor(ln.color || '#0F172A'),
+                font: ln.fontFamily?.split(',')[0]?.replace(/['"]/g, '').trim() || fontName,
+              }),
+            ],
+          })
+        );
+      });
+    } else if (pageConfig.showLabHeader) {
+      if (lhLogoBytes && reportLh?.logoDataUrl) {
+        const lhPx = Math.round(Math.max(24, Math.min(110, (reportLh.logoHeightMm || 16) * 3.78)));
+        const lwPx = Math.round(lhPx * lhLogoRatio);
+        children.push(
+          new Paragraph({
+            alignment: reportLh.logoPosition === 'right' ? AlignmentType.RIGHT : AlignmentType.LEFT,
+            spacing: { after: 20 },
+            children: [
+              new ImageRun({
+                type: getDocxImageType(reportLh.logoDataUrl),
+                data: lhLogoBytes,
+                transformation: { width: lwPx, height: lhPx },
+              }),
+            ],
+          })
+        );
+      }
       children.push(
         new Paragraph({
           alignment: AlignmentType.LEFT,
@@ -416,6 +565,13 @@ export async function generateWordReportDocx(
                     children: [
                       makeRun('Patient ID: ', { bold: false, color: '000000' }),
                       makeRun(`#${patient.patientId || '1'}`, { bold: true, color: '000000' }),
+                      ...(formatNumericUhid(patient.uhid)
+                        ? [
+                            makeRun('  |  ', { bold: false, color: '64748B' }),
+                            makeRun('UHID: ', { bold: false, color: '000000' }),
+                            makeRun(formatNumericUhid(patient.uhid), { bold: true, color: '000000' }),
+                          ]
+                        : []),
                     ],
                   }),
                   ...(showBcInPatientArea && isBelowDoctorBc
@@ -726,6 +882,194 @@ export async function generateWordReportDocx(
           })
         );
       }
+
+      // Per-profile clinical interpretation on last page showing this profile
+      const isLastPageForCat = !resolvedPages.some(
+        (otherPg) =>
+          otherPg.pageNumber > pg.pageNumber &&
+          otherPg.profiles.some((p) => p.category === grp.category)
+      );
+      if (isLastPageForCat) {
+        const interp = resolveProfileInterpretation(
+          grp.category,
+          settings,
+          report.profileInterpretationOverrides
+        );
+        const combineThisPage = isPageInterpretationsCombined(
+          pg.pageNumber,
+          report.profileInterpretationOverrides
+        );
+        if (interp.enabled && interp.text.trim()) {
+          if (combineThisPage) {
+            if (interp.method) {
+              tableRows.push(
+                new TableRow({
+                  cantSplit: true,
+                  children: [
+                    new TableCell({
+                      columnSpan: 4,
+                      borders: {
+                        top: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+                        bottom: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+                        left: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+                        right: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+                      },
+                      margins: { top: 8, bottom: 20, left: 48, right: 48 },
+                      children: [
+                        new Paragraph({
+                          spacing: { before: 0, after: 0 },
+                          children: [
+                            makeRun(`Method: ${interp.method}`, {
+                              italics: true,
+                              size: 11,
+                              color: '94A3B8',
+                            }),
+                          ],
+                        }),
+                      ],
+                    }),
+                  ],
+                })
+              );
+            }
+          } else {
+            tableRows.push(
+              new TableRow({
+                cantSplit: true,
+                children: [
+                  new TableCell({
+                    columnSpan: 4,
+                    borders: {
+                      top: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+                      bottom: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+                      left: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+                      right: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+                    },
+                    margins: { top: 84, bottom: 60, left: 0, right: 0 },
+                    children: [
+                      new Paragraph({
+                        spacing: { before: 0, after: 14, line: 215 },
+                        children: [
+                          makeRun(interp.title, {
+                            bold: true,
+                            size: 14,
+                            color: '0F172A',
+                          }),
+                          ...(interp.method
+                            ? [
+                                makeRun(`   •  Method: ${interp.method}`, {
+                                  italics: true,
+                                  size: 11,
+                                  color: '94A3B8',
+                                }),
+                              ]
+                            : []),
+                        ],
+                      }),
+                      new Paragraph({
+                        spacing: { before: 0, after: 0, line: 235 },
+                        children: [
+                          makeRun(interp.text.trim(), {
+                            size: 14,
+                            color: '1F2937',
+                          }),
+                        ],
+                      }),
+                    ],
+                  }),
+                ],
+              })
+            );
+          }
+        }
+      }
+    }
+
+    if (isPageInterpretationsCombined(pg.pageNumber, report.profileInterpretationOverrides)) {
+      const seenKeys = new Set<string>();
+      const combinedList = pg.profiles
+        .filter(
+          (grp) =>
+            !resolvedPages.some(
+              (otherPg) =>
+                otherPg.pageNumber > pg.pageNumber &&
+                otherPg.profiles.some((p) => p.category === grp.category)
+            )
+        )
+        .map((grp) =>
+          resolveProfileInterpretation(
+            grp.category,
+            settings,
+            report.profileInterpretationOverrides
+          )
+        )
+        .filter((it) => {
+          if (!it.enabled || !it.text.trim() || seenKeys.has(it.key)) return false;
+          seenKeys.add(it.key);
+          return true;
+        });
+
+      if (combinedList.length > 0) {
+        tableRows.push(
+          new TableRow({
+            cantSplit: true,
+            children: [
+              new TableCell({
+                columnSpan: 4,
+                borders: {
+                  top: { style: BorderStyle.SINGLE, size: 2, color: 'E2E8F0' },
+                  bottom: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+                  left: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+                  right: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+                },
+                margins: { top: 96, bottom: 52, left: 0, right: 0 },
+                children: [
+                  new Paragraph({
+                    spacing: { before: 0, after: 20, line: 215 },
+                    children: [
+                      makeRun('Interpretation & Method', {
+                        bold: true,
+                        size: 14,
+                        color: '0F172A',
+                      }),
+                    ],
+                  }),
+                  ...combinedList.flatMap((interp) => [
+                    new Paragraph({
+                      spacing: { before: 12, after: 8, line: 210 },
+                      children: [
+                        makeRun(interp.title.replace(/^(Clinical\s+)?Interpretation\s*/i, ''), {
+                          bold: true,
+                          size: 13,
+                          color: '0F172A',
+                        }),
+                        ...(interp.method
+                          ? [
+                              makeRun(`   •  Method: ${interp.method}`, {
+                                italics: true,
+                                size: 11,
+                                color: '94A3B8',
+                              }),
+                            ]
+                          : []),
+                      ],
+                    }),
+                    new Paragraph({
+                      spacing: { before: 0, after: 14, line: 230 },
+                      children: [
+                        makeRun(interp.text.trim(), {
+                          size: 13,
+                          color: '1F2937',
+                        }),
+                      ],
+                    }),
+                  ]),
+                ],
+              }),
+            ],
+          })
+        );
+      }
     }
 
     children.push(
@@ -991,11 +1335,11 @@ export async function generateWordReportDocx(
     footerChildren.push(
       new Paragraph({
         alignment: AlignmentType.CENTER,
+        spacing: { before: 20, after: 0, line: 200 },
         children: [
           makeRun(
-            pageConfig.disclaimerText?.trim() ||
-              'Laboratory results should be correlated clinically. • Authorized Computer Generated Report',
-            { size: halfPt - 3, color: '111827' }
+            pageConfig.disclaimerText?.trim() || DEFAULT_MEDICO_LEGAL_DISCLAIMER,
+            { size: Math.max(12, halfPt - 5), color: '1E293B' }
           ),
         ],
       })
@@ -1013,10 +1357,10 @@ export async function generateWordReportDocx(
               ...(isLandscape ? { orientation: PageOrientation.LANDSCAPE } : {}),
             },
             margin: {
-              top: Math.round(Math.max(9, pageConfig.marginTopMm || 10) * 56.7),
-              bottom: Math.round(Math.max(9, pageConfig.marginBottomMm || 10) * 56.7),
-              left: Math.round(Math.max(12, pageConfig.marginLeftMm || 12) * 56.7),
-              right: Math.round(Math.max(12, pageConfig.marginRightMm || 12) * 56.7),
+              top: Math.round(uWordLayout.marginTopMm * 56.7),
+              bottom: Math.round(uWordLayout.marginBottomMm * 56.7),
+              left: Math.round(uWordLayout.marginLeftMm * 56.7),
+              right: Math.round(uWordLayout.marginRightMm * 56.7),
             },
           },
         },
@@ -1236,7 +1580,11 @@ export async function generateWordBillDocx(params: {
   totalsRows.push({ label: 'Paid Amount:', value: `Rs. ${totalPaid}`, strong: true });
   totalsRows.push({ label: 'Balance Due:', value: `Rs. ${balanceDue}`, strong: true });
 
-  const billPal = getPrintPalette(pageConfig?.printColorMode);
+  const billWordIsBw = settings.unifiedPrintControl
+    ? isTargetBlackAndWhite(settings.unifiedPrintControl, 'word') ||
+      isTargetBlackAndWhite(settings.unifiedPrintControl, 'bill')
+    : pageConfig?.printColorMode !== 'color';
+  const billPal = getPrintPalette(billWordIsBw ? 'bw' : 'color');
   const bh = (c: string) => c.replace('#', '').toUpperCase();
 
   const makeTotalsTable = () =>
@@ -1794,7 +2142,7 @@ export async function generateWordBillDocx(params: {
         new TableRow({
           children: [
             new TableCell({
-              width: { size: 64, type: WidthType.PERCENTAGE },
+              width: { size: 58, type: WidthType.PERCENTAGE },
               borders: {
                 ...activeBorders(),
                 right: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
@@ -1820,7 +2168,7 @@ export async function generateWordBillDocx(params: {
               ],
             }),
             new TableCell({
-              width: { size: 36, type: WidthType.PERCENTAGE },
+              width: { size: 42, type: WidthType.PERCENTAGE },
               borders: {
                 ...activeBorders(),
                 left: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
@@ -1835,6 +2183,13 @@ export async function generateWordBillDocx(params: {
                         children: [
                           new TextRun({ text: 'Patient ID: ', size: halfPt, font: { ascii: fontName, hAnsi: fontName, cs: 'Nirmala UI', eastAsia: fontName } }),
                           new TextRun({ text: `#${pidDisplay}`, bold: true, size: halfPt, font: { ascii: fontName, hAnsi: fontName, cs: 'Nirmala UI', eastAsia: fontName } }),
+                          ...(formatNumericUhid(patient.uhid)
+                            ? [
+                                new TextRun({ text: ' | ', size: halfPt, color: '64748B', font: { ascii: fontName, hAnsi: fontName, cs: 'Nirmala UI', eastAsia: fontName } }),
+                                new TextRun({ text: 'UHID: ', size: halfPt, font: { ascii: fontName, hAnsi: fontName, cs: 'Nirmala UI', eastAsia: fontName } }),
+                                new TextRun({ text: formatNumericUhid(patient.uhid), bold: true, size: halfPt, font: { ascii: fontName, hAnsi: fontName, cs: 'Nirmala UI', eastAsia: fontName } }),
+                              ]
+                            : []),
                         ],
                       }),
                     ]

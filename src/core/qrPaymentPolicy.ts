@@ -138,6 +138,85 @@ export function evaluateCoreQrPaymentPolicy(params: QrPolicyInput): StrictBillQr
   });
 }
 
+export const UPI_QR_CORE_SPEC = Object.freeze({
+  SCHEME: 'upi://pay',
+  CURRENCY: 'INR',
+  ERROR_CORRECTION: 'M' as const,
+  QUIET_ZONE_MARGIN: 3,
+  INTEGER_SCALE_STANDARD: 8,
+  INTEGER_SCALE_LARGE: 10,
+  MIN_SCANNABLE_SIZE_MM: 16,
+  ALLOW_PERCENT_ENCODED_AT_IN_VPA: false,
+  MAX_PAYEE_NAME_LEN: 50,
+  MAX_TXN_NOTE_LEN: 32,
+  VPA_REGEX: /^[a-zA-Z0-9._\-]{2,64}@[a-zA-Z0-9.\-]{2,64}$/,
+});
+
+/**
+ * Strictly cleans and validates an Indian UPI ID (VPA) per NPCI rules.
+ * Strips invisible zero-width characters & spaces. Returns '' if invalid so a
+ * broken QR that cannot receive payments is NEVER printed.
+ */
+export function validateAndSanitizeUpiVpa(raw?: string): string {
+  const cleaned = String(raw || '')
+    .replace(/[\u200B-\u200D\uFEFF\s]+/g, '')
+    .trim();
+  if (!cleaned) return '';
+  if (!UPI_QR_CORE_SPEC.VPA_REGEX.test(cleaned)) return '';
+  const parts = cleaned.split('@');
+  if (parts.length !== 2 || !parts[0] || !parts[1] || parts[1].startsWith('.') || parts[1].endsWith('.')) {
+    return '';
+  }
+  return cleaned;
+}
+
+/**
+ * Single locked NPCI-compliant UPI URI builder (100% offline).
+ * - Never percent-encodes '@' in `pa=`
+ * - Never emits invalid/zero amounts
+ * - Always encodes spaces as %20 (never '+')
+ * - Omits `am=` strictly when no amount is supplied (for static Report QR)
+ */
+export function buildCoreSafeUpiUri(params: {
+  upiId: string;
+  payeeName?: string;
+  amount?: number;
+  note?: string;
+}): string {
+  const validVpa = validateAndSanitizeUpiVpa(params.upiId);
+  if (!validVpa) return '';
+
+  const safeVpa = encodeURIComponent(validVpa).replace(/%40/g, '@');
+  const queryParts: string[] = [`pa=${safeVpa}`];
+
+  const cleanName = String(params.payeeName || '')
+    .replace(/[^a-zA-Z0-9 .\-&]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, UPI_QR_CORE_SPEC.MAX_PAYEE_NAME_LEN);
+  if (cleanName) {
+    queryParts.push(`pn=${encodeURIComponent(cleanName)}`);
+  }
+
+  const cleanAmount = sanitizeQrAmountForUpi(params.amount);
+  if (cleanAmount) {
+    queryParts.push(`am=${cleanAmount}`);
+  }
+
+  queryParts.push(`cu=${UPI_QR_CORE_SPEC.CURRENCY}`);
+
+  const cleanNote = String(params.note || '')
+    .replace(/[^a-zA-Z0-9 .\-]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, UPI_QR_CORE_SPEC.MAX_TXN_NOTE_LEN);
+  if (cleanNote) {
+    queryParts.push(`tn=${encodeURIComponent(cleanNote)}`);
+  }
+
+  return `${UPI_QR_CORE_SPEC.SCHEME}?${queryParts.join('&')}`;
+}
+
 export function verifyCoreQrPaymentInvariants(): { ok: boolean; errors: string[] } {
   const errors: string[] = [];
   const check = (name: string, cond: boolean) => {
@@ -191,6 +270,18 @@ export function verifyCoreQrPaymentInvariants(): { ok: boolean; errors: string[]
 
   check('sanitizeQrAmountForUpi blocks invalid/negative/zero', sanitizeQrAmountForUpi(0) === '' && sanitizeQrAmountForUpi(-10) === '' && sanitizeQrAmountForUpi(Number.NaN) === '');
   check('sanitizeQrAmountForUpi formats 2 decimals', sanitizeQrAmountForUpi(530) === '530.00' && sanitizeQrAmountForUpi(90.1) === '90.10');
+
+  // Core NPCI UPI QR encoding & validation locks
+  check('UPI_QR_CORE_SPEC error correction must stay M', UPI_QR_CORE_SPEC.ERROR_CORRECTION === 'M');
+  check('UPI_QR_CORE_SPEC quiet zone margin must be >= 3', UPI_QR_CORE_SPEC.QUIET_ZONE_MARGIN >= 3);
+  check('UPI_QR_CORE_SPEC forbids %40 in pa=', UPI_QR_CORE_SPEC.ALLOW_PERCENT_ENCODED_AT_IN_VPA === false);
+  check('validateAndSanitizeUpiVpa accepts valid VPAs', validateAndSanitizeUpiVpa('1988pravinpawar@okaxis') === '1988pravinpawar@okaxis' && validateAndSanitizeUpiVpa(' lab.name-1@ybl ') === 'lab.name-1@ybl');
+  check('validateAndSanitizeUpiVpa rejects invalid VPAs', validateAndSanitizeUpiVpa('invalid') === '' && validateAndSanitizeUpiVpa('a@@okaxis') === '' && validateAndSanitizeUpiVpa('a@.okaxis') === '' && validateAndSanitizeUpiVpa('राम@okaxis') === '');
+  const sampleBillUri = buildCoreSafeUpiUri({ upiId: '1988pravinpawar@okaxis', payeeName: 'Tuljlai Lab', amount: 350, note: 'Bill 1' });
+  check('buildCoreSafeUpiUri keeps literal @ and cu=INR', sampleBillUri.startsWith('upi://pay?pa=1988pravinpawar@okaxis&') && !sampleBillUri.includes('%40') && sampleBillUri.includes('am=350.00') && sampleBillUri.includes('cu=INR'));
+  const sampleStaticUri = buildCoreSafeUpiUri({ upiId: '1988pravinpawar@okaxis', payeeName: 'Tuljlai Lab' });
+  check('buildCoreSafeUpiUri omits am= for static report QR', sampleStaticUri.includes('pa=1988pravinpawar@okaxis') && !sampleStaticUri.includes('am=') && sampleStaticUri.includes('cu=INR'));
+  check('buildCoreSafeUpiUri returns empty for invalid VPA', buildCoreSafeUpiUri({ upiId: 'bad-vpa' }) === '');
 
   return { ok: errors.length === 0, errors };
 }

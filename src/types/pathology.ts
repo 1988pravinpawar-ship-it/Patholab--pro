@@ -786,6 +786,12 @@ export interface SoftwareVersionRecord {
   status: 'Stable' | 'Active' | 'Pilot' | 'Rolled Back';
 }
 
+export interface ProfileInterpretationOverride {
+  enabled: boolean;
+  text: string;
+  updatedAt?: string;
+}
+
 export interface PatientLabReport {
   id: string;
   createdAt: string;
@@ -794,6 +800,7 @@ export interface PatientLabReport {
   results: TestResultValue[];
   billing: BillingDetails;
   overallInterpretation?: string;
+  profileInterpretationOverrides?: Record<string, ProfileInterpretationOverride>;
   technicianName: string;
   pathologistName: string;
   showPathologist?: boolean;
@@ -979,6 +986,12 @@ export interface LabSettings {
 
   // PathoLab Pro v4.0.0 Pilot & Document Archive Settings
   v4PilotConfig?: V4PilotConfig;
+
+  // Permanent per-profile clinical interpretation overrides (user-edited)
+  profileInterpretationOverrides?: Record<string, ProfileInterpretationOverride>;
+
+  // Single centralized Print, Margin, Safe-Edge & Color/B&W control hub
+  unifiedPrintControl?: import('../utils/unifiedDocumentLayout').UnifiedPrintControlSettings;
 }
 
 export interface V4PilotConfig {
@@ -990,6 +1003,12 @@ export interface V4PilotConfig {
   autoSaveFormat: 'docx' | 'pdf' | 'both';
   archiveFolderPath?: string;
   archiveFolderLabel?: string;
+  separateReportBillFolders?: boolean;
+  reportArchiveFolderPath?: string;
+  reportArchiveFolderLabel?: string;
+  billArchiveFolderPath?: string;
+  billArchiveFolderLabel?: string;
+  archiveDriveLetter?: string;
   pilotActivatedAt?: string;
   fullActivationVerified?: boolean;
 }

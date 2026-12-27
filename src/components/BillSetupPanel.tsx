@@ -18,6 +18,7 @@ import {
   BILL_PRESET_ORDER,
   compressSignatureImageFile,
   getDefaultBillPageSetupForFormat,
+  validateAndSanitizeUpiVpa,
 } from '../utils/billQr';
 import { QrImageEditorModal } from './QrImageEditorModal';
 
@@ -1113,6 +1114,13 @@ export const BillSetupPanel: React.FC<BillSetupPanelProps> = ({
                     placeholder="yourname@okicici"
                     className="w-full min-h-[36px] px-2.5 py-1 border border-[#CBD5E1] rounded-lg font-mono text-xs font-bold bg-white"
                   />
+                  {Boolean((setup.paymentQrUpiId || '').trim()) && !validateAndSanitizeUpiVpa(setup.paymentQrUpiId) && (
+                    <div className="text-[10px] font-bold text-rose-800 bg-rose-50 border border-rose-300 rounded px-1.5 py-0.5 mt-1">
+                      {isMr
+                        ? '⚠ चुकीचा UPI ID फॉरमॅट — बरोबर उदा. name@okaxis (स्पेस किंवा चुकीची चिन्हे नकोत). चुकीचा QR तयार होऊ दिला जाणार नाही.'
+                        : '⚠ Invalid UPI ID format (e.g. name@okaxis, no spaces/symbols). Broken QR generation is blocked for safety.'}
+                    </div>
+                  )}
                 </div>
                 <div>
                   <label className="text-[11px] font-bold block mb-1">
@@ -1127,14 +1135,14 @@ export const BillSetupPanel: React.FC<BillSetupPanelProps> = ({
                   />
                   <div className="text-[10px] font-medium text-[#1E3A5F] mt-0.5 leading-snug">
                     {isMr
-                      ? 'दोन्ही मोडसाठी: हे नाव बिलाच्या QR कार्डवर ठळक दिसेल व UPI स्कॅन करताना पेमेंट अ‍ॅपमध्येही पाठवले जाईल.'
-                      : 'For both modes: shown boldly on the bill QR card & sent to UPI apps on scan.'}
+                      ? 'बिलावर हे नाव दिसेल. UPI ID मोडमध्ये अंतिम बँकिंग नाव GPay/PhonePe स्वतः बँकेकडून दाखवतात (फोटो मोडमध्ये हा मजकूर फक्त कागदावर दिसतो).'
+                      : 'Printed on the bill QR card. In UPI ID mode, GPay/PhonePe always verify & show the official bank account name (photo mode prints text on paper only).'}
                   </div>
                   {setup.paymentQrUpiId && !(setup.paymentQrPayeeName || '').trim() && (
                     <div className="text-[10px] font-bold text-amber-800 bg-amber-50 border border-amber-300 rounded px-1.5 py-0.5 mt-1">
                       {isMr
-                        ? '⚠ बँक खात्यातील अचूक नाव इथे टाका, म्हणजे स्कॅन केल्यावर ते नाव पेमेंट अ‍ॅपमध्ये दिसेल.'
-                        : '⚠ Enter exact bank account holder name here so UPI apps show it on scan.'}
+                        ? '⚠ बँक खात्यातील अचूक नाव इथे टाका (तपासायला सोपे जाईल).'
+                        : '⚠ Enter exact bank account holder name here for clear printing.'}
                     </div>
                   )}
                 </div>

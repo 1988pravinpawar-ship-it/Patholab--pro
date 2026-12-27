@@ -28,6 +28,7 @@ import {
   applyFullInvoiceEditWithAccounts,
 } from '../utils/storage';
 import { capitalizeProperly } from '../utils/textFormatting';
+import { formatNumericUhid } from '../utils/uhidHelper';
 import { safeCopyText } from '../utils/safeClipboard';
 import {
   buildDirectWhatsAppUrl,
@@ -60,6 +61,12 @@ import {
   resolveBillPaymentQrDataUrl,
 } from '../utils/billQr';
 import { getPrintPalette, PrintColorMode } from '../core/printFormatPolicy';
+import { isTargetBlackAndWhite } from '../utils/unifiedDocumentLayout';
+import {
+  DigitalLetterheadConfig,
+  loadDigitalLetterhead,
+  subscribeLetterheadChanges,
+} from '../utils/letterheadStorage';
 import {
   Printer,
   ArrowLeft,
@@ -86,6 +93,7 @@ interface PrintableInvoiceProps {
   report: PatientLabReport;
   settings: LabSettings;
   onBack: () => void;
+  onGoToEntryBilling?: () => void;
   onInvoiceUpdated?: () => void;
   onSelectBillReport?: (report: PatientLabReport, target?: 'invoice' | 'report') => void;
   language: 'mr' | 'en';
@@ -100,6 +108,7 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
   report,
   settings,
   onBack,
+  onGoToEntryBilling,
   onInvoiceUpdated,
   onSelectBillReport,
   language,
@@ -148,7 +157,9 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
   };
 
   // Load or sync invoice object & print-only override snapshot
-  const [invoice, setInvoice] = useState<LabInvoice>(() => syncInvoiceFromReport(report));
+  const [invoice, setInvoice] = useState<LabInvoice>(() =>
+    syncInvoiceFromReport(report, { readOnlyPreview: true })
+  );
   const [activeOverride, setActiveOverride] = useState<BillPrintOverrideSnapshot | null>(() =>
     getBillPrintOverride(invoice.id) || getBillPrintOverride(report.id)
   );
@@ -156,7 +167,7 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
   const [mutationError, setMutationError] = useState<string | null>(null);
 
   useEffect(() => {
-    const synced = syncInvoiceFromReport(report);
+    const synced = syncInvoiceFromReport(report, { readOnlyPreview: true });
     setInvoice(synced);
     setActiveOverride(getBillPrintOverride(synced.id) || getBillPrintOverride(report.id));
     setHideOverrideBanner(false);
@@ -242,7 +253,7 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
     miniWordTimerRef.current = window.setTimeout(() => {
       setMiniWordToast(null);
       miniWordTimerRef.current = null;
-    }, 1800);
+    }, 2800);
   };
 
   useEffect(() => {
@@ -261,7 +272,26 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
   const [billColorMode, setBillColorMode] = useState<PrintColorMode>(
     () => (billPageSettings.printColorMode === 'color' ? 'color' : 'bw')
   );
-  const billPal = useMemo(() => getPrintPalette(billColorMode), [billColorMode]);
+  const effectiveBillColorMode: PrintColorMode = settings.unifiedPrintControl
+    ? isTargetBlackAndWhite(settings.unifiedPrintControl, 'bill')
+      ? 'bw'
+      : 'color'
+    : billColorMode;
+  const billPal = useMemo(() => getPrintPalette(effectiveBillColorMode), [effectiveBillColorMode]);
+  const [billLetterhead, setBillLetterhead] = useState<DigitalLetterheadConfig | null>(null);
+  useEffect(() => {
+    let active = true;
+    loadDigitalLetterhead('bill').then((cfg) => {
+      if (active) setBillLetterhead(cfg);
+    });
+    const unsub = subscribeLetterheadChanges((scope, cfg) => {
+      if (active && scope === 'bill') setBillLetterhead(cfg);
+    });
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, []);
   const toggleBillColorMode = () => {
     const next: PrintColorMode = billColorMode === 'color' ? 'bw' : 'color';
     setBillColorMode(next);
@@ -377,6 +407,7 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
   const effBillNumber = activeOverride ? activeOverride.billNumber : invoice.billNumber;
   const effBillDate = activeOverride ? activeOverride.billDate : (invoice.billDate || patient.reportDate);
   const effPatientId = activeOverride ? activeOverride.patientId : (invoice.patientId || patient.patientId);
+  const effUhid = formatNumericUhid(patient.uhid);
   const effPatientName = activeOverride ? activeOverride.patientName : (invoice.patientName || patient.fullName);
   const effAgeSex = activeOverride
     ? activeOverride.ageSexText
@@ -889,7 +920,7 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
         void autoSaveExactBillWordOnPrint();
       };
       window.addEventListener('afterprint', runPostSaveOnce, { once: true });
-      window.setTimeout(runPostSaveOnce, 2500);
+      window.setTimeout(runPostSaveOnce, 1800);
     }
     try {
       window.print();
@@ -1093,15 +1124,7 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
 
   const showInvoiceMutationError = (err: unknown) => {
     const msg = err instanceof Error ? err.message : '';
-    if (msg.startsWith('ACCOUNT_MONTH_CLOSED')) {
-      setMutationError(
-        isMr
-          ? '🔒 हा हिशोब महिना बंद (Account Month Closed) आहे. बदल करण्यासाठी आधी महिना Reopen करा.'
-          : `🔒 ${msg}`
-      );
-    } else {
-      setMutationError(isMr ? `⚠️ बिल अद्ययावत करताना त्रुटी: ${msg || 'Unknown error'}` : `⚠️ Failed: ${msg || 'Unknown error'}`);
-    }
+    setMutationError(isMr ? `⚠️ बिल अद्ययावत करताना त्रुटी: ${msg || 'Unknown error'}` : `⚠️ Failed: ${msg || 'Unknown error'}`);
   };
 
   const handleAddPaymentSubmit = (e: React.FormEvent) => {
@@ -1179,16 +1202,10 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
       setShowBadDebtModal(false);
       setBadDebtReason('');
       onInvoiceUpdated?.();
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : '';
-      if (msg.startsWith('ACCOUNT_MONTH_CLOSED')) {
-        setShowBadDebtModal(false);
-        showInvoiceMutationError(err);
-      } else {
-        setBadDebtError(
-          isMr ? '⚠️ मालकाची मंजुरी आवश्यक आहे.' : '⚠️ Owner authorization required.'
-        );
-      }
+    } catch {
+      setBadDebtError(
+        isMr ? '⚠️ मालकाची मंजुरी आवश्यक आहे.' : '⚠️ Owner authorization required.'
+      );
     }
   };
 
@@ -1998,6 +2015,13 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-3 text-sm text-[#4B5563]">
+          {!activeReceiptToPrint && !activeRefundToPrint && invoice.billNumber === 'DRAFT' && (
+            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-[#FEF3C7] border border-amber-400 text-[#92400E] text-xs font-bold">
+              {isMr
+                ? 'मसुदा बिल — सेव्ह केल्यावर कायमचा बिल नंबर मिळेल'
+                : 'Draft Bill — permanent Bill No assigned on Save'}
+            </span>
+          )}
           {!activeReceiptToPrint && !activeRefundToPrint && (
             isBillTallied && strictQrPolicy.blockedReason !== 'mismatch' ? (
               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-[#DCFCE7] border border-emerald-300 text-[#166534] text-xs font-bold">
@@ -2007,7 +2031,7 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  const synced = syncInvoiceFromReport(report);
+                  const synced = syncInvoiceFromReport(report, { readOnlyPreview: true });
                   setInvoice(synced);
                   onInvoiceUpdated?.();
                   setBillArchiveToast(
@@ -3207,6 +3231,13 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
             <div>
               <span className="text-[#111827] font-semibold">Patient ID: </span>
               <strong className="font-mono">#{invoice.patientId}</strong>
+              {effUhid && (
+                <>
+                  <span className="text-[#64748B] mx-1">|</span>
+                  <span className="text-[#111827] font-semibold">UHID: </span>
+                  <strong className="font-mono">{effUhid}</strong>
+                </>
+              )}
             </div>
             <div>
               <span className="text-[#111827] font-semibold">Bill Number: </span>
@@ -3437,10 +3468,10 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
                   style={{
                     width: `${m.qrSizeMm}mm`,
                     height: `${m.qrSizeMm}mm`,
-                    imageRendering: 'pixelated',
+                    imageRendering: resolvedPaymentQr.source === 'upi' ? 'pixelated' : 'auto',
                     filter:
-                      billPageSetup.paymentQrHighContrast !== false
-                        ? 'contrast(1.25)'
+                      resolvedPaymentQr.source === 'image' && billPageSetup.paymentQrHighContrast !== false
+                        ? 'contrast(1.12)'
                         : undefined,
                   }}
                 />
@@ -3660,8 +3691,70 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
                       backgroundColor: '#FFFFFF',
                       color: '#000000',
                       wordBreak: 'break-word',
+                      filter:
+                        effectiveBillColorMode === 'bw' && settings.unifiedPrintControl
+                          ? 'grayscale(100%)'
+                          : undefined,
                     }}
                   >
+                    {billLetterhead &&
+                      billLetterhead.mode !== 'default' &&
+                      billLetterhead.mode !== 'preprinted' &&
+                      billLetterhead.backgroundImageDataUrl && (
+                        <img
+                          src={billLetterhead.backgroundImageDataUrl}
+                          alt=""
+                          aria-hidden="true"
+                          className="absolute inset-0 w-full h-full pointer-events-none select-none z-0"
+                          style={{
+                            objectFit: 'fill',
+                            opacity: Math.max(
+                              0.05,
+                              Math.min(1, (billLetterhead.backgroundOpacityPct ?? 100) / 100)
+                            ),
+                          }}
+                        />
+                      )}
+                    {billLetterhead?.watermark?.enabled &&
+                      ((billLetterhead.watermark.type === 'logo' && billLetterhead.logoDataUrl) ||
+                        (billLetterhead.watermark.type === 'text' &&
+                          (billLetterhead.watermark.text || settings.labName).trim())) && (
+                        <div
+                          aria-hidden="true"
+                          className="absolute inset-0 flex items-center justify-center pointer-events-none select-none z-0 overflow-hidden"
+                        >
+                          <div
+                            style={{
+                              transform: `rotate(${billLetterhead.watermark.angleDeg ?? -35}deg)`,
+                              opacity: Math.max(
+                                0.03,
+                                Math.min(0.3, (billLetterhead.watermark.opacityPct ?? 10) / 100)
+                              ),
+                            }}
+                          >
+                            {billLetterhead.watermark.type === 'logo' && billLetterhead.logoDataUrl ? (
+                              <img
+                                src={billLetterhead.logoDataUrl}
+                                alt=""
+                                style={{
+                                  width: `${Math.max(20, Math.min(110, billLetterhead.watermark.sizePct ?? 55)) * 1.1}mm`,
+                                  height: 'auto',
+                                  objectFit: 'contain',
+                                }}
+                              />
+                            ) : (
+                              <div
+                                className="font-black uppercase tracking-widest text-slate-900 whitespace-nowrap"
+                                style={{
+                                  fontSize: `${Math.max(12, Math.round((billLetterhead.watermark.sizePct ?? 55) * 0.52))}pt`,
+                                }}
+                              >
+                                {(billLetterhead.watermark.text || settings.labName).trim()}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      )}
                     {isCancelled && (
                       <div className="absolute inset-0 flex items-center justify-center pointer-events-none select-none z-10">
                         <div
@@ -3742,6 +3835,13 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
                       <span className="font-mono">
                         <span className="font-semibold text-[#111827]">PID: </span>
                         <span className="font-bold text-black">#{effPatientId}</span>
+                        {effUhid && (
+                          <>
+                            <span className="text-[#64748B] mx-1">|</span>
+                            <span className="font-semibold text-[#111827]">UHID: </span>
+                            <span className="font-bold text-black">{effUhid}</span>
+                          </>
+                        )}
                       </span>
                     )}
                     {showDoctor && (
@@ -3763,42 +3863,108 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
                   }}
                 >
                   <div
-                    className="flex justify-between items-start"
+                    className="relative z-10 flex justify-between items-start"
                     style={{ gap: `${Math.max(3, Math.round(8 * m.scale))}px` }}
                   >
-                    <div className="min-w-0 flex-1">
-                      <h1
-                        className="font-black uppercase tracking-tight leading-tight"
-                        style={{ fontSize: '1.52em', color: billPal.headerTitle }}
+                    {billLetterhead?.mode === 'preprinted' ? (
+                      <div className="flex-1" style={{ height: `${Math.max(10, billLetterhead.headerImageHeightMm || 18)}mm` }} />
+                    ) : billLetterhead?.mode === 'images' && billLetterhead.headerImageDataUrl ? (
+                      <div className="flex-1 min-w-0 flex items-center justify-start">
+                        <img
+                          src={billLetterhead.headerImageDataUrl}
+                          alt={settings.labName}
+                          className="max-w-full block object-contain"
+                          style={{ height: `${Math.max(8, Math.min(40, billLetterhead.headerImageHeightMm || 18))}mm`, width: 'auto' }}
+                        />
+                      </div>
+                    ) : billLetterhead?.mode === 'manual' && billLetterhead.headerLines.some((l) => l.text.trim()) ? (
+                      <div
+                        className={`flex-1 min-w-0 flex items-center gap-2 ${
+                          billLetterhead.logoPosition === 'right'
+                            ? 'flex-row-reverse'
+                            : billLetterhead.logoPosition === 'center'
+                            ? 'flex-col text-center'
+                            : 'flex-row'
+                        }`}
                       >
-                        {settings.labName}
-                      </h1>
-                      {billPageSetup.showLabTagline !== false && settings.tagline && (
-                        <p
-                          className="font-bold text-[#111827] leading-snug"
-                          style={{ fontSize: '0.84em', marginTop: `${Math.max(1, Math.round(2 * m.scale))}px` }}
-                        >
-                          {settings.tagline}
-                        </p>
-                      )}
-                      {contactParts.length > 0 && (
-                        <p
-                          className="text-[#111827] leading-snug"
-                          style={{ fontSize: '0.82em', marginTop: `${Math.max(1, Math.round(1.5 * m.scale))}px` }}
-                        >
-                          {contactParts.join(' • ')}
-                        </p>
-                      )}
-                      {billPageSetup.showRegGstin !== false && (
-                        <p
-                          className="text-[#111827] font-mono leading-snug"
-                          style={{ fontSize: '0.78em', marginTop: `${Math.max(1, Math.round(1.5 * m.scale))}px` }}
-                        >
-                          Reg: {settings.regNumber || '-'}
-                          {settings.enableGst && settings.gstin ? ` | GSTIN: ${settings.gstin}` : ''}
-                        </p>
-                      )}
-                    </div>
+                        {billLetterhead.logoDataUrl && (
+                          <img
+                            src={billLetterhead.logoDataUrl}
+                            alt="Logo"
+                            className="shrink-0 object-contain"
+                            style={{ height: `${Math.max(5, Math.min(28, billLetterhead.logoHeightMm || 12))}mm`, width: 'auto' }}
+                          />
+                        )}
+                        <div className="flex-1 min-w-0">
+                          {billLetterhead.headerLines
+                            .filter((ln) => ln.text.trim())
+                            .map((ln) => (
+                              <div
+                                key={ln.id}
+                                style={{
+                                  fontFamily: ln.fontFamily || 'Arial, sans-serif',
+                                  fontSize: `${Math.max(6, (ln.fontSizePt || 9) * Math.min(1.05, m.scale))}pt`,
+                                  fontWeight: ln.bold ? 800 : 400,
+                                  fontStyle: ln.italic ? 'italic' : 'normal',
+                                  color: effectiveBillColorMode === 'bw' && billLetterhead.colorMode !== 'color' ? '#000000' : ln.color || '#0F172A',
+                                  textAlign: ln.align || 'left',
+                                  lineHeight: 1.2,
+                                }}
+                              >
+                                {ln.text}
+                              </div>
+                            ))}
+                        </div>
+                      </div>
+                    ) : (
+                      <div
+                        className={`min-w-0 flex-1 flex items-center gap-2 ${
+                          billLetterhead?.logoPosition === 'right' ? 'flex-row-reverse' : 'flex-row'
+                        }`}
+                      >
+                        {billLetterhead?.logoDataUrl && (
+                          <img
+                            src={billLetterhead.logoDataUrl}
+                            alt="Logo"
+                            className="shrink-0 object-contain"
+                            style={{ height: `${Math.max(5, Math.min(28, billLetterhead.logoHeightMm || 12))}mm`, width: 'auto' }}
+                          />
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <h1
+                            className="font-black uppercase tracking-tight leading-tight"
+                            style={{ fontSize: '1.52em', color: billPal.headerTitle }}
+                          >
+                            {settings.labName}
+                          </h1>
+                          {billPageSetup.showLabTagline !== false && settings.tagline && (
+                            <p
+                              className="font-bold text-[#111827] leading-snug"
+                              style={{ fontSize: '0.84em', marginTop: `${Math.max(1, Math.round(2 * m.scale))}px` }}
+                            >
+                              {settings.tagline}
+                            </p>
+                          )}
+                          {contactParts.length > 0 && (
+                            <p
+                              className="text-[#111827] leading-snug"
+                              style={{ fontSize: '0.82em', marginTop: `${Math.max(1, Math.round(1.5 * m.scale))}px` }}
+                            >
+                              {contactParts.join(' • ')}
+                            </p>
+                          )}
+                          {billPageSetup.showRegGstin !== false && (
+                            <p
+                              className="text-[#111827] font-mono leading-snug"
+                              style={{ fontSize: '0.78em', marginTop: `${Math.max(1, Math.round(1.5 * m.scale))}px` }}
+                            >
+                              Reg: {settings.regNumber || '-'}
+                              {settings.enableGst && settings.gstin ? ` | GSTIN: ${settings.gstin}` : ''}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                    )}
 
                     {(showBillBox || showBarcode) && (
                       <div
@@ -3899,7 +4065,7 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
               <div
                 className="grid break-inside-avoid overflow-hidden"
                 style={{
-                  gridTemplateColumns: '64% 36%',
+                  gridTemplateColumns: '58% 42%',
                   border: boxBorderStyle,
                   borderRadius: `${Math.max(2, Math.round(3 * m.scale))}px`,
                   marginBottom: `${m.sectionGapPx}px`,
@@ -3940,6 +4106,13 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
                     <div className="leading-snug whitespace-nowrap">
                       <span className="text-[#111827] font-semibold">Patient ID: </span>
                       <span className="font-mono font-bold text-black">#{effPatientId}</span>
+                      {effUhid && (
+                        <>
+                          <span className="text-[#64748B] mx-1">|</span>
+                          <span className="text-[#111827] font-semibold">UHID: </span>
+                          <span className="font-mono font-bold text-black">{effUhid}</span>
+                        </>
+                      )}
                     </div>
                   )}
                   {showAgeSex && (
@@ -4380,6 +4553,64 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
                     {thankYouBlock}
                   </div>
                 )}
+                {billLetterhead &&
+                  billLetterhead.mode !== 'default' &&
+                  billLetterhead.mode !== 'preprinted' && (
+                    <div className="relative z-10 w-full pt-1 space-y-1">
+                      {billLetterhead.mode === 'images' && billLetterhead.footerImageDataUrl && (
+                        <img
+                          src={billLetterhead.footerImageDataUrl}
+                          alt=""
+                          className="w-full block object-contain"
+                          style={{
+                            height: `${Math.max(6, Math.min(28, billLetterhead.footerImageHeightMm || 12))}mm`,
+                          }}
+                        />
+                      )}
+                      {billLetterhead.mode === 'manual' &&
+                        billLetterhead.footerLines.some((ln) => ln.text.trim()) && (
+                          <div className="space-y-0.5">
+                            {billLetterhead.footerLines
+                              .filter((ln) => ln.text.trim())
+                              .map((ln) => (
+                                <div
+                                  key={ln.id}
+                                  style={{
+                                    fontFamily: ln.fontFamily || 'Arial, sans-serif',
+                                    fontSize: `${Math.max(5.5, (ln.fontSizePt || 7) * Math.min(1, m.scale))}pt`,
+                                    fontWeight: ln.bold ? 700 : 400,
+                                    fontStyle: ln.italic ? 'italic' : 'normal',
+                                    color:
+                                      effectiveBillColorMode === 'bw' && billLetterhead.colorMode !== 'color'
+                                        ? '#000000'
+                                        : ln.color || '#475569',
+                                    textAlign: ln.align || 'center',
+                                    lineHeight: 1.2,
+                                  }}
+                                >
+                                  {ln.text}
+                                </div>
+                              ))}
+                          </div>
+                        )}
+                      {billLetterhead.footerPhotos.length > 0 && (
+                        <div className="flex items-center justify-center flex-wrap gap-2 pt-0.5">
+                          {billLetterhead.footerPhotos.map((ph) => (
+                            <img
+                              key={ph.id}
+                              src={ph.dataUrl}
+                              alt={ph.label || 'Badge'}
+                              className="block object-contain"
+                              style={{
+                                height: `${Math.max(5, Math.min(18, billLetterhead.footerPhotoHeightMm || 9))}mm`,
+                                width: 'auto',
+                              }}
+                            />
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 {isMultiPageBill && (
                   <div
                     className="w-full text-right font-mono font-bold text-[#111827]"
@@ -4400,6 +4631,37 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
           );
         })()
       )}
+
+      {/* Bottom Action Bar directly after Bill */}
+      <div className="no-print pt-4 pb-12 flex flex-wrap justify-center items-center gap-3">
+        <button
+          type="button"
+          onClick={onBack}
+          className="min-h-[44px] flex items-center gap-2 px-5 py-2 bg-[#B91C1C] hover:bg-red-800 text-white font-bold text-sm rounded-xl shadow-sm transition cursor-pointer"
+        >
+          <ArrowLeft className="w-4 h-4" />
+          <span>{isMr ? '← मुख्य फॉर्मकडे परत जा' : '← Back to Editor'}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={activeReceiptToPrint ? handleTriggerReceiptDuplicatePrint : handlePrint}
+          className="min-h-[46px] flex items-center gap-2 px-6 py-2 bg-[#0F766E] hover:bg-[#115E59] text-white font-bold text-sm rounded-xl shadow-md transition cursor-pointer"
+        >
+          <Printer className="w-4 h-4" />
+          <span>{isMr ? 'बिल प्रिंट करा' : 'Print Bill'}</span>
+        </button>
+
+        {onGoToEntryBilling && (
+          <button
+            type="button"
+            onClick={onGoToEntryBilling}
+            className="min-h-[46px] flex items-center gap-2 px-5 py-2 bg-[#1D4ED8] hover:bg-blue-800 text-white font-bold text-sm rounded-xl shadow-md transition cursor-pointer"
+          >
+            <span>{isMr ? 'एंट्री व बिलिंग पेजवर जा →' : 'Go to Entry & Billing →'}</span>
+          </button>
+        )}
+      </div>
     </div>
   );
 };

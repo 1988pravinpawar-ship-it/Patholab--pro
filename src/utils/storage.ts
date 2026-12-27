@@ -1,3 +1,4 @@
+import { expandBilirubinTestIds } from './cbcOrder';
 import { 
   TestParameter, 
   PatientLabReport, 
@@ -243,12 +244,13 @@ export function getStoredSettings(): LabSettings {
             if (parsed.defaultExpensePercentage === 15) {
               parsed.defaultExpensePercentage = 0;
             }
-            const mergedOnce = { ...DEFAULT_LAB_SETTINGS, ...parsed };
+            const mergedOnce = { ...DEFAULT_LAB_SETTINGS, ...parsed, closedAccountMonths: [] };
             localStorage.setItem(MIGRATION_V340_KEY, '1');
             saveSettings(mergedOnce);
             return mergedOnce;
           }
-          return { ...DEFAULT_LAB_SETTINGS, ...parsed };
+          // Monthly account locking has been permanently removed per owner request
+          return { ...DEFAULT_LAB_SETTINGS, ...parsed, closedAccountMonths: [] };
         }
         quarantineCorruptKey(STORAGE_KEYS.SETTINGS, data, 'Invalid settings object structure');
         return {
@@ -868,14 +870,14 @@ export function getNextSequentialUhid(
     }
 
     let candidate = maxNum + 1;
-    let formatted = `UHID-${String(candidate).padStart(4, '0')}`;
+    let formatted = String(candidate);
     while (usedNums.has(candidate) || usedExact.has(formatted.toUpperCase())) {
       candidate += 1;
-      formatted = `UHID-${String(candidate).padStart(4, '0')}`;
+      formatted = String(candidate);
     }
     return formatted;
   } catch {
-    return `UHID-${String(Date.now()).slice(-6)}`;
+    return String(Date.now()).slice(-6);
   }
 }
 
@@ -1665,9 +1667,9 @@ export const DEFAULT_PROFILES: ProfilePackage[] = [
     packageRate: 500,
     individualRate: 700,
     sampleType: 'Citrated Plasma & Capillary Blood',
-    description: 'Bleeding Time, Clotting Time, Prothrombin Time & INR',
+    description: 'Bleeding Time, Clotting Time, Prothrombin Time, Control (MNPT), ISI, PT Ratio & INR',
     discount: 200,
-    testIds: ['coag-bt', 'coag-ct', 'coag-pt', 'coag-inr'],
+    testIds: ['coag-bt', 'coag-ct', 'coag-pt', 'coag-pt-control', 'coag-isi', 'coag-pt-ratio', 'coag-inr'],
   },
   {
     id: 'prof-blood-group-esr',
@@ -1702,7 +1704,7 @@ export const DEFAULT_PROFILES: ProfilePackage[] = [
     description: 'Bilirubin (Total/Direct/Indirect), SGPT, SGOT, Alk Phos, Total Protein, Albumin, Globulin, A/G Ratio',
     discount: 200,
     testIds: [
-      'lft-tbili', 'lft-sgpt', 'lft-sgot', 'lft-alp', 'lft-protein'
+      'lft-tbili', 'lft-dbili', 'lft-ibili', 'lft-sgpt', 'lft-sgot', 'lft-alp', 'lft-protein'
     ],
   },
   {
@@ -2089,6 +2091,19 @@ export function getStoredProfiles(): ProfilePackage[] {
                 // ignore quota errors for flag
               }
             }
+
+            // Always keep Bilirubin sub-tests (Total → Direct → Indirect) together in exact serial order on every profile
+            parsed.forEach((prof: ProfilePackage) => {
+              if (!Array.isArray(prof.testIds)) return;
+              const expanded = expandBilirubinTestIds(prof.testIds);
+              if (
+                expanded.length !== prof.testIds.length ||
+                expanded.some((tid, idx) => prof.testIds[idx] !== tid)
+              ) {
+                prof.testIds = expanded;
+                changed = true;
+              }
+            });
 
             if (changed) {
               saveStoredProfiles(parsed);
@@ -2954,16 +2969,27 @@ export function saveStoredInvoices(invoices: LabInvoice[]): void {
 /**
  * Synchronize LabInvoice from a saved PatientLabReport (Preserves Bill No on correction per 10.4)
  */
-export function syncInvoiceFromReport(report: PatientLabReport): LabInvoice {
+export function syncInvoiceFromReport(
+  report: PatientLabReport,
+  options?: { readOnlyPreview?: boolean }
+): LabInvoice {
   const currentInvoices = getStoredInvoices();
   const existingIdx = currentInvoices.findIndex((inv) => inv.reportId === report.id || inv.id === report.id);
   const existingInv = existingIdx >= 0 ? currentInvoices[existingIdx] : null;
+  const isUnsavedPreview =
+    Boolean(options?.readOnlyPreview) &&
+    !existingInv &&
+    !getStoredReports().some((r) => r.id === report.id);
   const settings = getStoredSettings();
 
   const billDate = report.patient.reportDate || new Date().toISOString().slice(0, 10);
   const calendarYear = parseInt(billDate.slice(0, 4), 10) || new Date().getFullYear();
-  const billNo = existingInv ? existingInv.billNumber : getNextBillNumber(currentInvoices, billDate);
-  if (!existingInv) {
+  const billNo = existingInv
+    ? existingInv.billNumber
+    : isUnsavedPreview
+    ? 'DRAFT'
+    : getNextBillNumber(currentInvoices, billDate);
+  if (!existingInv && !isUnsavedPreview) {
     const assignedTail = extractTrailingNumericId(billNo.split('/').pop());
     const billOverride = getNextBillOverride();
     if (billOverride !== null && assignedTail !== null && assignedTail >= billOverride) {
@@ -3019,7 +3045,7 @@ export function syncInvoiceFromReport(report: PatientLabReport): LabInvoice {
   let totalPaidFromHistory = existingPayments.reduce((sum, p) => sum + (p.amount || 0), 0);
 
   // If initial report has payment and history is empty, record initial payment (supports Split Payments 11.2!)
-  if (existingPayments.length === 0 && report.billing.paidAmount > 0) {
+  if (!isUnsavedPreview && existingPayments.length === 0 && report.billing.paidAmount > 0) {
     if (report.billing.splitPayments && report.billing.splitPayments.length > 0) {
       report.billing.splitPayments.forEach((sp) => {
         if (sp.amount > 0) {
@@ -3135,6 +3161,10 @@ export function syncInvoiceFromReport(report: PatientLabReport): LabInvoice {
     amountInWordsOverride: existingInv?.amountInWordsOverride,
     billGroupOverrides: existingInv?.billGroupOverrides,
   };
+
+  if (isUnsavedPreview) {
+    return invoice;
+  }
 
   let updatedList: LabInvoice[];
   if (existingIdx >= 0) {
@@ -3818,60 +3848,28 @@ export function writeOffInvoiceBadDebt(
 /**
  * PART 10.10: Monthly Account Closing & Owner-Approved Reopening
  */
-export function isAccountMonthClosed(month: string, settings?: LabSettings): boolean {
-  const s = settings || getStoredSettings();
-  return Boolean((s.closedAccountMonths || []).some((m) => m.month === month));
+export function isAccountMonthClosed(_month: string, _settings?: LabSettings): boolean {
+  // Monthly account close/lock system permanently disabled so any month can always be reviewed or corrected.
+  return false;
 }
 
-export function closeAccountMonth(month: string, closedBy: string): LabSettings {
+export function closeAccountMonth(_month: string, _closedBy: string): LabSettings {
   const settings = getStoredSettings();
-  const existing = settings.closedAccountMonths || [];
-  if (!existing.some((m) => m.month === month)) {
-    const next: LabSettings = {
-      ...settings,
-      closedAccountMonths: [
-        ...existing,
-        {
-          month,
-          closedAt: new Date().toISOString(),
-          closedBy,
-          reopenLog: [],
-        },
-      ],
-    };
-    saveSettings(next);
-    logAuditEdit({
-      entityType: 'Settings',
-      entityId: month,
-      field: 'Monthly Account Close (10.10)',
-      oldValue: 'Open',
-      newValue: `Closed / Locked by ${closedBy}`,
-      editedBy: closedBy,
-      reason: `Monthly account closing for ${month}`,
-    });
-    return next;
+  if ((settings.closedAccountMonths || []).length > 0) {
+    const unlocked: LabSettings = { ...settings, closedAccountMonths: [] };
+    saveSettings(unlocked);
+    return unlocked;
   }
-  return settings;
+  return { ...settings, closedAccountMonths: [] };
 }
 
-export function reopenAccountMonthWithApproval(month: string, approvedBy: string, reason: string): LabSettings {
+export function reopenAccountMonthWithApproval(_month: string, _approvedBy: string, _reason: string): LabSettings {
   const settings = getStoredSettings();
-  const existing = settings.closedAccountMonths || [];
-  const nextList = existing.filter((m) => m.month !== month);
   const next: LabSettings = {
     ...settings,
-    closedAccountMonths: nextList,
+    closedAccountMonths: [],
   };
   saveSettings(next);
-  logAuditEdit({
-    entityType: 'Settings',
-    entityId: month,
-    field: 'Monthly Account Reopen (Owner Approval)',
-    oldValue: 'Closed / Locked',
-    newValue: `Reopened by ${approvedBy}`,
-    editedBy: approvedBy,
-    reason,
-  });
   return next;
 }
 
@@ -4105,7 +4103,13 @@ export function computeDoctorMonthlyLedger(
     discountAmount?: number;
     netPayable?: number;
     paidAmount?: number;
+    doctorCollectedAmount?: number;
+    overpaymentAmount?: number;
     isCancelled?: boolean;
+    commissionBreakdownText?: string;
+    commissionBase?: number;
+    commissionRate?: number;
+    labShare?: number;
   }>;
   totalValidCharges: number;
   totalPaymentsMade: number;
@@ -4137,7 +4141,13 @@ export function computeDoctorMonthlyLedger(
     discountAmount?: number;
     netPayable?: number;
     paidAmount?: number;
+    doctorCollectedAmount?: number;
+    overpaymentAmount?: number;
     isCancelled?: boolean;
+    commissionBreakdownText?: string;
+    commissionBase?: number;
+    commissionRate?: number;
+    labShare?: number;
   }> = [];
 
   const isTargetDocSelf = isDoctorNameSelf(cleanDoc);
@@ -4214,10 +4224,10 @@ export function computeDoctorMonthlyLedger(
             : Math.max(0, grossAmt - discountAmt - freeAmt);
         const paidAmt = Math.max(0, Number(r.billing.paidAmount) || 0);
         const doctorCollectedAmt = Math.max(0, Number(r.billing.doctorCollectedAmount) || 0);
-        const balanceDue =
-          r.billing.balanceAmount !== undefined && r.billing.balanceAmount !== null
-            ? Math.max(0, Number(r.billing.balanceAmount) || 0)
-            : Math.max(0, computedNetPayable - (paidAmt + doctorCollectedAmt));
+        const totalCollectedAmt = paidAmt + doctorCollectedAmt;
+        // Recompute true remaining due so even older records where doctor collected directly never show false balance
+        const balanceDue = Math.max(0, Math.round((computedNetPayable - totalCollectedAmt) * 100) / 100);
+        const overpayAmt = Math.max(0, Math.round((totalCollectedAmt - computedNetPayable) * 100) / 100);
         const isUnpaidOnly =
           charge === 0 &&
           balanceDue > 0 &&
@@ -4240,6 +4250,22 @@ export function computeDoctorMonthlyLedger(
         totalValidCharges += charge;
         runningBalance += charge;
         const linkedInv = invoicesByReportId.get(r.id);
+        const commRes = !isTargetDocSelf && !isCancelled
+          ? calculateDoctorCommissionBase(r, currentDocProfile, { excludeUncollected: true })
+          : null;
+        let commissionBreakdownText = '';
+        if (commRes && !commRes.isSelf) {
+          const dedParts: string[] = [];
+          if (commRes.discount > 0) dedParts.push(`Disc ₹${commRes.discount}`);
+          if (commRes.concession > 0) dedParts.push(`Free ₹${commRes.concession}`);
+          if (commRes.directCost > 0) dedParts.push(`Cost ₹${commRes.directCost}`);
+          if (commRes.otherDirectExpenses > 0) dedParts.push(`DirExp ₹${commRes.otherDirectExpenses}`);
+          if (commRes.extraExpense > 0) dedParts.push(`Exp ₹${commRes.extraExpense}`);
+          if (commRes.outsourceCost > 0) dedParts.push(`Outsrc ₹${commRes.outsourceCost}`);
+          if (commRes.uncollectedExcluded > 0) dedParts.push(`Due ₹${commRes.uncollectedExcluded}`);
+          const dedStr = dedParts.length > 0 ? ` (−${dedParts.join(', −')})` : '';
+          commissionBreakdownText = `Base ₹${commRes.commissionBase}${dedStr} × ${commRes.commissionPercentage}% = ₹${commRes.grossCommissionAmount} | Lab ₹${commRes.labShare}`;
+        }
 
         monthEntries.push({
           date: rDate,
@@ -4255,8 +4281,14 @@ export function computeDoctorMonthlyLedger(
           freeAmount: freeAmt,
           discountAmount: discountAmt,
           netPayable: computedNetPayable,
-          paidAmount: paidAmt + doctorCollectedAmt,
+          paidAmount: totalCollectedAmt,
+          doctorCollectedAmount: doctorCollectedAmt,
+          overpaymentAmount: overpayAmt,
           isCancelled,
+          commissionBreakdownText: commissionBreakdownText || undefined,
+          commissionBase: commRes?.commissionBase,
+          commissionRate: commRes?.commissionPercentage,
+          labShare: commRes?.labShare,
         });
       }
     }

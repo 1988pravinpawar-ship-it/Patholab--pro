@@ -15,7 +15,7 @@
  *    defaults — never wipes patient data).
  */
 
-import { verifyCoreQrPaymentInvariants } from './qrPaymentPolicy';
+import { UPI_QR_CORE_SPEC, verifyCoreQrPaymentInvariants } from './qrPaymentPolicy';
 import { verifyCoreReportUiRules } from './reportUiRules';
 import { encodeCode128B } from '../utils/barcodeEngine';
 import {
@@ -184,6 +184,9 @@ export function verifyPrintAndQrFloorPolicy(): { ok: boolean; errors: string[] }
   if (!rLock.NO_AMOUNT_LOCK_ON_REPORT) errors.push('REPORT_STATIC_QR_CORE_LOCK.NO_AMOUNT_LOCK_ON_REPORT must stay true');
   if (!rLock.USER_CONTROLLED_ONLY_IGNORES_PAID_STATUS) errors.push('REPORT_STATIC_QR_CORE_LOCK.USER_CONTROLLED_ONLY_IGNORES_PAID_STATUS must stay true');
   if (!rLock.NEVER_PUSH_TO_EXTRA_PAGE_FOR_QR_ONLY) errors.push('REPORT_STATIC_QR_CORE_LOCK.NEVER_PUSH_TO_EXTRA_PAGE_FOR_QR_ONLY must stay true');
+  if (UPI_QR_CORE_SPEC.ALLOW_PERCENT_ENCODED_AT_IN_VPA) errors.push('UPI_QR_CORE_SPEC.ALLOW_PERCENT_ENCODED_AT_IN_VPA must stay false');
+  if (UPI_QR_CORE_SPEC.ERROR_CORRECTION !== 'M') errors.push('UPI_QR_CORE_SPEC.ERROR_CORRECTION must stay M');
+  if (UPI_QR_CORE_SPEC.QUIET_ZONE_MARGIN < 3) errors.push('UPI_QR_CORE_SPEC.QUIET_ZONE_MARGIN must be >= 3');
   return { ok: errors.length === 0, errors };
 }
 

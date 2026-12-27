@@ -49,11 +49,95 @@ export function getCbcCanonicalRank(testId: string): number {
   return idx >= 0 ? idx : 999;
 }
 
+export const BILIRUBIN_PANEL_IDS: readonly string[] = [
+  'lft-tbili',
+  'lft-dbili',
+  'lft-ibili',
+];
+
+const BILI_ID_SET = new Set<string>(['lft-tbili', 'lft-dbili', 'lft-ibili', 'lft-total-bili', 'lft-direct-bili']);
+
+/**
+ * Whenever ANY Bilirubin test (Total, Direct, or Indirect) is selected in a test list
+ * or profile, automatically expand and keep all 3 together in exact serial order:
+ * Total Bilirubin → Direct Bilirubin → Indirect Bilirubin.
+ */
+export function expandBilirubinTestIds(testIds: string[]): string[] {
+  if (!Array.isArray(testIds) || testIds.length === 0) return testIds;
+  const hasAnyBili = testIds.some((id) => BILI_ID_SET.has(String(id || '').toLowerCase()));
+  if (!hasAnyBili) return testIds;
+
+  const out: string[] = [];
+  const seen = new Set<string>();
+  let insertedGroup = false;
+
+  for (const rawId of testIds) {
+    const idLower = String(rawId || '').toLowerCase();
+    if (BILI_ID_SET.has(idLower)) {
+      if (!insertedGroup) {
+        for (const bid of BILIRUBIN_PANEL_IDS) {
+          if (!seen.has(bid)) {
+            out.push(bid);
+            seen.add(bid);
+          }
+        }
+        insertedGroup = true;
+      }
+      continue;
+    }
+    if (!seen.has(rawId)) {
+      out.push(rawId);
+      seen.add(rawId);
+    }
+  }
+  return out;
+}
+
+/**
+ * Orders any existing Bilirubin rows inside a result array consecutively in exact
+ * serial order: Total Bilirubin → Direct Bilirubin → Indirect Bilirubin.
+ */
+export function ensureBilirubinSerialOrder<T extends { testId: string }>(items: T[]): T[] {
+  const rank = (id: string): number => {
+    const low = String(id || '').toLowerCase();
+    if (low === 'lft-tbili' || low === 'lft-total-bili') return 0;
+    if (low === 'lft-dbili' || low === 'lft-direct-bili') return 1;
+    if (low === 'lft-ibili') return 2;
+    return -1;
+  };
+  const indices: number[] = [];
+  const biliItems: T[] = [];
+  items.forEach((it, idx) => {
+    if (rank(it.testId) >= 0) {
+      indices.push(idx);
+      biliItems.push(it);
+    }
+  });
+  if (biliItems.length <= 1) return items;
+  biliItems.sort((a, b) => rank(a.testId) - rank(b.testId));
+  const out = [...items];
+  // Place consecutively starting at the first bilirubin slot so nothing splits them apart
+  const firstSlot = indices[0];
+  const nonBili = out.filter((it) => rank(it.testId) < 0);
+  const insertAt = nonBili.reduce((acc, _it, i) => (i < firstSlot ? acc + 1 : acc), 0);
+  const safeInsert = Math.min(insertAt, nonBili.length);
+  return [...nonBili.slice(0, safeInsert), ...biliItems, ...nonBili.slice(safeInsert)];
+}
+
 export function getHematologySubSectionHeading(
   testId: string,
   testName: string,
   category: string
 ): string | null {
+  const idLowerCheck = String(testId || '').toLowerCase();
+  const nameLowerCheck = String(testName || '').toLowerCase().trim();
+  if (
+    BILI_ID_SET.has(idLowerCheck) ||
+    /\bbilirubin\b/.test(nameLowerCheck)
+  ) {
+    return 'BILIRUBIN';
+  }
+
   const catLower = String(category || '').toLowerCase();
   if (
     !catLower.includes('cbc') &&

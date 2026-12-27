@@ -2,17 +2,23 @@ import QRCode from 'qrcode';
 import { BillPageFormat, BillPageSetup } from '../types/pathology';
 import {
   QR_PAYMENT_CORE_RULES,
+  UPI_QR_CORE_SPEC,
   StrictBillQrPolicy,
   QrPolicyInput,
   evaluateCoreQrPaymentPolicy,
   sanitizeQrAmountForUpi,
+  validateAndSanitizeUpiVpa,
+  buildCoreSafeUpiUri,
   verifyCoreQrPaymentInvariants,
 } from '../core/qrPaymentPolicy';
 
 export {
   QR_PAYMENT_CORE_RULES,
+  UPI_QR_CORE_SPEC,
   verifyCoreQrPaymentInvariants,
   sanitizeQrAmountForUpi,
+  validateAndSanitizeUpiVpa,
+  buildCoreSafeUpiUri,
 };
 export type { StrictBillQrPolicy, QrPolicyInput };
 
@@ -311,35 +317,35 @@ export function computeBillAutoScale(
   const rawQrMm = clamp(Number(setup?.paymentQrSizeMm) || 24, 10, 55);
   const clampedQrMm = Math.min(rawQrMm, Math.max(10, dims.contentWidthMm * 0.34));
   const qrCardExtraTextMm =
-    (setup?.paymentQrTitle !== '' ? 4 : 0) +
-    (setup?.paymentQrShowAmountText !== false ? 4.2 : 0) +
-    (setup?.paymentQrShowPayeeName !== false ? 6.5 : 0) +
-    (setup?.paymentQrShowUpiText !== false && setup?.paymentQrUpiId ? 4 : 0) +
-    (setup?.paymentQrSubtext ? 3.8 : 0) +
-    7;
-  const realQrCardHeightMm = setup?.showPaymentQr ? clampedQrMm + qrCardExtraTextMm : 0;
+    (setup?.paymentQrTitle !== '' ? 3.2 : 0) +
+    (setup?.paymentQrShowAmountText !== false ? 3.2 : 0) +
+    (setup?.paymentQrShowPayeeName !== false ? 4.0 : 0) +
+    (setup?.paymentQrShowUpiText !== false && setup?.paymentQrUpiId ? 3.2 : 0) +
+    (setup?.paymentQrSubtext ? 3.0 : 0) +
+    3.5;
+  const realQrCardHeightMm = setup?.showPaymentQr ? Math.min(clampedQrMm, 26) + qrCardExtraTextMm : 0;
   const baseSigHeightMm =
     setup?.showSignature !== false
-      ? (setup?.showSignatureImage ? clamp(Number(setup?.signatureImageHeightMm) || 14, 8, 28) : 0) +
-        (setup?.leaveBlankSignatureSpace ? clamp(Number(setup?.signatureSpaceMm) || 12, 4, 24) : 0) +
-        12
+      ? (setup?.showSignatureImage ? clamp(Number(setup?.signatureImageHeightMm) || 12, 8, 24) : 0) +
+        (setup?.leaveBlankSignatureSpace ? clamp(Number(setup?.signatureSpaceMm) || 10, 4, 20) : 0) +
+        9
       : 0;
   const isQrCentered = setup?.paymentQrPosition === 'bottom-center';
   const footerHeightEstimateMm =
     (isQrCentered
       ? realQrCardHeightMm + baseSigHeightMm
       : Math.max(realQrCardHeightMm, baseSigHeightMm)) +
-    (setup?.showThankYou !== false ? 6 : 0) +
-    4;
+    (setup?.showThankYou !== false ? 4.5 : 0) +
+    2.5;
   const headerReserveMm = setup?.showLabHeader === false ? clamp(Number(setup?.headerHeightMm) || 0, 0, 70) : 0;
   const footerReserveMm = clamp(Number(setup?.footerHeightMm) || 0, 0, 50);
   const estimatedNeededMm =
-    (setup?.showLabHeader === false ? headerReserveMm : 34 * clamp(widthScale, 0.45, 1.15)) +
-    17 * clamp(widthScale, 0.45, 1.1) +
-    7.5 +
-    Math.max(1, itemCount) * 6.8 * clamp(widthScale, 0.42, 1.05) +
-    36 * clamp(widthScale, 0.42, 1.1) +
-    footerHeightEstimateMm * clamp(widthScale, 0.5, 1.05) +
+    (setup?.showLabHeader === false ? headerReserveMm : 26 * clamp(widthScale, 0.45, 1.1)) +
+    14 * clamp(widthScale, 0.45, 1.05) +
+    6.2 +
+    Math.max(1, itemCount) * 5.6 * clamp(widthScale, 0.42, 1.02) +
+    26 * clamp(widthScale, 0.42, 1.05) +
+    footerHeightEstimateMm * clamp(widthScale, 0.5, 1.0) +
     footerReserveMm;
 
   const availableH = Math.max(24, dims.contentHeightMm);
@@ -461,27 +467,27 @@ function estimateQrFooterHeightMm(
   const rawQrMm = clamp(Number(setup?.paymentQrSizeMm) || 24, minScannableQrMm, 55);
   const clampedQrMm = Math.min(rawQrMm, Math.max(minScannableQrMm, dims.contentWidthMm * 0.34));
   const qrCardExtraTextMm =
-    (setup?.paymentQrTitle !== '' ? 4 : 0) +
-    (setup?.paymentQrShowAmountText !== false ? 4.2 : 0) +
-    (setup?.paymentQrShowPayeeName !== false ? 6.5 : 0) +
-    (setup?.paymentQrShowUpiText !== false && setup?.paymentQrUpiId ? 4 : 0) +
-    (setup?.paymentQrSubtext ? 3.8 : 0) +
-    7;
-  const realQrCardHeightMm = setup?.showPaymentQr ? clampedQrMm + qrCardExtraTextMm : 0;
+    (setup?.paymentQrTitle !== '' ? 3.2 : 0) +
+    (setup?.paymentQrShowAmountText !== false ? 3.2 : 0) +
+    (setup?.paymentQrShowPayeeName !== false ? 4.0 : 0) +
+    (setup?.paymentQrShowUpiText !== false && setup?.paymentQrUpiId ? 3.2 : 0) +
+    (setup?.paymentQrSubtext ? 3.0 : 0) +
+    3.5;
+  const realQrCardHeightMm = setup?.showPaymentQr ? Math.min(clampedQrMm, 26) + qrCardExtraTextMm : 0;
   const baseSigHeightMm =
     setup?.showSignature !== false
-      ? (setup?.showSignatureImage ? clamp(Number(setup?.signatureImageHeightMm) || 14, 8, 28) : 0) +
-        (setup?.leaveBlankSignatureSpace ? clamp(Number(setup?.signatureSpaceMm) || 12, 4, 24) : 0) +
-        12
+      ? (setup?.showSignatureImage ? clamp(Number(setup?.signatureImageHeightMm) || 12, 8, 24) : 0) +
+        (setup?.leaveBlankSignatureSpace ? clamp(Number(setup?.signatureSpaceMm) || 10, 4, 20) : 0) +
+        9
       : 0;
   const isQrCentered = setup?.paymentQrPosition === 'bottom-center';
   const footerH =
     (isQrCentered
       ? realQrCardHeightMm + baseSigHeightMm
       : Math.max(realQrCardHeightMm, baseSigHeightMm)) +
-    (setup?.showThankYou !== false ? 6 : 0) +
-    5;
-  return footerH * clamp(scale, 0.5, 1.08);
+    (setup?.showThankYou !== false ? 4.5 : 0) +
+    2.5;
+  return footerH * clamp(scale, 0.5, 1.02);
 }
 
 function estimateSingleRowHeightMm(
@@ -519,9 +525,14 @@ export function computePaginatedBill<T extends { name: string; amount: number }>
   const isRollOrAuto =
     Boolean(setup?.autoHeight) || setup?.format === '80mm' || setup?.format === '58mm';
 
-  // First check whether the whole bill comfortably fits on 1 page without shrinking or clipping
+  // First check whether the whole bill comfortably fits on 1 page (auto-scale gently down to 0.78 on fixed pages before ever spilling to Page 2)
   const singleMetrics = computeBillAutoScale(setup, Math.max(1, safeRows.length));
-  if (isRollOrAuto || safeRows.length <= 3 || singleMetrics.heightScale >= 0.98) {
+  const autoScaleFit = setup?.autoScaleToFit !== false;
+  const fitsSingleComfortably =
+    isRollOrAuto ||
+    safeRows.length <= 5 ||
+    singleMetrics.heightScale >= (autoScaleFit && safeRows.length <= 14 ? 0.78 : 0.96);
+  if (fitsSingleComfortably) {
     return {
       metrics: singleMetrics,
       isMultiPage: false,
@@ -539,32 +550,32 @@ export function computePaginatedBill<T extends { name: string; amount: number }>
     };
   }
 
-  // Multi-page readable sizing: lock comfortable font/padding similar to a crisp 4-row bill
-  const pageMetrics = computeBillAutoScale(setup, 4);
+  // Multi-page readable sizing: lock comfortable font/padding similar to a crisp 6-row bill
+  const pageMetrics = computeBillAutoScale(setup, 6);
   const dims = getEffectiveBillDimensions(setup);
-  const safeAvailableH = Math.max(40, dims.contentHeightMm - 6); // 6mm safety guard vs driver drift
-  const s = clamp(pageMetrics.scale, 0.45, 1.15);
+  const safeAvailableH = Math.max(40, dims.contentHeightMm - 4); // 4mm safety guard vs driver drift
+  const s = clamp(pageMetrics.scale, 0.45, 1.1);
 
   const firstHeaderH =
     (setup?.showLabHeader === false
       ? clamp(Number(setup?.headerHeightMm) || 0, 0, 70)
-      : 34 * s) +
-    17 * clamp(s, 0.45, 1.1) +
-    pageMetrics.sectionGapPx * PX_TO_MM * 2;
+      : 26 * s) +
+    14 * clamp(s, 0.45, 1.05) +
+    pageMetrics.sectionGapPx * PX_TO_MM * 1.6;
   const contHeaderH =
     (setup?.showLabHeader === false
       ? clamp(Number(setup?.headerHeightMm) || 0, 0, 70) * 0.45
-      : 16 * s) +
-    10 * s +
+      : 14 * s) +
+    9 * s +
     pageMetrics.sectionGapPx * PX_TO_MM;
-  const tableHeaderH = 7.8 * clamp(s, 0.5, 1.1);
-  const contFooterH = 12.5; // Closed divider + Carried Forward + Continued on Page X + Page k of N
-  const broughtForwardBarH = 7.2; // Slim Brought Forward summary bar above continuation table
-  const summaryAndTotalsH = 38 * clamp(s, 0.48, 1.12);
+  const tableHeaderH = 6.8 * clamp(s, 0.5, 1.05);
+  const contFooterH = 10.5; // Closed divider + Carried Forward + Continued on Page X + Page k of N
+  const broughtForwardBarH = 6.2; // Slim Brought Forward summary bar above continuation table
+  const summaryAndTotalsH = 27 * clamp(s, 0.48, 1.05);
   const finalQrFooterH =
     estimateQrFooterHeightMm(setup, dims, s) +
     clamp(Number(setup?.footerHeightMm) || 0, 0, 50) +
-    4; // page number line
+    3; // page number line
   const finalTailH = summaryAndTotalsH + finalQrFooterH;
 
   const rowHeights = safeRows.map((r) => estimateSingleRowHeightMm(r.name, pageMetrics));
@@ -682,29 +693,7 @@ export function buildUpiPaymentUri(params: {
   amount?: number;
   note?: string;
 }): string {
-  const upi = String(params.upiId || '').trim();
-  if (!upi) return '';
-  // Use strict RFC 3986 encoding (%20 for spaces, NOT URLSearchParams '+') so GPay, PhonePe,
-  // Paytm & BHIM always display the full Payee / Bank Account Name properly on scan.
-  const parts: string[] = [`pa=${encodeURIComponent(upi)}`];
-  const cleanName = String(params.payeeName || '').replace(/\s+/g, ' ').trim().slice(0, 50);
-  if (cleanName) {
-    parts.push(`pn=${encodeURIComponent(cleanName)}`);
-  }
-  const cleanAmount = sanitizeQrAmountForUpi(params.amount);
-  if (cleanAmount) {
-    parts.push(`am=${encodeURIComponent(cleanAmount)}`);
-  }
-  parts.push('cu=INR');
-  const cleanNote = String(params.note || '')
-    .replace(/[#/?&=+%]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 40);
-  if (cleanNote) {
-    parts.push(`tn=${encodeURIComponent(cleanNote)}`);
-  }
-  return `upi://pay?${parts.join('&')}`;
+  return buildCoreSafeUpiUri(params);
 }
 
 export async function generateUpiQrDataUrl(
@@ -712,12 +701,15 @@ export async function generateUpiQrDataUrl(
   options?: { highContrast?: boolean; sizePx?: number }
 ): Promise<string> {
   if (!uri) return '';
-  const sizePx = clamp(options?.sizePx || 360, 180, 640);
   try {
+    const scale =
+      options?.sizePx && options.sizePx >= 480
+        ? UPI_QR_CORE_SPEC.INTEGER_SCALE_LARGE
+        : UPI_QR_CORE_SPEC.INTEGER_SCALE_STANDARD;
     return await QRCode.toDataURL(uri, {
-      errorCorrectionLevel: options?.highContrast !== false ? 'H' : 'M',
-      margin: 2,
-      width: sizePx,
+      errorCorrectionLevel: UPI_QR_CORE_SPEC.ERROR_CORRECTION,
+      margin: UPI_QR_CORE_SPEC.QUIET_ZONE_MARGIN,
+      scale,
       color: {
         dark: '#000000',
         light: '#FFFFFF',
@@ -821,7 +813,7 @@ export async function resolveBillPaymentQrDataUrl(
   }
   const mode = setup.paymentQrMode || 'auto';
   const hasImage = Boolean(setup.paymentQrImageDataUrl && setup.paymentQrImageDataUrl.startsWith('data:image/'));
-  const hasUpi = Boolean(setup.paymentQrUpiId && setup.paymentQrUpiId.trim().includes('@'));
+  const hasUpi = Boolean(validateAndSanitizeUpiVpa(setup.paymentQrUpiId));
 
   if ((mode === 'image' || mode === 'auto') && hasImage) {
     return {
@@ -869,7 +861,7 @@ export async function resolveStaticReportQrDataUrl(params: {
 }): Promise<{ dataUrl: string; source: 'image' | 'upi' | 'none'; upiUri: string }> {
   const mode = params.mode || 'auto';
   const hasImage = Boolean(params.imageDataUrl && params.imageDataUrl.startsWith('data:image/'));
-  const hasUpi = Boolean(params.upiId && params.upiId.trim().includes('@'));
+  const hasUpi = Boolean(validateAndSanitizeUpiVpa(params.upiId));
 
   if ((mode === 'image' || mode === 'auto') && hasImage) {
     return { dataUrl: params.imageDataUrl!, source: 'image', upiUri: '' };

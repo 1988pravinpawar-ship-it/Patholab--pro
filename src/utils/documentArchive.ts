@@ -69,9 +69,50 @@ export function buildLazyDateRelativeSegments(dateStr?: string): {
   return { year, monthFolder, dateFolder: cleanDate };
 }
 
-export function buildLazyArchiveRelativePath(dateStr: string | undefined, filename: string): string {
+export function buildLazyArchiveRelativePath(
+  dateStr: string | undefined,
+  filename: string,
+  categoryFolder?: 'Reports' | 'Bills'
+): string {
   const { year, monthFolder, dateFolder } = buildLazyDateRelativeSegments(dateStr);
-  return `${year}/${monthFolder}/${dateFolder}/${sanitizeArchiveFilename(filename)}`;
+  const safeName = sanitizeArchiveFilename(filename);
+  return categoryFolder
+    ? `${categoryFolder}/${year}/${monthFolder}/${dateFolder}/${safeName}`
+    : `${year}/${monthFolder}/${dateFolder}/${safeName}`;
+}
+
+export function resolveArchiveDestination(
+  settings: LabSettings,
+  kind: ArchiveWriteLogEntry['kind']
+): { rootFolder: string; categoryFolder?: 'Reports' | 'Bills' } {
+  const pilot = settings.v4PilotConfig;
+  const isBill = kind === 'bill-pdf' || kind === 'bill-docx';
+  const separate = pilot?.separateReportBillFolders !== false;
+  const dedicated = isBill
+    ? (pilot?.billArchiveFolderPath || '').trim()
+    : (pilot?.reportArchiveFolderPath || '').trim();
+  if (separate && dedicated) {
+    return { rootFolder: dedicated };
+  }
+  const baseRoot = (pilot?.archiveFolderPath || '').trim();
+  if (separate) {
+    return { rootFolder: baseRoot, categoryFolder: isBill ? 'Bills' : 'Reports' };
+  }
+  return { rootFolder: baseRoot };
+}
+
+export async function listDesktopDrives(): Promise<string[]> {
+  if (typeof window === 'undefined') return [];
+  const desktop = (window as unknown as {
+    patholabDesktop?: { listDrives?: () => Promise<{ ok?: boolean; drives?: string[] }> };
+  }).patholabDesktop;
+  if (!desktop?.listDrives) return [];
+  try {
+    const res = await desktop.listDrives();
+    return Array.isArray(res?.drives) ? res.drives : [];
+  } catch {
+    return [];
+  }
 }
 
 export interface ArchiveWriteLogEntry {
@@ -208,7 +249,7 @@ export async function getStoredBrowserDirHandle(): Promise<any | null> {
   }
 }
 
-export async function pickArchiveRootFolder(): Promise<{
+export async function pickArchiveRootFolder(defaultPath?: string): Promise<{
   ok: boolean;
   label?: string;
   folderPath?: string;
@@ -216,11 +257,13 @@ export async function pickArchiveRootFolder(): Promise<{
 }> {
   if (typeof window === 'undefined') return { ok: false, error: 'NO_WINDOW' };
   const desktop = (window as unknown as {
-    patholabDesktop?: { selectArchiveFolder?: () => Promise<{ canceled: boolean; folderPath?: string }> };
+    patholabDesktop?: {
+      selectArchiveFolder?: (def?: string) => Promise<{ canceled: boolean; folderPath?: string }>;
+    };
   }).patholabDesktop;
 
   if (desktop?.selectArchiveFolder) {
-    const res = await desktop.selectArchiveFolder();
+    const res = await desktop.selectArchiveFolder(defaultPath);
     if (res.canceled || !res.folderPath) return { ok: false };
     return { ok: true, label: res.folderPath, folderPath: res.folderPath };
   }
@@ -284,7 +327,8 @@ export async function saveDocumentLazilyToArchive(params: {
     silentAutoSave = false,
   } = params;
   const safeName = sanitizeArchiveFilename(filename);
-  const relativePath = buildLazyArchiveRelativePath(dateStr, safeName);
+  const destination = resolveArchiveDestination(settings, kind);
+  const relativePath = buildLazyArchiveRelativePath(dateStr, safeName, destination.categoryFolder);
 
   // Rule: Never create empty directories if there are zero bytes to save
   if (!bytes || bytes.length === 0) {
@@ -296,6 +340,7 @@ export async function saveDocumentLazilyToArchive(params: {
       patholabDesktop?: {
         saveDocumentAtomic?: (payload: {
           rootFolder?: string;
+          categoryFolder?: 'Reports' | 'Bills';
           dateStr?: string;
           filename: string;
           dataBytes: number[];
@@ -306,7 +351,8 @@ export async function saveDocumentLazilyToArchive(params: {
     if (desktop?.saveDocumentAtomic) {
       try {
         const res = await desktop.saveDocumentAtomic({
-          rootFolder: settings.v4PilotConfig?.archiveFolderPath || '',
+          rootFolder: destination.rootFolder,
+          categoryFolder: destination.categoryFolder,
           dateStr,
           filename: safeName,
           dataBytes: Array.from(bytes),
@@ -356,7 +402,10 @@ export async function saveDocumentLazilyToArchive(params: {
         }
         if (perm === 'granted') {
           const { year, monthFolder, dateFolder } = buildLazyDateRelativeSegments(dateStr);
-          const yrDir = await rootHandle.getDirectoryHandle(year, { create: true });
+          const baseDir = destination.categoryFolder
+            ? await rootHandle.getDirectoryHandle(destination.categoryFolder, { create: true })
+            : rootHandle;
+          const yrDir = await baseDir.getDirectoryHandle(year, { create: true });
           const moDir = await yrDir.getDirectoryHandle(monthFolder, { create: true });
           const dayDir = await moDir.getDirectoryHandle(dateFolder, { create: true });
           const fileHandle = await dayDir.getFileHandle(safeName, { create: true });
@@ -695,7 +744,7 @@ export async function autoArchivePatientDocuments(params: {
 
   if (allowBill) {
     try {
-      const inv = invoice || syncInvoiceFromReport(report);
+      const inv = invoice || syncInvoiceFromReport(report, { readOnlyPreview: true });
       const billPageSetup = getStoredBillPageSettings();
       const { billRows, amountInWords } = buildReportBillRows(
         report,
@@ -869,7 +918,7 @@ export async function autoArchiveReportAndBillWordOnPrint(params: {
   }
 
   try {
-    const inv = syncInvoiceFromReport(report);
+    const inv = syncInvoiceFromReport(report, { readOnlyPreview: true });
     const billPageSetup = getStoredBillPageSettings();
     const { billRows, amountInWords } = buildReportBillRows(
       report,

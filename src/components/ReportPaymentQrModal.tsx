@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { PrintPageSettings } from '../types/pathology';
 import { getStoredBillPageSettings } from '../utils/storage';
-import { compressQrImageFile, resolveStaticReportQrDataUrl } from '../utils/billQr';
+import { compressQrImageFile, resolveStaticReportQrDataUrl, validateAndSanitizeUpiVpa } from '../utils/billQr';
 import { QrImageEditorModal } from './QrImageEditorModal';
 import {
   QrCode,
@@ -333,6 +333,13 @@ export const ReportPaymentQrModal: React.FC<ReportPaymentQrModalProps> = ({
                   placeholder="yourname@okicici"
                   className="w-full min-h-[36px] px-2.5 py-1 border border-[#CBD5E1] rounded-lg font-mono font-bold text-xs bg-white"
                 />
+                {Boolean((pageConfig.reportPaymentQrUpiId || '').trim()) && !validateAndSanitizeUpiVpa(pageConfig.reportPaymentQrUpiId) && (
+                  <div className="mt-1 px-2 py-1 rounded bg-rose-50 border border-rose-300 text-rose-800 text-[10px] font-bold">
+                    {isMr
+                      ? '⚠ चुकीचा UPI ID फॉरमॅट — बरोबर उदा. name@okaxis (स्पेस किंवा चुकीची चिन्हे नकोत). चुकीचा QR तयार होऊ दिला जाणार नाही.'
+                      : '⚠ Invalid UPI ID format (e.g. name@okaxis, no spaces/symbols). Broken QR generation is blocked for safety.'}
+                  </div>
+                )}
               </div>
 
               <div>
@@ -351,8 +358,8 @@ export const ReportPaymentQrModal: React.FC<ReportPaymentQrModalProps> = ({
                     <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
                     <span>
                       {isMr
-                        ? 'बँक खात्यातील अचूक नाव टाका म्हणजे स्कॅन केल्यावर व रिपोर्टवर दोन्ही ठिकाणी तेच नाव दिसेल.'
-                        : 'Enter exact bank account name so it displays clearly on both report & UPI scan.'}
+                        ? 'बँक खात्यातील अचूक नाव टाका (अंतिम बँकिंग नाव GPay/PhonePe स्वतः बँकेकडून दाखवतात). अपलोड केलेल्या फोटोसाठी हे नाव फक्त कागदावर दिसते.'
+                        : 'Enter exact bank account name (final verified banking name is fetched by GPay/PhonePe from your bank). For uploaded photos, this name prints on paper only.'}
                     </span>
                   </div>
                 )}
@@ -391,8 +398,11 @@ export const ReportPaymentQrModal: React.FC<ReportPaymentQrModalProps> = ({
                     style={{
                       width: `${Math.min(Math.max(qrSize, 16), 40)}mm`,
                       height: `${Math.min(Math.max(qrSize, 16), 40)}mm`,
-                      imageRendering: 'pixelated',
-                      filter: pageConfig.reportPaymentQrHighContrast !== false ? 'contrast(1.25)' : undefined,
+                      imageRendering: previewQr.source === 'upi' ? 'pixelated' : 'auto',
+                      filter:
+                        previewQr.source === 'image' && pageConfig.reportPaymentQrHighContrast !== false
+                          ? 'contrast(1.12)'
+                          : undefined,
                     }}
                   />
                   {pageConfig.reportPaymentQrShowPayeeName !== false && effectivePayee && (

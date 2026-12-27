@@ -21,6 +21,7 @@ import {
   findPreviousResultForParameter,
   validateCbcDifferentialCount,
   validateBilirubinLogic,
+  classifyCbcDiffRole,
   CLINICAL_TEMPLATES,
 } from '../utils/fieldTypes';
 import { normalizeLiveInput, capitalizeProperly } from '../utils/textFormatting';
@@ -642,12 +643,12 @@ export const ResultEntryTable: React.FC<ResultEntryTableProps> = ({
                   className="inline-flex items-center gap-1 font-bold text-[#92400E] bg-[#FEF3C7] px-2 py-0.5 rounded-md border border-amber-300 text-xs"
                   title={
                     isMr
-                      ? 'रिएजंट/लॅब खर्च (एकूण बिलातून वजा)'
-                      : 'Reagent cost deducted'
+                      ? 'रिएजंट/लॅब खर्च (डॉक्टर % पूर्वी वजा होणारी रक्कम)'
+                      : 'Reagent/lab direct cost (deducted before doctor %)'
                   }
                 >
                   <span>{isMr ? 'खर्च:' : 'Cost:'}</span>
-                  <strong className="font-mono">-₹{totalCosts}</strong>
+                  <strong className="font-mono">₹{totalCosts}</strong>
                 </span>
               )}
             </>
@@ -839,14 +840,32 @@ export const ResultEntryTable: React.FC<ResultEntryTableProps> = ({
 
       {/* Clinical Validation Warning Banners */}
       {cbcDiffValidation.warning && (
-        <div className="bg-[#FEF3C7] border-b border-amber-300 px-4 py-2.5 space-y-2 text-[15px] text-[#92400E] font-bold animate-in fade-in">
+        <div
+          className={`px-4 py-2.5 space-y-2 text-[15px] font-bold animate-in fade-in border-b-2 ${
+            cbcDiffValidation.shouldBlockFinalization
+              ? 'bg-[#FEE2E2] border-red-500 text-[#B91C1C]'
+              : 'bg-[#FEF3C7] border-amber-300 text-[#92400E]'
+          }`}
+        >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <AlertTriangle className="w-5 h-5 text-amber-700 shrink-0" />
+              <AlertTriangle
+                className={`w-5 h-5 shrink-0 ${
+                  cbcDiffValidation.shouldBlockFinalization ? 'text-[#B91C1C] animate-pulse' : 'text-amber-700'
+                }`}
+              />
               <span>{cbcDiffValidation.warning}</span>
             </div>
-            <span className="text-sm text-[#92400E] bg-white px-2.5 py-1 rounded-lg border border-amber-300 font-mono shrink-0">
-              Differential Sum: {cbcDiffValidation.totalPercentage}% (Required: 100%)
+            <span
+              className={`text-sm bg-white px-2.5 py-1 rounded-lg border font-mono shrink-0 ${
+                cbcDiffValidation.shouldBlockFinalization
+                  ? 'text-[#B91C1C] border-red-400 font-black'
+                  : 'text-[#92400E] border-amber-300'
+              }`}
+            >
+              {isMr
+                ? `DLC एकूण: ${cbcDiffValidation.totalPercentage}% (आवश्यक: 100%)`
+                : `Differential Sum: ${cbcDiffValidation.totalPercentage}% (Required: 100%)`}
             </span>
           </div>
           <div className="flex flex-wrap items-center gap-2 text-xs font-semibold">
@@ -856,36 +875,38 @@ export const ResultEntryTable: React.FC<ResultEntryTableProps> = ({
               onChange={(e) => setDlcOverrideReason(e.target.value)}
               placeholder={
                 isMr
-                  ? 'मंजूर ओव्हरराईड कारण नोंदवा (उदा. NRBCs / Atypical cells आढळले)...'
-                  : 'Document clinical override reason (e.g. NRBCs / atypical cells noted)...'
+                  ? 'मंजूर क्लिनिकल टीप नोंदवा (उदा. NRBCs / Atypical cells) — तरीही सेव्ह/प्रिंटसाठी 100% आवश्यक'
+                  : 'Document clinical note (e.g. NRBCs / atypical cells) — exact 100% still required to Save/Print'
               }
-              className="flex-1 min-w-[240px] px-3 py-1.5 bg-white border border-amber-400 rounded-lg text-[#263746]"
+              className={`flex-1 min-w-[240px] px-3 py-1.5 bg-white border rounded-lg text-[#263746] ${
+                cbcDiffValidation.shouldBlockFinalization ? 'border-red-400' : 'border-amber-400'
+              }`}
             />
             <button
               type="button"
               onClick={() => {
                 if (!dlcOverrideReason.trim()) return;
                 const diffIdx = results.findIndex((r) => {
-                  const n = (r.testName || '').toLowerCase();
-                  return (
-                    r.testId.includes('neut') ||
-                    r.testId.includes('lymph') ||
-                    n.includes('neutrophil')
-                  );
+                  const role = classifyCbcDiffRole(r);
+                  return role === 'neut' || role === 'lymph5' || role === 'lymph3';
                 });
                 if (diffIdx >= 0) {
                   onUpdateResult(diffIdx, {
-                    customNote: `DLC Override (${cbcDiffValidation.totalPercentage}%): ${dlcOverrideReason.trim()}`,
+                    customNote: `DLC Note (${cbcDiffValidation.totalPercentage}%): ${dlcOverrideReason.trim()}`,
                   });
                   setAutoCalcToast(
-                    isMr ? '✅ DLC ओव्हरराईड कारण जतन झाले!' : '✅ DLC override reason saved!'
+                    isMr ? '✅ DLC क्लिनिकल टीप जतन झाली!' : '✅ DLC clinical note saved!'
                   );
                   setTimeout(() => setAutoCalcToast(null), 3000);
                 }
               }}
-              className="px-3 py-1.5 bg-amber-700 hover:bg-amber-800 text-white rounded-lg font-bold cursor-pointer"
+              className={`px-3 py-1.5 text-white rounded-lg font-bold cursor-pointer ${
+                cbcDiffValidation.shouldBlockFinalization
+                  ? 'bg-[#B91C1C] hover:bg-red-800'
+                  : 'bg-amber-700 hover:bg-amber-800'
+              }`}
             >
-              {isMr ? 'कारण जतन करा' : 'Save Override Reason'}
+              {isMr ? 'टीप जतन करा' : 'Save Note'}
             </button>
           </div>
         </div>
@@ -1477,6 +1498,32 @@ export const ResultEntryTable: React.FC<ResultEntryTableProps> = ({
                                           }
                                         />
                                         {renderStatusBadge(item.status)}
+                                        {(() => {
+                                          const diffRole = classifyCbcDiffRole(item);
+                                          if (!diffRole) return null;
+                                          const rawNum = parseFloat((item.result || '').replace(/,/g, ''));
+                                          const isEosNegative = diffRole === 'eos' && !isNaN(rawNum) && rawNum < 0;
+                                          const isEosHigh = diffRole === 'eos' && !isNaN(rawNum) && rawNum > (master?.maxNormal ?? 6);
+                                          const showDlcLockFlag = cbcDiffValidation.shouldBlockFinalization;
+                                          if (!isEosNegative && !isEosHigh && !showDlcLockFlag) return null;
+                                          return (
+                                            <span
+                                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#FEE2E2] text-[#B91C1C] border border-red-400 text-[10px] font-black whitespace-nowrap shrink-0"
+                                              title={cbcDiffValidation.warning || ''}
+                                            >
+                                              <AlertTriangle className="w-3 h-3 shrink-0" />
+                                              {isEosNegative
+                                                ? isMr
+                                                  ? `ऋण! (${item.result}%)`
+                                                  : `Neg! (${item.result}%)`
+                                                : showDlcLockFlag
+                                                ? `DLC ${cbcDiffValidation.totalPercentage}% ≠ 100%`
+                                                : isMr
+                                                ? `Eos उच्च (>6%)`
+                                                : `Eos High (>6%)`}
+                                            </span>
+                                          );
+                                        })()}
                                       </div>
                                       {rowValidationErrors[index] && (
                                         <div className="text-[11px] font-bold text-[#B91C1C]">

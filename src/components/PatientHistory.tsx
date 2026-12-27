@@ -1,7 +1,17 @@
 import React, { useState, useMemo } from 'react';
-import { PatientLabReport } from '../types/pathology';
+import { LabSettings, PatientLabReport } from '../types/pathology';
 import { formatINR } from '../utils/calculator';
-import { exportPatientsToExcelCSV } from '../utils/storage';
+import { exportPatientsToExcelCSV, getStoredSettings } from '../utils/storage';
+import {
+  formatNumericUhid,
+  getPatientHistoryGroupKey,
+  normalizeNameForUhidMatch,
+} from '../utils/uhidHelper';
+import {
+  buildDirectWhatsAppUrl,
+  openDirectWhatsApp,
+} from '../utils/whatsappHelper';
+import { buildWhatsAppReportNotificationText } from '../utils/pdfReportGenerator';
 import {
   Search,
   FileText,
@@ -10,12 +20,15 @@ import {
   Trash2,
   Copy,
   User,
+  Users,
+  List,
   Filter,
   FileSpreadsheet,
   BarChart3,
   PieChart as PieChartIcon,
   ChevronDown,
   ChevronUp,
+  MessageCircle,
 } from 'lucide-react';
 
 export type PatientHistoryStatusFilter =
@@ -36,6 +49,7 @@ interface PatientHistoryProps {
   language: 'mr' | 'en';
   controlledStatusFilter?: PatientHistoryStatusFilter;
   onStatusFilterChange?: (status: PatientHistoryStatusFilter) => void;
+  settings?: LabSettings;
 }
 
 export const PatientHistory: React.FC<PatientHistoryProps> = ({
@@ -47,10 +61,13 @@ export const PatientHistory: React.FC<PatientHistoryProps> = ({
   language,
   controlledStatusFilter,
   onStatusFilterChange,
+  settings,
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [internalStatusFilter, setInternalStatusFilter] =
     useState<PatientHistoryStatusFilter>('All');
+  const [viewMode, setViewMode] = useState<'grouped' | 'flat'>('grouped');
+  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
 
   const statusFilter = controlledStatusFilter ?? internalStatusFilter;
   const setStatusFilter = (next: PatientHistoryStatusFilter) => {
@@ -62,6 +79,14 @@ export const PatientHistory: React.FC<PatientHistoryProps> = ({
   const [showCharts, setShowCharts] = useState(true);
   const [confirmDeleteReportId, setConfirmDeleteReportId] = useState<string | null>(null);
   const isMr = language === 'mr';
+
+  const handleDirectWhatsAppFromHistory = (rep: PatientLabReport) => {
+    const mobile = (rep.patient?.contact || '').trim();
+    const safeSettings: LabSettings = settings || getStoredSettings();
+    const msg = buildWhatsAppReportNotificationText(rep, safeSettings);
+    const url = buildDirectWhatsAppUrl(mobile, msg);
+    openDirectWhatsApp(url);
+  };
 
   // Last 30 days traffic data calculation
   const trafficData = useMemo(() => {
@@ -132,12 +157,33 @@ export const PatientHistory: React.FC<PatientHistoryProps> = ({
     return list;
   }, [reports, isMr]);
 
+  const rawSearch = searchTerm.trim().toLowerCase();
+  const normSearchName = normalizeNameForUhidMatch(searchTerm);
+  const normSearchNum = formatNumericUhid(searchTerm).toLowerCase();
+
   const filtered = reports.filter((rep) => {
-    const matchesSearch =
-      rep.patient.fullName.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      rep.patient.patientId.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      rep.patient.contact.includes(searchTerm) ||
-      rep.patient.referringDoctor.toLowerCase().includes(searchTerm.toLowerCase());
+    let matchesSearch = true;
+    if (rawSearch) {
+      const fullNameLow = (rep.patient.fullName || '').toLowerCase();
+      const normName = normalizeNameForUhidMatch(rep.patient.fullName);
+      const pidLow = String(rep.patient.patientId || '').toLowerCase();
+      const pidClean = pidLow.replace(/^#/, '');
+      const uhidLow = String(rep.patient.uhid || '').toLowerCase();
+      const uhidNum = formatNumericUhid(rep.patient.uhid).toLowerCase();
+      const billLow = String(rep.billing?.billNumber || '').toLowerCase();
+      const contactRaw = String(rep.patient.contact || '');
+      const docLow = String(rep.patient.referringDoctor || '').toLowerCase();
+      matchesSearch =
+        fullNameLow.includes(rawSearch) ||
+        (Boolean(normSearchName) && normName.includes(normSearchName)) ||
+        pidLow.includes(rawSearch) ||
+        pidClean === normSearchNum ||
+        uhidLow.includes(rawSearch) ||
+        (Boolean(uhidNum) && (uhidNum === normSearchNum || uhidNum.includes(rawSearch))) ||
+        billLow.includes(rawSearch) ||
+        contactRaw.includes(rawSearch) ||
+        docLow.includes(rawSearch);
+    }
     const matchesStatus =
       statusFilter === 'All'
         ? true
@@ -151,6 +197,67 @@ export const PatientHistory: React.FC<PatientHistoryProps> = ({
     return matchesSearch && matchesStatus;
   });
 
+  // Group filtered reports by patient (UHID first, safe name+mobile fallback for legacy records)
+  const groupedPatients = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        groupKey: string;
+        uhidDisplay: string;
+        fullName: string;
+        contact: string;
+        ageSex: string;
+        referringDoctor: string;
+        reports: PatientLabReport[];
+        totalBilled: number;
+        totalPaid: number;
+        totalDue: number;
+        latestDate: string;
+      }
+    >();
+
+    const sorted = [...filtered].sort((a, b) => {
+      const da = a.patient.reportDate || a.createdAt || '';
+      const db = b.patient.reportDate || b.createdAt || '';
+      return db.localeCompare(da);
+    });
+
+    for (const rep of sorted) {
+      const gKey = getPatientHistoryGroupKey(rep.patient);
+      const uhidD = formatNumericUhid(rep.patient.uhid);
+      const active = rep.reportStatus !== 'Cancelled';
+      const billed = active ? rep.billing?.netPatientPayable || 0 : 0;
+      const paid = active ? rep.billing?.paidAmount || 0 : 0;
+      const due = active ? rep.billing?.balanceAmount || 0 : 0;
+      const existing = map.get(gKey);
+      if (existing) {
+        existing.reports.push(rep);
+        if (!existing.uhidDisplay && uhidD) existing.uhidDisplay = uhidD;
+        if (!existing.contact && rep.patient.contact) existing.contact = rep.patient.contact;
+        existing.totalBilled += billed;
+        existing.totalPaid += paid;
+        existing.totalDue += due;
+      } else {
+        map.set(gKey, {
+          groupKey: gKey,
+          uhidDisplay: uhidD,
+          fullName: rep.patient.fullName || '-',
+          contact: rep.patient.contact || '',
+          ageSex: `${rep.patient.age || '-'} ${
+            rep.patient.ageUnit === 'years' ? 'Yrs' : rep.patient.ageUnit
+          } / ${rep.patient.gender}`,
+          referringDoctor: rep.patient.referringDoctor || 'Self',
+          reports: [rep],
+          totalBilled: billed,
+          totalPaid: paid,
+          totalDue: due,
+          latestDate: rep.patient.reportDate || (rep.createdAt || '').slice(0, 10),
+        });
+      }
+    }
+    return Array.from(map.values());
+  }, [filtered]);
+
   // Export Visible Filtered Rows/Core Columns vs All Columns Database
   const handleExcelExport = () => {
     if (exportColumnMode === 'all') {
@@ -159,6 +266,7 @@ export const PatientHistory: React.FC<PatientHistoryProps> = ({
     }
     const BOM = '\uFEFF';
     const headers = [
+      'UHID',
       'Patient ID',
       'Report Date',
       'Patient Name',
@@ -172,6 +280,7 @@ export const PatientHistory: React.FC<PatientHistoryProps> = ({
       'Status',
     ];
     const rows = filtered.map((r) => [
+      `"${formatNumericUhid(r.patient.uhid)}"`,
       `"${r.patient.patientId}"`,
       `"${r.patient.reportDate}"`,
       `"${(r.patient.fullName || '').replace(/"/g, '""')}"`,
@@ -501,8 +610,8 @@ export const PatientHistory: React.FC<PatientHistoryProps> = ({
                 onChange={(e) => setSearchTerm(e.target.value)}
                 placeholder={
                   isMr
-                    ? 'नाव, मोबाईल, PID किंवा डॉक्टर शोधा...'
-                    : 'Search by name, contact, PID, or doctor...'
+                    ? 'UHID, रुग्णाचे नाव, मोबाईल, बिल नं, PID किंवा डॉक्टर शोधा...'
+                    : 'Search by UHID, name, mobile, bill no, PID, or doctor...'
                 }
                 className="w-full min-h-[44px] pl-9 pr-9 py-2 bg-white border border-[#CBD5E1] focus:border-[#1D4ED8] rounded-xl text-base font-medium text-[#263746] placeholder:text-[#4B5563] focus:ring-2 focus:ring-[#1D4ED8] transition outline-none"
               />
@@ -573,13 +682,19 @@ export const PatientHistory: React.FC<PatientHistoryProps> = ({
             </div>
           </div>
 
-          {/* Result summary */}
-          <div className="flex items-center justify-between text-sm text-[#4B5563]">
+          {/* Result summary & view mode toggle */}
+          <div className="flex items-center justify-between gap-2 flex-wrap text-sm text-[#4B5563]">
             <div className="flex items-center gap-2 flex-wrap">
               <span className="text-sm font-bold text-[#263746]">
                 {isMr ? 'शोध निकाल:' : 'Showing:'}{' '}
-                <span className="text-[#1D4ED8] font-extrabold">{filtered.length}</span> /{' '}
-                {reports.length}
+                <span className="text-[#1D4ED8] font-extrabold">{filtered.length}</span>{' '}
+                {isMr ? 'नोंदी' : 'visits'}
+                {viewMode === 'grouped' && (
+                  <span className="text-[#0F766E] font-bold">
+                    {' '}({groupedPatients.length} {isMr ? 'पेशंट' : 'patients'})
+                  </span>
+                )}
+                {' '}/ {reports.length}
               </span>
               {searchTerm && (
                 <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg bg-[#EFF6FF] text-[#1D4ED8] text-sm font-bold border border-[#BFDBFE]">
@@ -605,22 +720,51 @@ export const PatientHistory: React.FC<PatientHistoryProps> = ({
               )}
             </div>
 
-            {(searchTerm || statusFilter !== 'All') && (
-              <button
-                type="button"
-                onClick={() => {
-                  setSearchTerm('');
-                  setStatusFilter('All');
-                }}
-                className="min-h-[36px] px-2.5 text-sm text-[#1D4ED8] font-bold hover:underline cursor-pointer"
-              >
-                {isMr ? 'रीसेट' : 'Reset'}
-              </button>
-            )}
+            <div className="flex items-center gap-2 flex-wrap">
+              <div className="inline-flex rounded-xl border border-[#CBD5E1] bg-white p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setViewMode('grouped')}
+                  className={`min-h-[34px] px-2.5 rounded-lg text-xs sm:text-sm font-bold flex items-center gap-1 cursor-pointer transition ${
+                    viewMode === 'grouped'
+                      ? 'bg-[#0F766E] text-white'
+                      : 'text-[#263746] hover:bg-[#F3F6F8]'
+                  }`}
+                >
+                  <Users className="w-3.5 h-3.5" />
+                  <span>{isMr ? 'पेशंटनुसार एकत्र (UHID)' : 'Grouped by Patient'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('flat')}
+                  className={`min-h-[34px] px-2.5 rounded-lg text-xs sm:text-sm font-bold flex items-center gap-1 cursor-pointer transition ${
+                    viewMode === 'flat'
+                      ? 'bg-[#17324D] text-white'
+                      : 'text-[#263746] hover:bg-[#F3F6F8]'
+                  }`}
+                >
+                  <List className="w-3.5 h-3.5" />
+                  <span>{isMr ? 'सर्व नोंदी' : 'All Visits'}</span>
+                </button>
+              </div>
+
+              {(searchTerm || statusFilter !== 'All') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchTerm('');
+                    setStatusFilter('All');
+                  }}
+                  className="min-h-[36px] px-2.5 text-sm text-[#1D4ED8] font-bold hover:underline cursor-pointer"
+                >
+                  {isMr ? 'रीसेट' : 'Reset'}
+                </button>
+              )}
+            </div>
           </div>
         </div>
 
-        {/* Table */}
+        {/* Table / Grouped View */}
         {filtered.length === 0 ? (
           <div className="p-8 text-center text-[#4B5563]">
             <User className="w-8 h-8 mx-auto text-[#4B5563] mb-2" />
@@ -628,12 +772,203 @@ export const PatientHistory: React.FC<PatientHistoryProps> = ({
               {isMr ? 'कोणतेही रेकॉर्ड सापडले नाहीत.' : 'No matching records found.'}
             </p>
           </div>
+        ) : viewMode === 'grouped' ? (
+          <div className="divide-y divide-[#CBD5E1]">
+            {groupedPatients.map((grp) => {
+              const isSearching = Boolean(rawSearch);
+              const isExpanded =
+                isSearching ||
+                expandedGroups[grp.groupKey] !== undefined
+                  ? isSearching || expandedGroups[grp.groupKey]
+                  : grp.reports.length <= 3 && groupedPatients.length <= 5;
+              return (
+                <div key={grp.groupKey} className="bg-white">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setExpandedGroups((prev) => ({
+                        ...prev,
+                        [grp.groupKey]: !isExpanded,
+                      }))
+                    }
+                    className="w-full px-4 py-3 bg-[#F8FAFC] hover:bg-[#EFF6FF] transition flex flex-wrap items-center justify-between gap-3 text-left cursor-pointer"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        {grp.uhidDisplay ? (
+                          <span className="font-mono text-xs sm:text-sm font-black px-2 py-0.5 rounded-lg bg-[#0F766E] text-white">
+                            UHID: {grp.uhidDisplay}
+                          </span>
+                        ) : (
+                          <span className="font-mono text-xs font-bold px-2 py-0.5 rounded-lg bg-[#E2E8F0] text-[#334155]">
+                            {isMr ? 'जुनी नोंद' : 'Legacy'}
+                          </span>
+                        )}
+                        <span className="font-extrabold text-[#17324D] text-base sm:text-lg">
+                          {grp.fullName}
+                        </span>
+                        <span className="text-xs sm:text-sm font-bold px-2 py-0.5 rounded-lg bg-[#EFF6FF] text-[#1D4ED8] border border-[#BFDBFE]">
+                          {grp.reports.length} {isMr ? 'रिपोर्ट / बिले' : 'visits'}
+                        </span>
+                      </div>
+                      <div className="text-sm text-[#4B5563] mt-0.5">
+                        {grp.ageSex}
+                        {grp.contact ? ` • 📞 ${grp.contact}` : ''}
+                        {grp.latestDate ? ` • ${isMr ? 'शेवटची भेट:' : 'Last:'} ${grp.latestDate}` : ''}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-4 shrink-0">
+                      <div className="text-right font-mono text-sm">
+                        <div className="font-bold text-[#263746]">
+                          {isMr ? 'एकूण बिल:' : 'Total:'} {formatINR(grp.totalBilled)}
+                        </div>
+                        {grp.totalDue > 0 ? (
+                          <div className="font-bold text-[#B91C1C]">
+                            {isMr ? 'बाकी:' : 'Due:'} {formatINR(grp.totalDue)}
+                          </div>
+                        ) : (
+                          <div className="font-bold text-[#166534]">
+                            {isMr ? 'जमा पूर्ण' : 'Paid'}
+                          </div>
+                        )}
+                      </div>
+                      <span className="text-[#17324D]">
+                        {isExpanded ? <ChevronUp className="w-5 h-5" /> : <ChevronDown className="w-5 h-5" />}
+                      </span>
+                    </div>
+                  </button>
+
+                  {isExpanded && (
+                    <div className="overflow-x-auto border-t border-[#E2E8F0]">
+                      <table className="w-full text-left text-sm sm:text-[15px] border-collapse">
+                        <tbody className="divide-y divide-[#E9EEF2]">
+                          {grp.reports.map((item) => (
+                            <tr key={item.id} className="hover:bg-[#F3F6F8] transition">
+                              <td className="py-2.5 px-4 whitespace-nowrap">
+                                <div className="font-mono font-bold text-[#17324D]">
+                                  PID #{item.patient.patientId}
+                                  {item.billing?.billNumber ? ` • Bill #${item.billing.billNumber}` : ''}
+                                </div>
+                                <div className="text-xs sm:text-sm text-[#4B5563] font-mono">
+                                  {item.patient.reportDate} • Ref: {item.patient.referringDoctor || 'Self'}
+                                </div>
+                              </td>
+                              <td className="py-2.5 px-3 min-w-[160px]">
+                                <span className="font-bold text-[#263746] bg-[#F3F6F8] px-2 py-0.5 rounded-lg text-xs border border-[#D4DEE6] mr-1.5">
+                                  {item.results.length} {isMr ? 'चाचण्या' : 'tests'}
+                                </span>
+                                <span className="text-sm text-[#4B5563]">
+                                  {item.results.map((r) => r.testName).join(', ')}
+                                </span>
+                              </td>
+                              <td className="py-2.5 px-3 text-right font-mono whitespace-nowrap">
+                                <div className="font-bold text-[#263746]">
+                                  {formatINR(item.billing.netPatientPayable)}
+                                </div>
+                                {item.billing.balanceAmount > 0 ? (
+                                  <div className="text-xs font-bold text-[#B91C1C]">
+                                    {isMr ? 'बाकी:' : 'Due:'} {formatINR(item.billing.balanceAmount)}
+                                  </div>
+                                ) : (
+                                  <div className="text-xs font-bold text-[#166534]">
+                                    {isMr ? 'निल' : 'Paid'}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                                <div className="inline-flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => onSelectReportToPrint(item, 'report')}
+                                    title={isMr ? 'रिपोर्ट प्रिंट करा' : 'Print Report'}
+                                    className="min-h-[38px] px-2.5 bg-[#EFF6FF] hover:bg-blue-100 text-[#1D4ED8] rounded-lg border border-[#BFDBFE] cursor-pointer flex items-center gap-1 text-xs font-bold"
+                                  >
+                                    <FileText className="w-4 h-4" />
+                                    <span className="hidden md:inline">{isMr ? 'रिपोर्ट' : 'Report'}</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => onSelectReportToPrint(item, 'invoice')}
+                                    title={isMr ? 'बिल प्रिंट करा' : 'Print Bill'}
+                                    className="min-h-[38px] px-2.5 bg-[#DCFCE7] hover:bg-emerald-200 text-[#166534] rounded-lg border border-[#86EFAC] cursor-pointer flex items-center gap-1 text-xs font-bold"
+                                  >
+                                    <Receipt className="w-4 h-4" />
+                                    <span className="hidden md:inline">{isMr ? 'बिल' : 'Bill'}</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDirectWhatsAppFromHistory(item)}
+                                    title={isMr ? 'थेट WhatsApp ला पाठवा' : 'Send Direct on WhatsApp'}
+                                    className="min-h-[38px] px-2.5 bg-[#25D366]/15 hover:bg-[#25D366]/25 text-[#15803D] rounded-lg border border-[#86EFAC] cursor-pointer flex items-center gap-1 text-xs font-bold"
+                                  >
+                                    <MessageCircle className="w-4 h-4" />
+                                    <span className="hidden md:inline">WA</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => onEditReport(item)}
+                                    title={isMr ? 'एडिट करा' : 'Edit'}
+                                    className="min-h-[38px] px-2 bg-[#F3F6F8] hover:bg-slate-200 text-[#263746] rounded-lg border border-[#CBD5E1] cursor-pointer flex items-center"
+                                  >
+                                    <Edit className="w-4 h-4" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => onDuplicateReport(item)}
+                                    title={isMr ? 'याच UHID वर नवीन भेट' : 'New Visit (Same UHID)'}
+                                    className="min-h-[38px] px-2 bg-[#EFF6FF] hover:bg-blue-100 text-[#17324D] rounded-lg border border-[#BFDBFE] cursor-pointer flex items-center"
+                                  >
+                                    <Copy className="w-4 h-4" />
+                                  </button>
+                                  {confirmDeleteReportId === item.id ? (
+                                    <div className="inline-flex items-center gap-1">
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          onDeleteReport(item.id);
+                                          setConfirmDeleteReportId(null);
+                                        }}
+                                        className="min-h-[38px] px-2.5 bg-[#B91C1C] text-white rounded-lg text-xs font-bold cursor-pointer"
+                                      >
+                                        {isMr ? 'हटवा' : 'Confirm'}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setConfirmDeleteReportId(null)}
+                                        className="min-h-[38px] px-2 bg-[#F3F6F8] border border-[#CBD5E1] text-[#263746] rounded-lg text-xs font-bold cursor-pointer"
+                                      >
+                                        ✕
+                                      </button>
+                                    </div>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmDeleteReportId(item.id)}
+                                      title={isMr ? 'हटवा' : 'Delete'}
+                                      className="min-h-[38px] px-2 bg-[#FEE2E2] hover:bg-red-200 text-[#B91C1C] rounded-lg border border-[#FCA5A5] cursor-pointer flex items-center"
+                                    >
+                                      <Trash2 className="w-4 h-4" />
+                                    </button>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-[15px] border-collapse">
               <thead>
                 <tr className="bg-[#F3F6F8] text-[#263746] font-bold border-b border-[#D4DEE6] text-sm">
-                  <th className="py-3 px-3">{isMr ? 'आयडी / तारीख' : 'PID / Date'}</th>
+                  <th className="py-3 px-3">{isMr ? 'UHID / आयडी / तारीख' : 'UHID / PID / Date'}</th>
                   <th className="py-3 px-3 min-w-[170px]">
                     {isMr ? 'रुग्णाचे नाव' : 'Patient Name'}
                   </th>
@@ -641,7 +976,7 @@ export const PatientHistory: React.FC<PatientHistoryProps> = ({
                   <th className="py-3 px-3 text-right">{isMr ? 'बिल रक्कम' : 'Bill'}</th>
                   <th className="py-3 px-3 text-right">{isMr ? 'जमा / बाकी' : 'Paid / Due'}</th>
                   <th className="py-3 px-3 text-center">{isMr ? 'स्थिती' : 'Status'}</th>
-                  <th className="py-3 px-3 text-center min-w-[230px]">
+                  <th className="py-3 px-3 text-center min-w-[260px]">
                     {isMr ? 'कृती (Actions)' : 'Actions'}
                   </th>
                 </tr>
@@ -649,10 +984,15 @@ export const PatientHistory: React.FC<PatientHistoryProps> = ({
               <tbody className="divide-y divide-[#E9EEF2]">
                 {filtered.map((item) => (
                   <tr key={item.id} className="hover:bg-[#F3F6F8] transition">
-                    {/* PID & Date */}
+                    {/* UHID, PID & Date */}
                     <td className="py-3 px-3">
+                      {formatNumericUhid(item.patient.uhid) && (
+                        <span className="font-mono text-xs font-black px-1.5 py-0.5 rounded bg-[#E0F2FE] text-[#0369A1] border border-[#7DD3FC] inline-block mb-0.5">
+                          UHID: {formatNumericUhid(item.patient.uhid)}
+                        </span>
+                      )}
                       <span className="font-mono font-bold text-[#17324D] block text-[15px]">
-                        {item.patient.patientId}
+                        #{item.patient.patientId}
                       </span>
                       <span className="text-sm text-[#4B5563] font-mono">
                         {item.patient.reportDate}
@@ -747,6 +1087,16 @@ export const PatientHistory: React.FC<PatientHistoryProps> = ({
                           className="min-h-[42px] px-2.5 bg-[#DCFCE7] hover:bg-emerald-200 text-[#166534] rounded-lg transition border border-[#86EFAC] cursor-pointer flex items-center"
                         >
                           <Receipt className="w-4 h-4" />
+                        </button>
+
+                        {/* Direct WhatsApp */}
+                        <button
+                          type="button"
+                          onClick={() => handleDirectWhatsAppFromHistory(item)}
+                          title={isMr ? 'थेट WhatsApp ला पाठवा' : 'Send Direct on WhatsApp'}
+                          className="min-h-[42px] px-2.5 bg-[#25D366]/15 hover:bg-[#25D366]/25 text-[#15803D] rounded-lg transition border border-[#86EFAC] cursor-pointer flex items-center"
+                        >
+                          <MessageCircle className="w-4 h-4" />
                         </button>
 
                         {/* Edit */}

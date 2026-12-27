@@ -266,15 +266,7 @@ export const AccountsDayBook: React.FC<AccountsDayBookProps> = ({
       setShowAddExpense(false);
     } catch (err: any) {
       const msg = String(err?.message || '');
-      if (msg.startsWith('ACCOUNT_MONTH_CLOSED')) {
-        setExpenseError(
-          isMr
-            ? '🔒 हा हिशेबाचा महिना बंद (Closed) केला आहे. बंद महिन्यात खर्च नोंदवता येत नाही.'
-            : '🔒 Accounting month is closed. Expenses cannot be added to a closed period.'
-        );
-      } else {
-        setExpenseError(msg || 'Failed to save expense.');
-      }
+      setExpenseError(msg || 'Failed to save expense.');
     }
   };
 
@@ -286,15 +278,7 @@ export const AccountsDayBook: React.FC<AccountsDayBookProps> = ({
       setExpenseError(null);
     } catch (err: any) {
       const msg = String(err?.message || '');
-      if (msg.startsWith('ACCOUNT_MONTH_CLOSED')) {
-        setExpenseError(
-          isMr
-            ? '🔒 हा हिशेबाचा महिना बंद (Closed) केला आहे. खर्च हटवता येत नाही.'
-            : '🔒 Accounting month is closed. Expenses cannot be deleted from a closed period.'
-        );
-      } else {
-        setExpenseError(msg || 'Failed to delete expense.');
-      }
+      setExpenseError(msg || 'Failed to delete expense.');
       setConfirmDeleteExpenseId(null);
     }
   };

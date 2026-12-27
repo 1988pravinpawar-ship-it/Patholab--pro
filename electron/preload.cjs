@@ -26,7 +26,8 @@ contextBridge.exposeInMainWorld('patholabDesktop', {
   installUpdateNow: () => ipcRenderer.invoke('patholab:install-update'),
   setAutoCheckUpdates: (enabled) => ipcRenderer.invoke('patholab:set-auto-check-updates', enabled),
   printToPdf: (options) => ipcRenderer.invoke('patholab:print-to-pdf', options),
-  selectArchiveFolder: () => ipcRenderer.invoke('patholab:select-archive-folder'),
+  selectArchiveFolder: (defaultPath) => ipcRenderer.invoke('patholab:select-archive-folder', defaultPath),
+  listDrives: () => ipcRenderer.invoke('patholab:list-drives'),
   saveDocumentAtomic: (payload) => ipcRenderer.invoke('patholab:save-document-atomic', payload),
   openArchiveFolder: (folderPath) => ipcRenderer.invoke('patholab:open-archive-folder', folderPath),
   loadPersistentVaultSync: () => {

@@ -500,11 +500,11 @@ export function autoComputeMedicalRatios(
     }
   }
 
-  // 5. Liver Function Test (LFT)
+  // 5. Liver Function Test (LFT) — Bilirubin (Indirect = Total − Direct)
   const totalBili = getNum('lft-tbili', 'lft-total-bili');
   const directBili = getNum('lft-dbili', 'lft-direct-bili');
   if (totalBili !== null && directBili !== null && totalBili >= directBili) {
-    setOrUpdate('lft-ibili', 'Indirect Bilirubin', 'इनडायरेक्ट बिलीरुबिन', 'Liver Function Test (LFT)', totalBili - directBili, 'mg/dL', '0.2 - 0.8', 0.2, 0.8, 2);
+    setOrUpdate('lft-ibili', 'Indirect Bilirubin (Unconjugated)', 'इनडायरेक्ट बिलीरुबिन', 'Liver Function Test (LFT)', totalBili - directBili, 'mg/dL', '0.10 - 0.90', 0.1, 0.9, 2);
   }
 
   const totalProtein = getNum('lft-tp', 'lft-protein');
@@ -726,6 +726,72 @@ export function autoComputeMedicalRatios(
     setOrUpdate('diab-eag', 'eAG (Estimated Avg Glucose)', 'सरासरी साखर (eAG)', 'Diabetes / Glucose', 28.7 * hba1c - 46.7, 'mg/dL', '90 - 126 (Good control)', 70, 126, 0);
   }
 
+  // 8. Coagulation Profile: PT Ratio, PT Index (%), and WHO INR = (Patient PT / Control PT) ^ ISI
+  // Never guesses Control PT (MNPT) or ISI — only computes when explicitly entered (> 0).
+  const ptTest = getNum('coag-pt', 'pt-patient', 'pt-test');
+  const ptControl = getNum('coag-pt-control', 'pt-control', 'coag-mnpt');
+  const isiVal = getNum('coag-isi', 'isi');
+
+  if (ptTest !== null && ptTest > 0 && ptControl !== null && ptControl > 0) {
+    const ptRatio = ptTest / ptControl;
+    setOrUpdate(
+      'coag-pt-ratio',
+      'PT Ratio (Test / Control)',
+      'पीटी रेशो (PT Ratio)',
+      'Coagulation Profile',
+      ptRatio,
+      'Ratio',
+      '0.80 - 1.20',
+      0.8,
+      1.2,
+      2,
+      undefined,
+      false
+    );
+
+    if (hasAny('coag-pt-index')) {
+      setOrUpdate(
+        'coag-pt-index',
+        'PT Index (%)',
+        'पीटी इंडेक्स (%)',
+        'Coagulation Profile',
+        (ptControl / ptTest) * 100,
+        '%',
+        '70.0 - 120.0',
+        70.0,
+        120.0,
+        1,
+        undefined,
+        false
+      );
+    }
+
+    if (isiVal !== null && isiVal > 0 && hasAny('coag-inr')) {
+      const inrVal = Math.pow(ptRatio, isiVal);
+      const inrRounded = Math.round(inrVal * 100) / 100;
+      const inrNote =
+        inrRounded > 3.5
+          ? 'उच्च रक्तस्राव धोका (>3.5) — तात्काळ डॉक्टर सल्ला घ्या'
+          : inrRounded >= 2.0 && inrRounded <= 3.0
+            ? 'रक्त पातळ करणाऱ्या औषधांची सामान्य पातळी (2.0 - 3.0)'
+            : undefined;
+      setOrUpdate(
+        'coag-inr',
+        'PT / INR (International Normalized Ratio)',
+        'पीटी / आयएनआर (PT / INR)',
+        'Coagulation Profile',
+        inrVal,
+        'Ratio',
+        '0.8 - 1.2 (Normal), 2.0 - 3.0 (On Anticoagulant Therapy)',
+        0.8,
+        1.2,
+        2,
+        inrNote,
+        false
+      );
+    }
+  }
+
   return {
     updatedResults: Array.from(map.values()),
     newCalculationsCount: count,
@@ -806,8 +872,10 @@ export function computeBilling(
   const netPatientPayable = Math.max(0, Math.round((taxableSub + gstAmount) * 100) / 100);
 
   const paidAmount = Math.max(0, Math.round((Number(currentBilling.paidAmount) || 0) * 100) / 100);
-  const balanceAmount = Math.max(0, Math.round((netPatientPayable - paidAmount) * 100) / 100);
-  const overpaymentAmount = Math.max(0, Math.round((paidAmount - netPatientPayable) * 100) / 100);
+  const doctorCollected = Math.max(0, Math.round((Number(currentBilling.doctorCollectedAmount) || 0) * 100) / 100);
+  const totalCollected = Math.round((paidAmount + doctorCollected) * 100) / 100;
+  const balanceAmount = Math.max(0, Math.round((netPatientPayable - totalCollected) * 100) / 100);
+  const overpaymentAmount = Math.max(0, Math.round((totalCollected - netPatientPayable) * 100) / 100);
   const retainedExtra =
     overpaymentAmount > 0 && currentBilling.overpaymentAction === 'Retained Extra'
       ? overpaymentAmount
@@ -818,9 +886,9 @@ export function computeBilling(
   ) / 100;
 
   let paymentStatus: 'Paid' | 'Partial' | 'Unpaid' = 'Unpaid';
-  if (paidAmount >= netPatientPayable && netPatientPayable > 0) {
+  if (totalCollected >= netPatientPayable && netPatientPayable > 0) {
     paymentStatus = 'Paid';
-  } else if (paidAmount > 0 && paidAmount < netPatientPayable) {
+  } else if (totalCollected > 0 && totalCollected < netPatientPayable) {
     paymentStatus = 'Partial';
   } else if (netPatientPayable === 0) {
     paymentStatus = 'Paid';

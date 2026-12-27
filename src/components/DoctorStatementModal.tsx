@@ -7,10 +7,6 @@ import {
   getStoredStatementHistory,
   saveStatementPrintRecord,
   reprintStatementRecord,
-  getStoredSettings,
-  isAccountMonthClosed,
-  closeAccountMonth,
-  reopenAccountMonthWithApproval,
   isDoctorNameSelf,
   formatLedgerDateDMY,
   normalizeLedgerDate,
@@ -176,11 +172,6 @@ export const DoctorStatementModal: React.FC<DoctorStatementModalProps> = ({
   const [doctorPayments, setDoctorPayments] = useState<DoctorPayment[]>(getStoredDoctorPayments);
   const [statementHistory, setStatementHistory] = useState<DoctorStatementPrintRecord[]>(getStoredStatementHistory);
   const [printToast, setPrintToast] = useState<string | null>(null);
-  const [localSettings, setLocalSettings] = useState<LabSettings>(() => getStoredSettings());
-  const [showReopenModal, setShowReopenModal] = useState(false);
-  const [reopenOwnerName, setReopenOwnerName] = useState(settings.currentUser || 'Pravin Pawar (Owner)');
-  const [reopenReason, setReopenReason] = useState('');
-  const isMonthClosed = isAccountMonthClosed(selectedMonth, localSettings);
 
   // New Doctor Form State
   const [showAddDoc, setShowAddDoc] = useState(false);
@@ -210,8 +201,6 @@ export const DoctorStatementModal: React.FC<DoctorStatementModalProps> = ({
     if (!isOpen) return;
     setDoctorPayments(getStoredDoctorPayments());
     setStatementHistory(getStoredStatementHistory());
-    setLocalSettings(getStoredSettings());
-    setReopenOwnerName(settings.currentUser || 'Pravin Pawar (Owner)');
     setConfirmDeleteDocId(null);
     setPayError(null);
     setIsEditingCommission(false);
@@ -389,17 +378,8 @@ export const DoctorStatementModal: React.FC<DoctorStatementModalProps> = ({
       setPayError(null);
       setPayEntryType('Payment');
       setShowPayModal(false);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : '';
-      if (msg.startsWith('ACCOUNT_MONTH_CLOSED')) {
-        setPayError(
-          isMr
-            ? '🔒 हा हिशोब महिना बंद (Closed) आहे. आधी महिना Reopen करा.'
-            : '🔒 This account month is closed. Reopen the month first.'
-        );
-      } else {
-        setPayError(isMr ? 'पेमेंट नोंदवताना त्रुटी आली.' : 'Failed to record payment.');
-      }
+    } catch {
+      setPayError(isMr ? 'पेमेंट नोंदवताना त्रुटी आली.' : 'Failed to record payment.');
     }
   };
 
@@ -776,46 +756,15 @@ export const DoctorStatementModal: React.FC<DoctorStatementModalProps> = ({
             </div>
 
             <div className="flex items-center flex-wrap gap-1.5">
-              {/* PART 10.10 Monthly Account Close / Reopen Lock */}
-              {isMonthClosed ? (
-                <button
-                  type="button"
-                  onClick={() => setShowReopenModal(true)}
-                  className="flex items-center gap-1 px-2.5 py-1.5 bg-amber-600 hover:bg-amber-500 text-white font-bold rounded-lg transition cursor-pointer shadow-xs"
-                  title={isMr ? 'हा महिना लॉक आहे; पुन्हा उघडण्यासाठी Owner मंजुरी आवश्यक' : 'Month Closed/Locked; click to Reopen with Owner Approval'}
-                >
-                  <span>🔒 {isMr ? 'महिना लॉक (Reopen)' : 'Closed (Owner Reopen)'}</span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const nextS = closeAccountMonth(selectedMonth, settings.currentUser || 'Owner');
-                    setLocalSettings(nextS);
-                    setPrintToast(isMr ? `🔒 ${selectedMonth} चा हिशोब बंद (Close) केला!` : `🔒 Month ${selectedMonth} closed & locked!`);
-                    setTimeout(() => setPrintToast(null), 3500);
-                  }}
-                  className="flex items-center gap-1 px-2.5 py-1.5 bg-slate-700 hover:bg-slate-600 text-white font-bold rounded-lg transition cursor-pointer"
-                  title={isMr ? 'महिना हिशोब बंद (Close Month) करा' : 'Close & Lock Month Accounts (PART 10.10)'}
-                >
-                  <span>🔐 {isMr ? 'महिना क्लोज करा' : 'Close Month'}</span>
-                </button>
-              )}
-
-              {/* Record Payment Button (Locked when month is closed) */}
+              {/* Record Payment Button (Always open — no month lock) */}
               <button
                 type="button"
-                disabled={isMonthClosed}
                 onClick={() => {
                   setPayDate(todayStr.startsWith(selectedMonth) ? todayStr : `${selectedMonth}-01`);
                   setPayAmount(ledger.closingBalance > 0 ? ledger.closingBalance : '');
                   setShowPayModal(true);
                 }}
-                className={`flex items-center gap-1 px-3 py-1.5 font-bold rounded-lg transition shadow-xs ${
-                  isMonthClosed
-                    ? 'bg-slate-300 text-slate-500 cursor-not-allowed'
-                    : 'bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer'
-                }`}
+                className="flex items-center gap-1 px-3 py-1.5 font-bold rounded-lg transition shadow-xs bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer"
               >
                 <Wallet className="w-3.5 h-3.5" />
                 <span>{isMr ? '+ मानधन / पेमेंट नोंदवा' : '+ Record Payment'}</span>
@@ -850,53 +799,6 @@ export const DoctorStatementModal: React.FC<DoctorStatementModalProps> = ({
               </button>
             </div>
           </div>
-
-          {showReopenModal && (
-            <div className="bg-amber-50 border border-amber-300 rounded-xl p-3 space-y-2 text-xs">
-              <div className="font-black text-amber-950">
-                🔓 {isMr ? `${selectedMonth} महिना पुन्हा उघडा (Owner Approval Required)` : `Reopen Closed Month ${selectedMonth} (Owner Approval)`}
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                <input
-                  type="text"
-                  value={reopenOwnerName}
-                  onChange={(e) => setReopenOwnerName(e.target.value)}
-                  placeholder="Owner Name"
-                  className="px-2 py-1 bg-white border border-amber-300 rounded font-bold"
-                />
-                <input
-                  type="text"
-                  value={reopenReason}
-                  onChange={(e) => setReopenReason(e.target.value)}
-                  placeholder={isMr ? 'पुन्हा उघडण्याचे कारण...' : 'Mandatory reason for reopening...'}
-                  className="px-2 py-1 bg-white border border-amber-300 rounded"
-                />
-              </div>
-              <div className="flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowReopenModal(false)}
-                  className="px-3 py-1 bg-slate-200 rounded font-bold cursor-pointer"
-                >
-                  {isMr ? 'रद्द' : 'Cancel'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (!reopenReason.trim()) return;
-                    const nextS = reopenAccountMonthWithApproval(selectedMonth, reopenOwnerName.trim() || 'Owner', reopenReason.trim());
-                    setLocalSettings(nextS);
-                    setReopenReason('');
-                    setShowReopenModal(false);
-                    setPrintToast(isMr ? `🔓 ${selectedMonth} महिना Owner मंजुरीने पुन्हा उघडला!` : `🔓 ${selectedMonth} reopened with Owner Approval!`);
-                  }}
-                  className="px-3 py-1 bg-amber-600 text-white rounded font-bold cursor-pointer"
-                >
-                  {isMr ? 'मंजुरी देऊन उघडा' : 'Approve & Reopen'}
-                </button>
-              </div>
-            </div>
-          )}
 
           {printToast && (
             <div className="bg-emerald-50 border border-emerald-200 text-emerald-900 px-3 py-1.5 rounded-lg text-xs font-bold">
@@ -1185,17 +1087,24 @@ export const DoctorStatementModal: React.FC<DoctorStatementModalProps> = ({
                       <tr key={idx} className="hover:bg-slate-50 transition">
                         <td className="py-2 px-2.5 font-mono text-[11px] text-slate-600 whitespace-nowrap">{formatLedgerDateDMY(e.date)}</td>
                         <td className="py-2 px-2.5 font-bold text-slate-900">
-                          <span>{e.patientName}</span>
-                          {e.statusNote && e.statusNote !== 'OK' && e.statusNote !== 'Paid' && (
-                            <span className={`ml-1.5 inline-block px-1.5 py-0.2 rounded text-[9px] font-bold ${
-                              e.statusNote === 'Unpaid due'
-                                ? 'bg-amber-100 text-amber-900'
-                                : e.statusNote === 'Deduction'
-                                ? 'bg-rose-100 text-rose-800'
-                                : 'bg-slate-100 text-slate-600'
-                            }`}>
-                              {e.statusNote}
-                            </span>
+                          <div>
+                            <span>{e.patientName}</span>
+                            {e.statusNote && e.statusNote !== 'OK' && e.statusNote !== 'Paid' && (
+                              <span className={`ml-1.5 inline-block px-1.5 py-0.2 rounded text-[9px] font-bold ${
+                                e.statusNote === 'Unpaid due'
+                                  ? 'bg-amber-100 text-amber-900'
+                                  : e.statusNote === 'Deduction'
+                                  ? 'bg-rose-100 text-rose-800'
+                                  : 'bg-slate-100 text-slate-600'
+                              }`}>
+                                {e.statusNote}
+                              </span>
+                            )}
+                          </div>
+                          {e.commissionBreakdownText && (
+                            <div className="text-[9.5px] font-medium text-slate-500 font-mono mt-0.5 leading-tight">
+                              {e.commissionBreakdownText}
+                            </div>
                           )}
                         </td>
                         <td className="py-2 px-2.5 font-mono text-[11px] text-sky-700 font-semibold">{e.billNumber}</td>
@@ -1546,6 +1455,27 @@ export const DoctorStatementModal: React.FC<DoctorStatementModalProps> = ({
                       <div className="text-amber-900">TOTAL BALANCE = {monthlySheetData.balanceSum}</div>
                       <div className="text-sky-900">TOTAL FREE = {monthlySheetData.freeSum}</div>
                       <div className="text-purple-900">TOTAL DISCOUNT = {monthlySheetData.discountSum}</div>
+                    </div>
+                    <div className="pt-2 mt-1 border-t border-slate-200 space-y-0.5 text-[11px] font-bold font-sans">
+                      {monthlySheetData.doctorCollectedSum > 0 && (
+                        <div className="text-teal-900">
+                          {isMr
+                            ? `डॉक्टरांनी थेट घेतलेले पैसे = ₹${monthlySheetData.doctorCollectedSum}`
+                            : `Doctor Collected Directly = ₹${monthlySheetData.doctorCollectedSum}`}
+                        </div>
+                      )}
+                      {monthlySheetData.overpaymentSum > 0 && (
+                        <div className="text-slate-700">
+                          {isMr
+                            ? `अतिरिक्त जमा / परत (Overpayment) = ₹${monthlySheetData.overpaymentSum}`
+                            : `Overpayment (Extra / Refund) = ₹${monthlySheetData.overpaymentSum}`}
+                        </div>
+                      )}
+                      <div className="text-indigo-900">
+                        {isMr
+                          ? `कमिशन हिशोब (${currentDoctor?.commissionPercentage ?? 0}% प्रमाणे निव्वळ देय / येणे) = ₹${monthlySheetData.netCommissionSum}`
+                          : `Net Commission Payable (${currentDoctor?.commissionPercentage ?? 0}%) = ₹${monthlySheetData.netCommissionSum}`}
+                      </div>
                     </div>
                   </div>
                 </div>

@@ -34,6 +34,7 @@ import {
 import { resolveStaticReportQrDataUrl } from '../utils/billQr';
 import { ReportPaymentQrModal } from './ReportPaymentQrModal';
 import { capitalizeProperly } from '../utils/textFormatting';
+import { formatNumericUhid } from '../utils/uhidHelper';
 import { safeCopyText } from '../utils/safeClipboard';
 import {
   buildDirectWhatsAppUrl,
@@ -73,13 +74,30 @@ import {
 import { buildPatientDocumentFilename, computeReportLogicalSignature } from '../utils/documentFilename';
 import { formatResultMatchingRange } from '../utils/numberFormat';
 import { localizeText } from '../utils/englishText';
+import {
+  DEFAULT_MEDICO_LEGAL_DISCLAIMER,
+  getCombinedPageInterpKey,
+  isPageInterpretationsCombined,
+  resolveProfileInterpretation,
+} from '../utils/profileInterpretations';
 import { BarcodeSvg } from './BarcodeSvg';
+import {
+  isTargetBlackAndWhite,
+  resolveUnifiedDocumentLayoutMm,
+} from '../utils/unifiedDocumentLayout';
+import {
+  DigitalLetterheadConfig,
+  loadDigitalLetterhead,
+  subscribeLetterheadChanges,
+} from '../utils/letterheadStorage';
 
 interface PrintableReportProps {
   report: PatientLabReport;
   settings: LabSettings;
   testMasters: TestParameter[];
   onBack: () => void;
+  onGoToEntryBilling?: () => void;
+  onNewPatient?: () => void;
   language: 'mr' | 'en';
   onUpdateReportStatus?: (status: PatientLabReport['reportStatus'], revisionReason?: string) => void;
   onAuthorizeUnpaidRelease?: (
@@ -87,6 +105,11 @@ interface PrintableReportProps {
     override: NonNullable<PatientLabReport['unpaidReleaseOverride']>
   ) => void;
   onUpdatePageShifts?: (shifts: Record<string, number>) => void;
+  onReorderReportResults?: (reordered: TestResultValue[]) => void;
+  onUpdateSettings?: (nextSettings: LabSettings) => void;
+  onUpdateReportProfileInterpretation?: (
+    overrides: Record<string, { enabled: boolean; text: string; updatedAt?: string }>
+  ) => void;
   previewZoom?: number | 'fit';
   isCompactSplitPreview?: boolean;
   autoTriggerPrint?: boolean;
@@ -98,10 +121,15 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
   settings,
   testMasters,
   onBack,
+  onGoToEntryBilling,
+  onNewPatient,
   language,
   onUpdateReportStatus,
   onAuthorizeUnpaidRelease,
   onUpdatePageShifts,
+  onReorderReportResults,
+  onUpdateSettings,
+  onUpdateReportProfileInterpretation,
   previewZoom,
   isCompactSplitPreview = false,
   autoTriggerPrint = false,
@@ -109,6 +137,10 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
 }) => {
   const isMr = language === 'mr';
   const { patient, results } = report;
+  const [localResults, setLocalResults] = useState<TestResultValue[]>(results);
+  useEffect(() => {
+    setLocalResults(results);
+  }, [report.id, results]);
   const useShortNames = settings.useShortTestNames !== false;
 
   const [pageConfig, setPageConfig] = useState<PrintPageSettings>(() => ({
@@ -174,6 +206,20 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
     hideReportQrThisReport,
     settings.labName,
   ]);
+  const [reportLetterhead, setReportLetterhead] = useState<DigitalLetterheadConfig | null>(null);
+  useEffect(() => {
+    let active = true;
+    loadDigitalLetterhead('report').then((cfg) => {
+      if (active) setReportLetterhead(cfg);
+    });
+    const unsub = subscribeLetterheadChanges((scope, cfg) => {
+      if (active && scope === 'report') setReportLetterhead(cfg);
+    });
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, []);
   const [showPageShiftDrawer, setShowPageShiftDrawer] = useState(false);
   const [activePreviewPage, setActivePreviewPage] = useState<number>(1);
   const [printTarget, setPrintTarget] = useState<'all' | 'current' | 'custom'>('all');
@@ -260,6 +306,179 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
   const [waShareLink, setWaShareLink] = useState<string | null>(null);
   const [waShareMessage, setWaShareMessage] = useState<string>('');
   const [deliveryToast, setDeliveryToast] = useState<string | null>(null);
+  const [autoNewAfterPrint, setAutoNewAfterPrint] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('patholab_auto_new_after_print');
+      return saved === null ? true : saved === '1';
+    } catch {
+      return true;
+    }
+  });
+  const [postPrintPrompt, setPostPrintPrompt] = useState(false);
+  const [postPrintCountdown, setPostPrintCountdown] = useState<number | null>(null);
+  const toggleAutoNewAfterPrint = () => {
+    setAutoNewAfterPrint((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('patholab_auto_new_after_print', next ? '1' : '0');
+      } catch {
+        // ignore
+      }
+      if (!next) setPostPrintCountdown(null);
+      return next;
+    });
+  };
+  useEffect(() => {
+    if (postPrintCountdown === null || !onNewPatient) return;
+    if (postPrintCountdown <= 0) {
+      setPostPrintCountdown(null);
+      setPostPrintPrompt(false);
+      onNewPatient();
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setPostPrintCountdown((c) => (c === null ? null : c - 1));
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [postPrintCountdown, onNewPatient]);
+  const [editingInterpKey, setEditingInterpKey] = useState<string | null>(null);
+  const [editingInterpText, setEditingInterpText] = useState<string>('');
+  const [pendingInterpConfirm, setPendingInterpConfirm] = useState<
+    | { kind: 'hide-interp'; key: string; title: string; text: string }
+    | { kind: 'reset-interp'; key: string; title: string }
+    | { kind: 'reset-disclaimer' }
+    | null
+  >(null);
+  const [localReportInterps, setLocalReportInterps] = useState<
+    Record<string, { enabled: boolean; text: string; updatedAt?: string }>
+  >(() => report.profileInterpretationOverrides || {});
+  const [localSettingsInterps, setLocalSettingsInterps] = useState<
+    Record<string, { enabled: boolean; text: string; updatedAt?: string }>
+  >(() => settings.profileInterpretationOverrides || {});
+
+  useEffect(() => {
+    setLocalReportInterps(report.profileInterpretationOverrides || {});
+  }, [report.id, report.profileInterpretationOverrides]);
+
+  useEffect(() => {
+    setLocalSettingsInterps(settings.profileInterpretationOverrides || {});
+  }, [settings.profileInterpretationOverrides]);
+
+  const effectiveSettingsForInterp = useMemo(
+    () => ({ ...settings, profileInterpretationOverrides: localSettingsInterps }),
+    [settings, localSettingsInterps]
+  );
+
+  const handleSaveInterpForReport = (key: string, enabled: boolean, text: string) => {
+    const next = {
+      ...localReportInterps,
+      [key]: { enabled, text, updatedAt: new Date().toISOString() },
+    };
+    setLocalReportInterps(next);
+    onUpdateReportProfileInterpretation?.(next);
+    setEditingInterpKey(null);
+    setDeliveryToast(
+      isMr
+        ? enabled
+          ? '✅ फक्त या रिपोर्टसाठी इंटरप्रिटेशन सेव्ह झाले!'
+          : '✅ या रिपोर्टसाठी इंटरप्रिटेशन लपवले!'
+        : enabled
+        ? '✅ Interpretation saved for this report!'
+        : '✅ Interpretation hidden for this report!'
+    );
+  };
+
+  const handleSaveInterpPermanently = (key: string, enabled: boolean, text: string) => {
+    const nowIso = new Date().toISOString();
+    const nextSettingsMap = {
+      ...localSettingsInterps,
+      [key]: { enabled, text, updatedAt: nowIso },
+    };
+    setLocalSettingsInterps(nextSettingsMap);
+    onUpdateSettings?.({ ...settings, profileInterpretationOverrides: nextSettingsMap });
+    if (localReportInterps[key]) {
+      const nextRepMap = { ...localReportInterps };
+      delete nextRepMap[key];
+      setLocalReportInterps(nextRepMap);
+      onUpdateReportProfileInterpretation?.(nextRepMap);
+    }
+    setEditingInterpKey(null);
+    setDeliveryToast(
+      isMr
+        ? '✅ कायमस्वरूपी सेव्ह झाले! पुढच्या सर्व रिपोर्टवर हेच इंटरप्रिटेशन येईल.'
+        : '✅ Saved permanently as default for all future reports!'
+    );
+  };
+
+  const handleResetInterpDefault = (key: string) => {
+    const nextSettingsMap = { ...localSettingsInterps };
+    delete nextSettingsMap[key];
+    setLocalSettingsInterps(nextSettingsMap);
+    onUpdateSettings?.({ ...settings, profileInterpretationOverrides: nextSettingsMap });
+    if (localReportInterps[key]) {
+      const nextRepMap = { ...localReportInterps };
+      delete nextRepMap[key];
+      setLocalReportInterps(nextRepMap);
+      onUpdateReportProfileInterpretation?.(nextRepMap);
+    }
+    setEditingInterpKey(null);
+    setDeliveryToast(isMr ? '↺ मूळ मानक इंटरप्रिटेशन परत आणले!' : '↺ Reset to default interpretation!');
+  };
+
+  /**
+   * 1-Click independent toggle scoped strictly to the profile(s) on ONE page.
+   * Never modifies other pages or global Settings defaults; fully reversible in 1 click.
+   */
+  const handleToggleInterpsForPage = (
+    pageNumber: number,
+    entries: Array<{ key: string; text: string }>,
+    enable: boolean
+  ) => {
+    if (entries.length === 0) return;
+    const nowIso = new Date().toISOString();
+    const next = { ...localReportInterps };
+    for (const item of entries) {
+      next[item.key] = {
+        enabled: enable,
+        text: item.text,
+        updatedAt: nowIso,
+      };
+    }
+    setLocalReportInterps(next);
+    onUpdateReportProfileInterpretation?.(next);
+    setDeliveryToast(
+      isMr
+        ? enable
+          ? `✅ पेज ${pageNumber} वर इंटरप्रिटेशन 1-क्लिकमध्ये जोडले!`
+          : `✅ फक्त पेज ${pageNumber} वरील इंटरप्रिटेशन काढले!`
+        : enable
+        ? `✅ Added interpretation on Page ${pageNumber} (1-click)!`
+        : `✅ Hid interpretation on Page ${pageNumber} only!`
+    );
+  };
+
+  /**
+   * 1-Click per-page layout toggle: Separate (under each profile) vs Combined (one compact box at bottom of this page).
+   * Persisted cleanly in report.profileInterpretationOverrides without touching any other page.
+   */
+  const handleToggleCombinePage = (pageNumber: number, combine: boolean) => {
+    const key = getCombinedPageInterpKey(pageNumber);
+    const next = {
+      ...localReportInterps,
+      [key]: { enabled: combine, text: combine ? '1' : '', updatedAt: new Date().toISOString() },
+    };
+    setLocalReportInterps(next);
+    onUpdateReportProfileInterpretation?.(next);
+    setDeliveryToast(
+      isMr
+        ? combine
+          ? `✅ पेज ${pageNumber} वरील सर्व नोट्स एकत्र खाली ठेवल्या!`
+          : `✅ पेज ${pageNumber} वरील नोट्स पुन्हा प्रत्येक प्रोफाईलखाली ठेवल्या!`
+        : combine
+        ? `✅ Combined all Page ${pageNumber} notes into one compact box at the bottom!`
+        : `✅ Switched Page ${pageNumber} notes back under each profile!`
+    );
+  };
 
   useEffect(() => {
     setWaReportMobile(patient.contact || '');
@@ -274,7 +493,7 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
     miniWordTimerRef.current = window.setTimeout(() => {
       setMiniWordToast(null);
       miniWordTimerRef.current = null;
-    }, 1800);
+    }, 2800);
   };
 
   useEffect(() => {
@@ -297,12 +516,12 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
 
   const filledResults = useMemo(
     () =>
-      results.filter((r) => {
+      localResults.filter((r) => {
         if (r.printIncluded === false) return false;
         const val = r.result === undefined || r.result === null ? '' : r.result.trim();
         return val !== '' && val !== '-' && val !== '—';
       }),
-    [results]
+    [localResults]
   );
 
   const activeResults = filledResults;
@@ -374,7 +593,70 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
     if (onUpdatePageShifts) {
       onUpdatePageShifts(next);
     } else if (report.id) {
-      saveSingleReport({ ...report, pageShifts: next });
+      saveSingleReport({ ...report, results: localResults, pageShifts: next });
+    }
+  };
+
+  /**
+   * Moves ANY test up or down by 1 slot in the exact displayed report sequence
+   * (#2 → #1, #1 → #3, top/middle/bottom, including across categories/pages).
+   * Persists immediately so Screen Preview, Print, PDF, and Word all match.
+   */
+  const handleReorderTest = (testId: string, direction: 'up' | 'down') => {
+    const displayedIds: string[] = [];
+    pages.forEach((pg) => {
+      pg.profiles.forEach((pr) => {
+        pr.tests.forEach((t) => displayedIds.push(t.testId));
+      });
+    });
+    const curPos = displayedIds.indexOf(testId);
+    if (curPos === -1) return;
+    const targetPos = direction === 'up' ? curPos - 1 : curPos + 1;
+    if (targetPos < 0 || targetPos >= displayedIds.length) return;
+
+    const neighborId = displayedIds[targetPos];
+    const next = [...localResults];
+    const idxA = next.findIndex((r) => r.testId === testId);
+    const idxB = next.findIndex((r) => r.testId === neighborId);
+    if (idxA === -1 || idxB === -1) return;
+
+    const catA = next[idxA].category || 'General Clinical Investigations';
+    const catB = next[idxB].category || 'General Clinical Investigations';
+
+    let finalNext: TestResultValue[];
+    if (catA === catB) {
+      // Same category: swap the exact two test rows (#2 → #1, #1 → #3, etc.)
+      const temp = next[idxA];
+      next[idxA] = next[idxB];
+      next[idxB] = temp;
+      finalNext = next;
+    } else {
+      // Different categories: swap the two category blocks so every click visibly moves immediately
+      const orderCats: string[] = [];
+      const buckets = new Map<string, TestResultValue[]>();
+      next.forEach((item) => {
+        const c = item.category || 'General Clinical Investigations';
+        if (!buckets.has(c)) {
+          buckets.set(c, []);
+          orderCats.push(c);
+        }
+        buckets.get(c)!.push(item);
+      });
+      const ciA = orderCats.indexOf(catA);
+      const ciB = orderCats.indexOf(catB);
+      if (ciA !== -1 && ciB !== -1) {
+        const tmpCat = orderCats[ciA];
+        orderCats[ciA] = orderCats[ciB];
+        orderCats[ciB] = tmpCat;
+      }
+      finalNext = orderCats.flatMap((c) => buckets.get(c) || []);
+    }
+
+    setLocalResults(finalNext);
+    if (onReorderReportResults) {
+      onReorderReportResults(finalNext);
+    } else if (report.id) {
+      saveSingleReport({ ...report, results: finalNext, pageShifts });
     }
   };
 
@@ -383,7 +665,7 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
     if (onUpdatePageShifts) {
       onUpdatePageShifts({});
     } else if (report.id) {
-      saveSingleReport({ ...report, pageShifts: {} });
+      saveSingleReport({ ...report, results: localResults, pageShifts: {} });
     }
   };
 
@@ -451,11 +733,20 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
     const runPostSaveOnce = () => {
       if (postSaveDone) return;
       postSaveDone = true;
-      window.removeEventListener('afterprint', runPostSaveOnce);
       void autoSaveExactReportWordOnPrint();
     };
-    window.addEventListener('afterprint', runPostSaveOnce, { once: true });
-    window.setTimeout(runPostSaveOnce, 2500);
+    const handleRealAfterPrint = () => {
+      window.removeEventListener('afterprint', handleRealAfterPrint);
+      runPostSaveOnce();
+      if (onNewPatient) {
+        setPostPrintPrompt(true);
+        if (autoNewAfterPrint) {
+          setPostPrintCountdown(4);
+        }
+      }
+    };
+    window.addEventListener('afterprint', handleRealAfterPrint, { once: true });
+    window.setTimeout(runPostSaveOnce, 1800);
 
     const runPrint = () => {
       try {
@@ -1027,7 +1318,30 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
   );
   const printLetterSpacing = Number(pageConfig.letterSpacingPx || 0);
   const printCssFontFamily = resolvePdfCssFontStack(pageConfig.fontFamily);
-  const printColorMode = pageConfig.printColorMode === 'color' ? 'color' : 'bw';
+  const unifiedLayout = resolveUnifiedDocumentLayoutMm({
+    target: 'screen',
+    unified: settings.unifiedPrintControl,
+    pageConfig,
+  });
+  const printColorMode = settings.unifiedPrintControl
+    ? isTargetBlackAndWhite(settings.unifiedPrintControl, 'report')
+      ? 'bw'
+      : 'color'
+    : pageConfig.printColorMode === 'color'
+    ? 'color'
+    : 'bw';
+  const headerIsBw = settings.unifiedPrintControl
+    ? isTargetBlackAndWhite(settings.unifiedPrintControl, 'header')
+    : printColorMode === 'bw';
+  const footerIsBw = settings.unifiedPrintControl
+    ? isTargetBlackAndWhite(settings.unifiedPrintControl, 'footer')
+    : printColorMode === 'bw';
+  const lhEffectiveFilter = (sectionBw: boolean): string | undefined => {
+    const mode = reportLetterhead?.colorMode || 'inherit';
+    if (mode === 'bw') return 'grayscale(100%) contrast(1.06)';
+    if (mode === 'color') return undefined;
+    return sectionBw ? 'grayscale(100%) contrast(1.06)' : undefined;
+  };
   const pal = getPrintPalette(printColorMode);
 
   return (
@@ -1036,7 +1350,7 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
         @media print {
           @page {
             size: ${pageConfig.pageSize === 'A5' ? 'A5' : 'A4'} ${pageConfig.orientation.toLowerCase()};
-            margin: ${pageConfig.marginTopMm}mm ${pageConfig.marginRightMm}mm ${pageConfig.marginBottomMm}mm ${pageConfig.marginLeftMm}mm;
+            margin: ${unifiedLayout.marginTopMm}mm ${unifiedLayout.marginRightMm}mm ${unifiedLayout.marginBottomMm}mm ${unifiedLayout.marginLeftMm}mm;
           }
           html, body, #root, .patholab-ui, .print-report-container, .report-preview-zoom-wrap {
             display: block !important;
@@ -1128,6 +1442,44 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
         }
       `}</style>
 
+      {/* Post-Print Completion Banner — safely transitions to fresh New Patient without losing PDF/WhatsApp */}
+      {postPrintPrompt && onNewPatient && (
+        <div className="no-print bg-[#ECFDF5] border-2 border-[#059669] rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-3 shadow-sm">
+          <div className="text-sm font-bold text-[#065F46]">
+            {postPrintCountdown !== null
+              ? isMr
+                ? `✅ रिपोर्ट प्रिंट पूर्ण झाले! ${postPrintCountdown} सेकंदात नवीन रुग्ण नोंदणी सुरू होत आहे...`
+                : `✅ Report printed! Opening fresh New Patient entry in ${postPrintCountdown}s...`
+              : isMr
+              ? '✅ रिपोर्ट प्रिंट पूर्ण झाले! पुढील रुग्णाची नोंदणी सुरू करायची का?'
+              : '✅ Report printed! Ready to start the next patient?'}
+          </div>
+          <div className="flex items-center flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setPostPrintCountdown(null);
+                setPostPrintPrompt(false);
+                onNewPatient();
+              }}
+              className="min-h-[38px] px-4 py-1.5 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-xs sm:text-sm font-bold cursor-pointer"
+            >
+              {isMr ? '+ आत्ताच नवीन रुग्ण सुरू करा' : '+ Start New Patient Now'}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setPostPrintCountdown(null);
+                setPostPrintPrompt(false);
+              }}
+              className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-white hover:bg-slate-100 border border-[#059669] text-[#065F46] text-xs sm:text-sm font-bold cursor-pointer"
+            >
+              {isMr ? 'येथेच थांबा (PDF/WhatsApp)' : 'Stay Here (PDF/WhatsApp)'}
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Top Print Control Bar */}
       <div className="no-print pl-chrome-bar p-3 sm:p-3.5 rounded-2xl shadow-sm border-2 space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-[#94A3B8] pb-2.5">
@@ -1140,6 +1492,44 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
               <ArrowLeft className="w-4 h-4" />
               <span>{isMr ? 'मुख्य फॉर्म' : 'Back to Editor'}</span>
             </button>
+            {onGoToEntryBilling && (
+              <button
+                type="button"
+                onClick={onGoToEntryBilling}
+                className="pl-btn-tactile pl-toolbar-btn bg-[#1D4ED8] hover:bg-blue-800 text-white border border-[#1E40AF]"
+                title={isMr ? 'थेट पहिल्या पेजवर (नोंदणी व बिलिंग) जा' : 'Go directly to Page 1 (Entry & Billing)'}
+              >
+                <span>{isMr ? 'एंट्री व बिलिंग' : 'Entry & Billing'}</span>
+              </button>
+            )}
+            {onNewPatient && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPostPrintCountdown(null);
+                    setPostPrintPrompt(false);
+                    onNewPatient();
+                  }}
+                  className="pl-btn-tactile pl-toolbar-btn bg-[#0F766E] hover:bg-[#115E59] text-white border border-[#0A4F49]"
+                  title={isMr ? 'जुना रिपोर्ट बंद करून नवीन रुग्णाची नोंदणी सुरू करा (F3)' : 'Start fresh New Patient Entry (F3)'}
+                >
+                  <span>{isMr ? '+ नवीन रुग्ण' : '+ New Patient'}</span>
+                </button>
+                <label
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white border border-[#94A3B8] text-[11px] font-bold text-[#17324D] cursor-pointer select-none min-h-[34px]"
+                  title={isMr ? 'प्रिंट पूर्ण झाल्यावर 4 सेकंदात आपोआप नवीन रुग्ण उघडा' : 'Auto-open New Patient 4s after print completes'}
+                >
+                  <input
+                    type="checkbox"
+                    checked={autoNewAfterPrint}
+                    onChange={toggleAutoNewAfterPrint}
+                    className="w-3.5 h-3.5 accent-[#0F766E]"
+                  />
+                  <span>{isMr ? 'प्रिंटनंतर नवीन रुग्ण' : 'Auto-New'}</span>
+                </label>
+              </>
+            )}
 
             <div className="min-h-[36px] flex items-center gap-1.5 px-3 py-1 bg-white text-[#152230] border border-[#64748B] rounded-lg text-xs sm:text-sm font-extrabold">
               <Layers className="w-4 h-4 text-[#0F766E]" />
@@ -2251,16 +2641,27 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
             </div>
 
             {pageConfig.showDisclaimer && (
-              <div className="sm:col-span-2 space-y-1.5">
-                <label className="text-[15px] font-bold text-[#263746] block">
-                  {isMr ? 'फुटर तळटीप मजकूर (Footer Disclaimer Text):' : 'Custom Footer Disclaimer:'}
-                </label>
-                <input
-                  type="text"
+              <div className="sm:col-span-2 lg:col-span-4 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-[14px] font-bold text-[#263746]">
+                    {isMr
+                      ? 'लॅब लिमिटेशन्स व मेडिको-लीगल तळटीप (Footer Disclaimer):'
+                      : 'Lab Limitations & Medico-Legal Disclaimer:'}
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setPendingInterpConfirm({ kind: 'reset-disclaimer' })}
+                    className="text-xs font-bold text-[#0F766E] hover:underline cursor-pointer"
+                  >
+                    {isMr ? '↺ मानक मेडिको-लीगल मजकूर भरा' : '↺ Reset Medico-Legal Default'}
+                  </button>
+                </div>
+                <textarea
+                  rows={2}
                   value={pageConfig.disclaimerText || ''}
                   onChange={(e) => updatePageConfig({ ...pageConfig, disclaimerText: e.target.value })}
-                  placeholder="Laboratory results should be correlated clinically..."
-                  className="w-full min-h-[44px] px-3 py-2 bg-white border border-[#CBD5E1] rounded-xl text-sm font-medium text-[#263746]"
+                  placeholder={DEFAULT_MEDICO_LEGAL_DISCLAIMER}
+                  className="w-full px-3 py-2 bg-white border border-[#CBD5E1] rounded-xl text-xs font-medium text-[#263746] leading-snug"
                 />
               </div>
             )}
@@ -2435,16 +2836,75 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
               style={{
                 backgroundColor: '#FFFFFF',
                 color: '#000000',
-                paddingTop: `${pageConfig.marginTopMm}mm`,
-                paddingRight: `${pageConfig.marginRightMm}mm`,
-                paddingBottom: `${pageConfig.marginBottomMm}mm`,
-                paddingLeft: `${pageConfig.marginLeftMm}mm`,
+                paddingTop: `${unifiedLayout.marginTopMm}mm`,
+                paddingRight: `${unifiedLayout.marginRightMm}mm`,
+                paddingBottom: `${unifiedLayout.marginBottomMm}mm`,
+                paddingLeft: `${unifiedLayout.marginLeftMm}mm`,
                 fontSize: printFontSize,
                 lineHeight: printLineSpacing,
                 letterSpacing: printLetterSpacing ? `${printLetterSpacing}px` : undefined,
                 fontFamily: printCssFontFamily,
+                filter: printColorMode === 'bw' && settings.unifiedPrintControl ? 'grayscale(100%)' : undefined,
               }}
             >
+              {/* Digital Letterhead Full-Page Background (when uploaded) */}
+              {reportLetterhead &&
+                reportLetterhead.mode !== 'default' &&
+                reportLetterhead.mode !== 'preprinted' &&
+                reportLetterhead.backgroundImageDataUrl && (
+                  <img
+                    src={reportLetterhead.backgroundImageDataUrl}
+                    alt=""
+                    aria-hidden="true"
+                    className="absolute inset-0 w-full h-full pointer-events-none select-none z-0"
+                    style={{
+                      objectFit: 'fill',
+                      opacity: Math.max(0.05, Math.min(1, (reportLetterhead.backgroundOpacityPct ?? 100) / 100)),
+                      filter: lhEffectiveFilter(printColorMode === 'bw'),
+                    }}
+                  />
+                )}
+
+              {/* Digital Letterhead Watermark (text or logo) */}
+              {reportLetterhead?.watermark?.enabled &&
+                ((reportLetterhead.watermark.type === 'logo' && reportLetterhead.logoDataUrl) ||
+                  (reportLetterhead.watermark.type === 'text' &&
+                    (reportLetterhead.watermark.text || settings.labName).trim())) && (
+                  <div
+                    aria-hidden="true"
+                    className="absolute inset-0 flex items-center justify-center pointer-events-none select-none z-0 overflow-hidden"
+                  >
+                    <div
+                      style={{
+                        transform: `rotate(${reportLetterhead.watermark.angleDeg ?? -35}deg)`,
+                        opacity: Math.max(0.03, Math.min(0.35, (reportLetterhead.watermark.opacityPct ?? 10) / 100)),
+                        filter: lhEffectiveFilter(printColorMode === 'bw'),
+                      }}
+                    >
+                      {reportLetterhead.watermark.type === 'logo' && reportLetterhead.logoDataUrl ? (
+                        <img
+                          src={reportLetterhead.logoDataUrl}
+                          alt=""
+                          style={{
+                            width: `${Math.max(25, Math.min(140, reportLetterhead.watermark.sizePct ?? 65)) * 1.4}mm`,
+                            height: 'auto',
+                            objectFit: 'contain',
+                          }}
+                        />
+                      ) : (
+                        <div
+                          className="font-black uppercase tracking-widest text-slate-900 whitespace-nowrap"
+                          style={{
+                            fontSize: `${Math.max(16, Math.round((reportLetterhead.watermark.sizePct ?? 65) * 0.72))}pt`,
+                          }}
+                        >
+                          {(reportLetterhead.watermark.text || settings.labName).trim()}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
               {/* Positioned Real Code 128B Barcode (Vertical / Horizontal / Manual X-Y / Every Page) */}
               {(() => {
                 const bcCfg = barcodeCfg;
@@ -2519,7 +2979,104 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                     ({page.profiles.map((grp) => grp.category).join(', ')})
                   </span>
                 </div>
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                  {(() => {
+                    const seenKeys = new Set<string>();
+                    const pageInterps = page.profiles
+                      .filter(
+                        (grp) =>
+                          !pages.some(
+                            (pg) =>
+                              pg.pageNumber > page.pageNumber &&
+                              pg.profiles.some((p) => p.category === grp.category)
+                          )
+                      )
+                      .map((grp) =>
+                        resolveProfileInterpretation(
+                          grp.category,
+                          effectiveSettingsForInterp,
+                          localReportInterps
+                        )
+                      )
+                      .filter((it) => {
+                        const usableText = (it.text || it.defaultText || '').trim();
+                        if (!usableText || seenKeys.has(it.key)) return false;
+                        seenKeys.add(it.key);
+                        return true;
+                      });
+
+                    if (pageInterps.length === 0) return null;
+                    const anyHidden = pageInterps.some((it) => !it.enabled || !it.text.trim());
+                    const isCombinedThisPage = isPageInterpretationsCombined(
+                      page.pageNumber,
+                      localReportInterps
+                    );
+                    return (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleToggleInterpsForPage(
+                              page.pageNumber,
+                              pageInterps.map((it) => ({
+                                key: it.key,
+                                text: it.text.trim() ? it.text : it.defaultText,
+                              })),
+                              anyHidden
+                            )
+                          }
+                          className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md border text-[11px] font-bold transition cursor-pointer ${
+                            anyHidden
+                              ? 'bg-[#0F766E] hover:bg-[#115E59] text-white border-[#0F766E]'
+                              : 'bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-300'
+                          }`}
+                          title={
+                            isMr
+                              ? `फक्त पेज ${page.pageNumber} साठी 1-क्लिक इंटरप्रिटेशन चालू/बंद`
+                              : `1-click toggle interpretation for Page ${page.pageNumber} only`
+                          }
+                        >
+                          <span>
+                            {anyHidden
+                              ? isMr
+                                ? `+ नोट्स टाका (पेज ${page.pageNumber})`
+                                : `+ Add Notes (Page ${page.pageNumber})`
+                              : isMr
+                              ? `नोट्स काढा (पेज ${page.pageNumber})`
+                              : `Hide Notes (Page ${page.pageNumber})`}
+                          </span>
+                        </button>
+                        {pageInterps.length >= 2 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleToggleCombinePage(page.pageNumber, !isCombinedThisPage)
+                            }
+                            className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md border text-[11px] font-bold transition cursor-pointer ${
+                              isCombinedThisPage
+                                ? 'bg-[#1D4ED8] hover:bg-blue-800 text-white border-[#1D4ED8]'
+                                : 'bg-white hover:bg-blue-50 text-[#1D4ED8] border-blue-300'
+                            }`}
+                            title={
+                              isMr
+                                ? `पेज ${page.pageNumber} वरील सर्व नोट्स एकत्र खाली एकाच बॉक्समध्ये ठेवा किंवा प्रत्येक प्रोफाईलखाली वेगळ्या ठेवा`
+                                : `Place all Page ${page.pageNumber} notes in one compact bottom box or separately under each profile`
+                            }
+                          >
+                            <span>
+                              {isCombinedThisPage
+                                ? isMr
+                                  ? '☰ वेगळ्या नोट्स'
+                                  : '☰ Separate'
+                                : isMr
+                                ? '⫶ एकत्र नोट्स'
+                                : '⫶ Combine'}
+                            </span>
+                          </button>
+                        )}
+                      </>
+                    );
+                  })()}
                   <span className="text-xs font-bold text-[#0F766E]">
                     {page.testCount} {isMr ? 'चाचण्या' : 'tests'}
                   </span>
@@ -2527,16 +3084,123 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
               </div>
 
               {/* Lab Letterhead Header */}
-              {pageConfig.showLabHeader ? (
+              {reportLetterhead?.mode === 'preprinted' ? (
                 <div
-                  className="pb-1.5 mb-2 flex flex-col justify-center"
+                  className="relative z-10"
+                  style={{ height: `${unifiedLayout.headerHeightMm}mm` }}
+                />
+              ) : reportLetterhead?.mode === 'images' && reportLetterhead.headerImageDataUrl ? (
+                <div
+                  className="relative z-10 pb-1.5 mb-2 flex items-center justify-center"
                   style={{
-                    minHeight: `${Math.max(8, pageConfig.headerHeightMm ?? 20)}mm`,
-                    borderBottom: pageConfig.showHeaderDivider === false ? 'none' : `2px solid ${pal.accentBorder}`,
+                    minHeight: `${unifiedLayout.headerHeightMm}mm`,
+                    borderBottom:
+                      pageConfig.showHeaderDivider === false ? 'none' : `2px solid ${pal.accentBorder}`,
+                    filter: lhEffectiveFilter(headerIsBw),
                   }}
                 >
-                  <div className="flex justify-between items-start gap-4">
-                    <div>
+                  <img
+                    src={reportLetterhead.headerImageDataUrl}
+                    alt={settings.labName}
+                    className="w-full block object-contain"
+                    style={{
+                      height: `${Math.max(10, Math.min(65, reportLetterhead.headerImageHeightMm || unifiedLayout.headerHeightMm))}mm`,
+                    }}
+                  />
+                </div>
+              ) : reportLetterhead?.mode === 'manual' ? (
+                <div
+                  className="relative z-10 pb-1.5 mb-2 flex flex-col justify-center"
+                  style={{
+                    minHeight: `${unifiedLayout.headerHeightMm}mm`,
+                    borderBottom:
+                      pageConfig.showHeaderDivider === false ? 'none' : `2px solid ${pal.accentBorder}`,
+                    filter: lhEffectiveFilter(headerIsBw),
+                  }}
+                >
+                  <div
+                    className={`flex items-center gap-3 ${
+                      reportLetterhead.logoPosition === 'center'
+                        ? 'flex-col text-center'
+                        : reportLetterhead.logoPosition === 'right'
+                        ? 'flex-row-reverse'
+                        : 'flex-row'
+                    }`}
+                  >
+                    {reportLetterhead.logoDataUrl && (
+                      <img
+                        src={reportLetterhead.logoDataUrl}
+                        alt="Lab Logo"
+                        className="shrink-0 object-contain"
+                        style={{
+                          height: `${Math.max(6, Math.min(40, reportLetterhead.logoHeightMm || 16))}mm`,
+                          width: 'auto',
+                        }}
+                      />
+                    )}
+                    <div className="flex-1 min-w-0">
+                      {reportLetterhead.headerLines
+                        .filter((ln) => ln.text.trim().length > 0)
+                        .map((ln) => (
+                          <div
+                            key={ln.id}
+                            style={{
+                              fontFamily: ln.fontFamily || 'Arial, sans-serif',
+                              fontSize: `${ln.fontSizePt || 10}pt`,
+                              fontWeight: ln.bold ? 800 : 400,
+                              fontStyle: ln.italic ? 'italic' : 'normal',
+                              color: headerIsBw && reportLetterhead.colorMode !== 'color' ? '#000000' : ln.color || '#0F172A',
+                              textAlign: ln.align || 'left',
+                              lineHeight: 1.22,
+                            }}
+                          >
+                            {ln.text}
+                          </div>
+                        ))}
+                      {reportLetterhead.headerLines.every((ln) => !ln.text.trim()) && (
+                        <>
+                          <h1
+                            className="font-black uppercase tracking-tight leading-tight text-[18pt]"
+                            style={{ color: headerIsBw ? '#000000' : pal.headerTitle }}
+                          >
+                            {settings.labName}
+                          </h1>
+                          {settings.address && (
+                            <p className="text-[9pt] mt-0.5 leading-snug" style={{ color: headerIsBw ? '#000000' : pal.headerSub }}>
+                              {settings.address} • Contact: {settings.phone}
+                            </p>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              ) : pageConfig.showLabHeader ? (
+                <div
+                  className="relative z-10 pb-1.5 mb-2 flex flex-col justify-center"
+                  style={{
+                    minHeight: `${unifiedLayout.headerHeightMm}mm`,
+                    borderBottom: pageConfig.showHeaderDivider === false ? 'none' : `2px solid ${pal.accentBorder}`,
+                    filter: headerIsBw ? 'grayscale(100%)' : undefined,
+                  }}
+                >
+                  <div
+                    className={`flex justify-between items-center gap-4 ${
+                      reportLetterhead?.logoPosition === 'right' ? 'flex-row-reverse' : ''
+                    }`}
+                  >
+                    {reportLetterhead?.logoDataUrl && (
+                      <img
+                        src={reportLetterhead.logoDataUrl}
+                        alt="Lab Logo"
+                        className="shrink-0 object-contain"
+                        style={{
+                          height: `${Math.max(6, Math.min(40, reportLetterhead.logoHeightMm || 16))}mm`,
+                          width: 'auto',
+                        }}
+                      />
+                    )}
+                    <div className="flex-1 min-w-0">
                       <h1
                         className={`font-black uppercase tracking-tight leading-tight ${
                           pageConfig.headerFontScale === 'compact'
@@ -2545,19 +3209,19 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                             ? 'text-[21pt]'
                             : 'text-[18pt]'
                         }`}
-                        style={{ color: pal.headerTitle }}
+                        style={{ color: headerIsBw ? '#000000' : pal.headerTitle }}
                       >
                         {settings.labName}
                       </h1>
                       {settings.tagline && (
-                        <p className="text-[9.5pt] font-semibold mt-0.5" style={{ color: pal.headerSub }}>
+                        <p className="text-[9.5pt] font-semibold mt-0.5" style={{ color: headerIsBw ? '#000000' : pal.headerSub }}>
                           {settings.tagline}
                         </p>
                       )}
-                      <p className="text-[9pt] mt-0.5 leading-snug" style={{ color: pal.headerSub }}>
+                      <p className="text-[9pt] mt-0.5 leading-snug" style={{ color: headerIsBw ? '#000000' : pal.headerSub }}>
                         {settings.address} • Contact: {settings.phone}
                       </p>
-                      <p className="text-[8.5pt] mt-0.5" style={{ color: pal.headerSub }}>
+                      <p className="text-[8.5pt] mt-0.5" style={{ color: headerIsBw ? '#000000' : pal.headerSub }}>
                         Reg: {settings.regNumber} {settings.gstin ? `| GSTIN: ${settings.gstin}` : ''} | Email:{' '}
                         {settings.email}
                       </p>
@@ -2566,8 +3230,9 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                 </div>
               ) : (
                 <div
+                  className="relative z-10"
                   style={{
-                    height: `${Math.max(8, (pageConfig.headerHeightMm ?? pageConfig.marginTopMm) ?? 16)}mm`,
+                    height: `${unifiedLayout.headerHeightMm}mm`,
                   }}
                 />
               )}
@@ -2664,14 +3329,27 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                         <div className="break-words text-left pl-2 min-w-0">
                           <span className="text-black font-normal">Age / Sex: </span>
                           <span className="font-bold text-black">
-                            {patient.age} {patient.ageUnit === 'years' ? 'Yrs' : patient.ageUnit} / {patient.gender}
+                            {patient.age !== undefined &&
+                            patient.age !== null &&
+                            String(patient.age).trim() !== ''
+                              ? `${patient.age} ${patient.ageUnit === 'years' ? 'Yrs' : patient.ageUnit} / ${patient.gender}`
+                              : patient.gender}
                           </span>
                         </div>
 
-                        {/* Row 3: Patient ID (single line) */}
+                        {/* Row 3: Patient ID & UHID (single line) */}
                         <div className="col-span-2 break-words min-w-0">
                           <span className="text-black font-normal">Patient ID: </span>
                           <span className="font-bold text-black tabular-nums">#{patient.patientId}</span>
+                          {formatNumericUhid(patient.uhid) && (
+                            <>
+                              <span className="text-slate-500 mx-2">|</span>
+                              <span className="text-black font-normal">UHID: </span>
+                              <span className="font-bold text-black tabular-nums">
+                                {formatNumericUhid(patient.uhid)}
+                              </span>
+                            </>
+                          )}
                         </div>
 
                         {(() => {
@@ -2952,48 +3630,341 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                                             ? ''
                                             : displayRange || '-'}
                                         </span>
-                                        {/* LOCKED CORE RULE: Blue ↑ / Yellow ↓ shift buttons live strictly OUTSIDE the A4/A5 paper sheet */}
+                                        {/* LOCKED CORE RULE: Blue ↑ / Yellow ↓ buttons live strictly OUTSIDE the A4/A5 paper sheet */}
                                         {REPORT_UI_CORE_RULES.SHIFT_ARROWS_ALWAYS_VISIBLE_ON_SCREEN &&
-                                          activeResults.length > 1 && (
-                                            <span
-                                              className={`no-print print:hidden absolute top-0 ${outerArrowRailOffset} inline-flex items-center gap-0.5 shrink-0 px-1 py-0.5 rounded bg-[#F8FAFC] border border-[#CBD5E1] shadow-sm z-20`}
-                                            >
-                                              {page.pageNumber > 1 && (
+                                          activeResults.length > 1 && (() => {
+                                            const flatIds: string[] = [];
+                                            pages.forEach((pg) =>
+                                              pg.profiles.forEach((pr) =>
+                                                pr.tests.forEach((t) => flatIds.push(t.testId))
+                                              )
+                                            );
+                                            const pos = flatIds.indexOf(test.testId);
+                                            const canMoveUp = pos > 0;
+                                            const canMoveDown = pos >= 0 && pos < flatIds.length - 1;
+                                            return (
+                                              <span
+                                                className={`no-print print:hidden absolute top-0 ${outerArrowRailOffset} inline-flex items-center gap-0.5 shrink-0 px-1 py-0.5 rounded bg-[#F8FAFC] border border-[#CBD5E1] shadow-sm z-20`}
+                                              >
                                                 <button
                                                   type="button"
-                                                  onClick={() => handleShiftTestPage(test.testId, 'up')}
+                                                  disabled={!canMoveUp}
+                                                  onClick={() => handleReorderTest(test.testId, 'up')}
                                                   title={
                                                     isMr
-                                                      ? 'ही चाचणी मागील पेजवर न्या (Move to Previous Page)'
-                                                      : 'Move test to previous page'
+                                                      ? 'ही चाचणी वर घ्या (Move Test Up — उदा. #2 → #1)'
+                                                      : 'Move test up one position'
                                                   }
-                                                  className="px-1.5 py-0.5 text-[10px] leading-none rounded bg-[#E0F2FE] hover:bg-[#0284C7] hover:text-white text-[#0369A1] border border-[#7DD3FC] font-bold cursor-pointer"
+                                                  className={`px-1.5 py-0.5 text-[10px] leading-none rounded bg-[#E0F2FE] text-[#0369A1] border border-[#7DD3FC] font-bold ${
+                                                    canMoveUp
+                                                      ? 'hover:bg-[#0284C7] hover:text-white cursor-pointer'
+                                                      : 'opacity-35 cursor-not-allowed'
+                                                  }`}
                                                 >
                                                   {REPORT_UI_CORE_RULES.BLUE_UP_LABEL}
                                                 </button>
-                                              )}
-                                              <button
-                                                type="button"
-                                                onClick={() => handleShiftTestPage(test.testId, 'down')}
-                                                title={
-                                                  isMr
-                                                    ? 'ही चाचणी पुढील पेजवर न्या (Move to Next Page)'
-                                                    : 'Move test to next page'
-                                                }
-                                                className="px-1.5 py-0.5 text-[10px] leading-none rounded bg-[#FEF3C7] hover:bg-[#D97706] hover:text-white text-[#92400E] border border-[#FCD34D] font-bold cursor-pointer"
-                                              >
-                                                {REPORT_UI_CORE_RULES.YELLOW_DOWN_LABEL}
-                                              </button>
-                                            </span>
-                                          )}
+                                                <button
+                                                  type="button"
+                                                  disabled={!canMoveDown}
+                                                  onClick={() => handleReorderTest(test.testId, 'down')}
+                                                  title={
+                                                    isMr
+                                                      ? 'ही चाचणी खाली घ्या (Move Test Down — उदा. #1 → #2)'
+                                                      : 'Move test down one position'
+                                                  }
+                                                  className={`px-1.5 py-0.5 text-[10px] leading-none rounded bg-[#FEF3C7] text-[#92400E] border border-[#FCD34D] font-bold ${
+                                                    canMoveDown
+                                                      ? 'hover:bg-[#D97706] hover:text-white cursor-pointer'
+                                                      : 'opacity-35 cursor-not-allowed'
+                                                  }`}
+                                                >
+                                                  {REPORT_UI_CORE_RULES.YELLOW_DOWN_LABEL}
+                                                </button>
+                                              </span>
+                                            );
+                                          })()}
                                       </td>
                                     </tr>
                                   </React.Fragment>
                                 );
                               })}
+                              {(() => {
+                                const isLastPageForCat = !pages.some(
+                                  (pg) =>
+                                    pg.pageNumber > page.pageNumber &&
+                                    pg.profiles.some((p) => p.category === grp.category)
+                                );
+                                if (!isLastPageForCat) return null;
+                                const interp = resolveProfileInterpretation(
+                                  grp.category,
+                                  effectiveSettingsForInterp,
+                                  localReportInterps
+                                );
+                                const isEditingThis = editingInterpKey === interp.key;
+                                const isCombinedThisPage = isPageInterpretationsCombined(
+                                  page.pageNumber,
+                                  localReportInterps
+                                );
+                                // In combined mode, enabled interpretations print together in one compact box at the bottom of the page table
+                                if (isCombinedThisPage && !isEditingThis && interp.enabled && interp.text.trim()) {
+                                  return interp.method ? (
+                                    <tr className="break-inside-avoid">
+                                      <td colSpan={4} className="pt-0 pb-1 px-1">
+                                        <span className="text-[6.2pt] italic font-normal text-[#94A3B8]">
+                                          Method: {interp.method}
+                                        </span>
+                                      </td>
+                                    </tr>
+                                  ) : null;
+                                }
+
+                                if (isEditingThis) {
+                                  return (
+                                    <tr className="print:hidden">
+                                      <td colSpan={4} className="py-1.5 px-1">
+                                        <div className="p-2.5 bg-[#F8FAFC] border border-[#0F766E] rounded-lg space-y-1.5 text-[11px] font-sans">
+                                          <div className="flex items-center justify-between gap-2 font-bold text-[#17324D]">
+                                            <span>{interp.title}</span>
+                                            <button
+                                              type="button"
+                                              onClick={() => setEditingInterpKey(null)}
+                                              className="text-slate-500 hover:text-slate-800 cursor-pointer"
+                                            >
+                                              ✕
+                                            </button>
+                                          </div>
+                                          <textarea
+                                            rows={3}
+                                            value={editingInterpText}
+                                            onChange={(e) => setEditingInterpText(e.target.value)}
+                                            className="w-full p-2 bg-white border border-[#CBD5E1] rounded text-[11px] leading-snug text-[#152230]"
+                                          />
+                                          <div className="flex flex-wrap items-center gap-1.5">
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                handleSaveInterpForReport(interp.key, true, editingInterpText)
+                                              }
+                                              className="px-2.5 py-1 bg-[#1D4ED8] hover:bg-blue-800 text-white rounded font-bold cursor-pointer"
+                                            >
+                                              {isMr ? 'फक्त या रिपोर्टसाठी सेव्ह' : 'Save This Report'}
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                handleSaveInterpPermanently(interp.key, true, editingInterpText)
+                                              }
+                                              className="px-2.5 py-1 bg-[#0F766E] hover:bg-teal-800 text-white rounded font-bold cursor-pointer"
+                                            >
+                                              {isMr ? 'कायमस्वरूपी सेव्ह करा' : 'Save Permanently'}
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                setPendingInterpConfirm({
+                                                  kind: 'hide-interp',
+                                                  key: interp.key,
+                                                  title: interp.title,
+                                                  text: editingInterpText,
+                                                })
+                                              }
+                                              className="px-2.5 py-1 bg-amber-100 hover:bg-amber-200 text-amber-900 rounded font-bold cursor-pointer"
+                                            >
+                                              {isMr ? 'या रिपोर्टमध्ये लपवा' : 'Hide Here'}
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                setPendingInterpConfirm({
+                                                  kind: 'reset-interp',
+                                                  key: interp.key,
+                                                  title: interp.title,
+                                                })
+                                              }
+                                              className="px-2.5 py-1 bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-200 rounded font-bold cursor-pointer ml-auto"
+                                            >
+                                              {isMr ? '↺ मूळ मजकूर (रीसेट)' : '↺ Reset Default'}
+                                            </button>
+                                          </div>
+                                        </div>
+                                      </td>
+                                    </tr>
+                                  );
+                                }
+
+                                if (!interp.enabled || !interp.text.trim()) {
+                                  const quickText = (interp.text || interp.defaultText || '').trim();
+                                  return (
+                                    <tr className="break-inside-avoid">
+                                      <td colSpan={4} className="pt-0.5 pb-1 px-1">
+                                        <div className="flex flex-wrap items-center justify-between gap-2">
+                                          {interp.method ? (
+                                            <span className="text-[6.2pt] italic font-normal text-[#94A3B8]">
+                                              Method: {interp.method}
+                                            </span>
+                                          ) : (
+                                            <span />
+                                          )}
+                                          <span className="print:hidden inline-flex items-center gap-1">
+                                            {quickText && (
+                                              <button
+                                                type="button"
+                                                onClick={() =>
+                                                  handleSaveInterpForReport(interp.key, true, quickText)
+                                                }
+                                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-[#0F766E] bg-[#0F766E] hover:bg-[#115E59] text-[10px] font-bold text-white cursor-pointer"
+                                                title={
+                                                  isMr
+                                                    ? '1 क्लिकमध्ये थेट इंटरप्रिटेशन टाका'
+                                                    : 'Insert interpretation in 1 click'
+                                                }
+                                              >
+                                                {isMr
+                                                  ? `+ नोट्स टाका (${grp.category})`
+                                                  : `+ Add Notes (${grp.category})`}
+                                              </button>
+                                            )}
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                setEditingInterpKey(interp.key);
+                                                setEditingInterpText(interp.text || interp.defaultText);
+                                              }}
+                                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-blue-200 bg-blue-50 hover:bg-blue-100 text-[10px] font-bold text-[#1D4ED8] cursor-pointer"
+                                            >
+                                              {isMr ? '✎ एडिट' : '✎ Edit'}
+                                            </button>
+                                          </span>
+                                        </div>
+                                      </td>
+                                    </tr>
+                                  );
+                                }
+
+                                return (
+                                  <tr className="break-inside-avoid">
+                                    <td colSpan={4} className="pt-2.5 pb-2 px-0">
+                                      <div className="bg-transparent text-[7.7pt] leading-[1.38] text-[#111827]">
+                                        <div className="flex flex-wrap items-center justify-between gap-2 mb-0.5">
+                                          <div className="flex flex-wrap items-baseline gap-x-2">
+                                            <span className="font-bold text-[7.6pt] text-[#0F172A]">
+                                              {interp.title}
+                                            </span>
+                                            {interp.method && (
+                                              <span className="text-[6.3pt] italic font-normal text-[#94A3B8]">
+                                                Method: {interp.method}
+                                              </span>
+                                            )}
+                                          </div>
+                                          <span className="print:hidden inline-flex items-center gap-1 text-[9.5px] font-sans font-bold">
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                setEditingInterpKey(interp.key);
+                                                setEditingInterpText(interp.text);
+                                              }}
+                                              className="px-1.5 py-0.5 rounded border border-blue-200 bg-blue-50 hover:bg-blue-100 text-[#1D4ED8] cursor-pointer"
+                                            >
+                                              {isMr ? '✎ एडिट' : '✎ Edit'}
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                handleSaveInterpForReport(interp.key, false, interp.text)
+                                              }
+                                              className="px-1.5 py-0.5 rounded border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-900 cursor-pointer"
+                                            >
+                                              {isMr ? 'काढा' : 'Hide'}
+                                            </button>
+                                          </span>
+                                        </div>
+                                        <div className="whitespace-pre-wrap font-normal text-[#1F2937]">{interp.text}</div>
+                                      </div>
+                                    </td>
+                                  </tr>
+                                );
+                              })()}
                             </React.Fragment>
                           );
                         })}
+                        {(() => {
+                          if (!isPageInterpretationsCombined(page.pageNumber, localReportInterps)) {
+                            return null;
+                          }
+                          const seenKeys = new Set<string>();
+                          const combinedList = page.profiles
+                            .filter(
+                              (grp) =>
+                                !pages.some(
+                                  (pg) =>
+                                    pg.pageNumber > page.pageNumber &&
+                                    pg.profiles.some((p) => p.category === grp.category)
+                                )
+                            )
+                            .map((grp) =>
+                              resolveProfileInterpretation(
+                                grp.category,
+                                effectiveSettingsForInterp,
+                                localReportInterps
+                              )
+                            )
+                            .filter((it) => {
+                              if (!it.enabled || !it.text.trim() || seenKeys.has(it.key)) return false;
+                              seenKeys.add(it.key);
+                              return true;
+                            });
+
+                          if (combinedList.length === 0) return null;
+                          return (
+                            <tr className="break-inside-avoid">
+                              <td colSpan={4} className="pt-3 pb-1 px-0">
+                                <div className="bg-transparent space-y-2 text-[7.6pt] leading-[1.36] text-[#111827]">
+                                  <div className="font-bold text-[7.5pt] text-[#0F172A] border-b border-slate-200 pb-0.5">
+                                    Interpretation &amp; Method
+                                  </div>
+                                  {combinedList.map((interp) => (
+                                    <div key={interp.key} className="space-y-0.5">
+                                      <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <div className="flex flex-wrap items-baseline gap-x-2">
+                                          <span className="font-bold text-[7.3pt] text-[#0F172A]">
+                                            {interp.title.replace(/^(Clinical\s+)?Interpretation\s*/i, '')}
+                                          </span>
+                                          {interp.method && (
+                                            <span className="text-[6.2pt] italic font-normal text-[#94A3B8]">
+                                              Method: {interp.method}
+                                            </span>
+                                          )}
+                                        </div>
+                                        <span className="print:hidden inline-flex items-center gap-1 text-[9.5px] font-sans font-bold">
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              setEditingInterpKey(interp.key);
+                                              setEditingInterpText(interp.text);
+                                            }}
+                                            className="px-1.5 py-0.5 rounded border border-blue-200 bg-blue-50 hover:bg-blue-100 text-[#1D4ED8] cursor-pointer"
+                                          >
+                                            {isMr ? '✎ एडिट' : '✎ Edit'}
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              handleSaveInterpForReport(interp.key, false, interp.text)
+                                            }
+                                            className="px-1.5 py-0.5 rounded border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-900 cursor-pointer"
+                                          >
+                                            {isMr ? 'काढा' : 'Hide'}
+                                          </button>
+                                        </span>
+                                      </div>
+                                      <div className="whitespace-pre-wrap font-normal text-[#1F2937]">{interp.text}</div>
+                                    </div>
+                                  ))}
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })()}
                       </tbody>
                     </table>
                   </div>
@@ -3030,10 +4001,11 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
 
               {/* Footer & Signatories — positioned right below the last test instead of pushed far down */}
               <div
-                className="mt-5 pt-2 text-[10pt] text-black break-inside-avoid flex flex-col justify-start"
+                className="relative z-10 mt-5 pt-2 text-[10pt] text-black break-inside-avoid flex flex-col justify-start"
                 style={{
-                  minHeight: `${Math.max(8, pageConfig.footerHeightMm ?? 14)}mm`,
+                  minHeight: `${unifiedLayout.footerHeightMm}mm`,
                   borderTop: pageConfig.showFooterDivider === false ? 'none' : `2px solid ${pal.accentBorder}`,
+                  filter: footerIsBw && settings.unifiedPrintControl ? 'grayscale(100%)' : undefined,
                 }}
               >
                 <div className="flex items-end justify-between gap-4 mb-2 pt-1">
@@ -3069,13 +4041,7 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                           ))}
                       </div>
 
-                      {pageConfig.showPageNumbers !== false && (pageConfig.pageNumberPosition || 'bottom-center') === 'bottom-center' ? (
-                        <div className="text-center text-[9.5pt] font-mono font-bold text-black pb-1">
-                          {formatReportPageNumber(page.pageNumber, totalPages, pageConfig.pageNumberFormat)}
-                        </div>
-                      ) : (
-                        <div />
-                      )}
+                      <div />
 
                       <div className="flex items-end gap-6 flex-wrap justify-end">
                         {storedSignatories
@@ -3121,13 +4087,7 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                         </div>
                       )}
 
-                      {pageConfig.showPageNumbers !== false && (pageConfig.pageNumberPosition || 'bottom-center') === 'bottom-center' ? (
-                        <div className="text-center text-[9.5pt] font-mono font-bold text-black pb-1">
-                          {formatReportPageNumber(page.pageNumber, totalPages, pageConfig.pageNumberFormat)}
-                        </div>
-                      ) : (
-                        <div />
-                      )}
+                      <div />
 
                       {pageConfig.showPathologist && (
                         <div className="text-center min-w-[165px]">
@@ -3151,10 +4111,10 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                 )}
 
                 {pageConfig.showDisclaimer && (
-                  <div className="text-[9.5pt] text-[#111827] text-center leading-tight pt-1">
+                  <div className="text-[7.2pt] text-[#1E293B] text-center leading-[1.28] pt-1 border-t border-slate-300/70">
                     {pageConfig.disclaimerText?.trim()
                       ? pageConfig.disclaimerText.trim()
-                      : 'Laboratory results should be correlated clinically. Please contact the lab for any clarification. • Authorized Computer Generated Report'}
+                      : DEFAULT_MEDICO_LEGAL_DISCLAIMER}
                   </div>
                 )}
 
@@ -3237,8 +4197,11 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                           style={{
                             width: `${displayMm}mm`,
                             height: `${displayMm}mm`,
-                            imageRendering: 'pixelated',
-                            filter: pageConfig.reportPaymentQrHighContrast !== false ? 'contrast(1.25)' : undefined,
+                            imageRendering: resolvedReportQr.source === 'upi' ? 'pixelated' : 'auto',
+                            filter:
+                              resolvedReportQr.source === 'image' && pageConfig.reportPaymentQrHighContrast !== false
+                                ? 'contrast(1.12)'
+                                : undefined,
                           }}
                         />
                         {pageConfig.reportPaymentQrShowPayeeName !== false && payeeName && (
@@ -3263,6 +4226,76 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                     </div>
                   );
                 })()}
+
+                {/* Digital Letterhead Footer Banner / Manual Footer Lines / Uniform Machine & Badge Photos */}
+                {reportLetterhead && reportLetterhead.mode !== 'default' && reportLetterhead.mode !== 'preprinted' && (
+                  <div
+                    className="pt-1.5 space-y-1.5"
+                    style={{ filter: lhEffectiveFilter(footerIsBw) }}
+                  >
+                    {reportLetterhead.mode === 'images' && reportLetterhead.footerImageDataUrl && (
+                      <img
+                        src={reportLetterhead.footerImageDataUrl}
+                        alt=""
+                        className="w-full block object-contain"
+                        style={{
+                          height: `${Math.max(8, Math.min(45, reportLetterhead.footerImageHeightMm || unifiedLayout.footerHeightMm))}mm`,
+                        }}
+                      />
+                    )}
+                    {reportLetterhead.mode === 'manual' &&
+                      reportLetterhead.footerLines.some((ln) => ln.text.trim()) && (
+                        <div className="space-y-0.5">
+                          {reportLetterhead.footerLines
+                            .filter((ln) => ln.text.trim())
+                            .map((ln) => (
+                              <div
+                                key={ln.id}
+                                style={{
+                                  fontFamily: ln.fontFamily || 'Arial, sans-serif',
+                                  fontSize: `${ln.fontSizePt || 7.5}pt`,
+                                  fontWeight: ln.bold ? 700 : 400,
+                                  fontStyle: ln.italic ? 'italic' : 'normal',
+                                  color: footerIsBw && reportLetterhead.colorMode !== 'color' ? '#000000' : ln.color || '#475569',
+                                  textAlign: ln.align || 'center',
+                                  lineHeight: 1.2,
+                                }}
+                              >
+                                {ln.text}
+                              </div>
+                            ))}
+                        </div>
+                      )}
+                    {reportLetterhead.footerPhotos.length > 0 && (
+                      <div className="flex items-center justify-center flex-wrap gap-3 pt-1">
+                        {reportLetterhead.footerPhotos.map((ph) => (
+                          <div key={ph.id} className="flex flex-col items-center">
+                            <img
+                              src={ph.dataUrl}
+                              alt={ph.label || 'Lab Machine'}
+                              className="block object-contain"
+                              style={{
+                                height: `${Math.max(6, Math.min(28, reportLetterhead.footerPhotoHeightMm || 12))}mm`,
+                                width: 'auto',
+                              }}
+                            />
+                            {ph.label && (
+                              <span className="text-[6pt] text-slate-600 leading-tight mt-0.5">
+                                {ph.label}
+                              </span>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {pageConfig.showPageNumbers !== false && (pageConfig.pageNumberPosition || 'bottom-center') === 'bottom-center' && (
+                  <div className="text-center text-[9.5pt] font-mono font-bold text-black pt-2 mt-1">
+                    {formatReportPageNumber(page.pageNumber, totalPages, pageConfig.pageNumberFormat)}
+                  </div>
+                )}
               </div>
             </div>
           );
@@ -3318,6 +4351,30 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
           <Printer className="w-5 h-5" />
           <span>{isMr ? 'सर्व पेजेस प्रिंट करा (Ctrl+P)' : 'Print All Pages (Ctrl+P)'}</span>
         </button>
+
+        {onGoToEntryBilling && (
+          <button
+            type="button"
+            onClick={onGoToEntryBilling}
+            className="min-h-[48px] flex items-center gap-2 px-5 py-2.5 bg-[#1D4ED8] hover:bg-blue-800 text-white font-bold text-base rounded-xl shadow-md transition cursor-pointer"
+          >
+            <span>{isMr ? 'एंट्री व बिलिंग पेजवर जा →' : 'Go to Entry & Billing →'}</span>
+          </button>
+        )}
+
+        {onNewPatient && (
+          <button
+            type="button"
+            onClick={() => {
+              setPostPrintCountdown(null);
+              setPostPrintPrompt(false);
+              onNewPatient();
+            }}
+            className="min-h-[48px] flex items-center gap-2 px-5 py-2.5 bg-[#0F766E] hover:bg-[#115E59] text-white font-bold text-base rounded-xl shadow-md transition cursor-pointer"
+          >
+            <span>{isMr ? '+ नवीन रुग्ण (New Patient)' : '+ New Patient'}</span>
+          </button>
+        )}
       </div>
       {/* Report WhatsApp Share Modal: Mobile Input + Short Notification + 3 Separate Send Options */}
       {showReportWaModal && (
@@ -3479,6 +4536,89 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
         isMr={isMr}
         onClose={() => setPreviewPdfState(null)}
       />
+
+      {pendingInterpConfirm && (
+        <div
+          className="fixed inset-0 z-[1000] print:hidden bg-black/50 flex items-center justify-center p-4"
+          onClick={() => setPendingInterpConfirm(null)}
+        >
+          <div
+            className="bg-white border border-[#CBD5E1] rounded-2xl shadow-2xl max-w-md w-full p-5 space-y-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 className="text-base font-black text-[#17324D]">
+              {pendingInterpConfirm.kind === 'hide-interp'
+                ? isMr
+                  ? 'इंटरप्रिटेशन लपवायचे आहे का?'
+                  : 'Hide this interpretation?'
+                : pendingInterpConfirm.kind === 'reset-interp'
+                ? isMr
+                  ? 'सेव्ह केलेले इंटरप्रिटेशन रीसेट करायचे का?'
+                  : 'Reset saved interpretation to default?'
+                : isMr
+                ? 'डिस्क्लेमर मूळ मजकुरावर रीसेट करायचा का?'
+                : 'Reset footer disclaimer to default?'}
+            </h3>
+            <p className="text-xs text-[#475569] leading-relaxed">
+              {pendingInterpConfirm.kind === 'hide-interp'
+                ? isMr
+                  ? `${pendingInterpConfirm.title} फक्त या रिपोर्टसाठी लपवले जाईल. तुमचा कायमस्वरूपी सेव्ह केलेला मजकूर सुरक्षित राहील.`
+                  : `${pendingInterpConfirm.title} will be hidden on this report only. Your permanently saved default text stays safe.`
+                : pendingInterpConfirm.kind === 'reset-interp'
+                ? isMr
+                  ? `सावधान! ${pendingInterpConfirm.title} साठी तुम्ही एडिट करून सेव्ह केलेला मजकूर काढून मूळ मानक मजकूर येईल. नक्की पुढे जायचे का?`
+                  : `Warning: your custom saved text for ${pendingInterpConfirm.title} will be replaced with the standard default interpretation.`
+                : isMr
+                ? 'तुमचा एडिट केलेला डिस्क्लेमर काढून मानक इंग्लिश मेडिको-लीगल डिस्क्लेमर परत येईल. नक्की रीसेट करायचे का?'
+                : 'Your custom footer disclaimer text will be replaced with the standard English medico-legal disclaimer.'}
+            </p>
+            <div className="flex justify-end gap-2 pt-2 border-t border-[#E2E8F0]">
+              <button
+                type="button"
+                onClick={() => setPendingInterpConfirm(null)}
+                className="min-h-[38px] px-4 py-1.5 bg-[#F1F5F9] hover:bg-[#E2E8F0] text-[#334155] rounded-xl text-xs font-bold cursor-pointer"
+              >
+                {isMr ? 'रद्द करा (Cancel)' : 'Cancel'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const act = pendingInterpConfirm;
+                  setPendingInterpConfirm(null);
+                  if (act.kind === 'hide-interp') {
+                    handleSaveInterpForReport(act.key, false, act.text);
+                  } else if (act.kind === 'reset-interp') {
+                    handleResetInterpDefault(act.key);
+                  } else {
+                    updatePageConfig({
+                      ...pageConfig,
+                      disclaimerText: DEFAULT_MEDICO_LEGAL_DISCLAIMER,
+                    });
+                    setDeliveryToast(
+                      isMr
+                        ? '↺ मानक इंग्लिश मेडिको-लीगल डिस्क्लेमर परत आला!'
+                        : '↺ Reset to standard medico-legal disclaimer!'
+                    );
+                  }
+                }}
+                className={`min-h-[38px] px-4 py-1.5 text-white rounded-xl text-xs font-bold cursor-pointer ${
+                  pendingInterpConfirm.kind === 'hide-interp'
+                    ? 'bg-amber-600 hover:bg-amber-700'
+                    : 'bg-rose-600 hover:bg-rose-700'
+                }`}
+              >
+                {pendingInterpConfirm.kind === 'hide-interp'
+                  ? isMr
+                    ? 'हो, लपवा'
+                    : 'Yes, Hide'
+                  : isMr
+                  ? 'हो, रीसेट करा'
+                  : 'Yes, Reset'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

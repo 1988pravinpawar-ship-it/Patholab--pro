@@ -31,6 +31,7 @@ import { DEFAULT_ONLINE_ORIGIN } from '../utils/appVersion';
 import {
   pickArchiveRootFolder,
   openArchiveRootFolder,
+  listDesktopDrives,
   getArchiveWriteLogs,
   executeDailyPdfBackup,
 } from '../utils/documentArchive';
@@ -72,6 +73,7 @@ import {
 } from '../core/offlineErrorQueue';
 import { GovernanceTabId } from './SystemGovernanceModal';
 import { ScreenLayoutSettingsSection } from './ScreenLayoutSettingsSection';
+import { UnifiedPrintLetterheadPanel } from './UnifiedPrintLetterheadPanel';
 
 interface SettingsModalProps {
   settings: LabSettings;
@@ -137,11 +139,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [coreCheck, setCoreCheck] = useState<CoreInvariantCheckResult>(() => verifyAllCoreInvariants());
   const [errorQueueCount, setErrorQueueCount] = useState<number>(() => getOfflineErrorQueue().length);
   const [coreStatusMsg, setCoreStatusMsg] = useState<string | null>(null);
+  const [availableDrives, setAvailableDrives] = useState<string[]>([]);
 
   React.useEffect(() => {
     const syncQueue = () => setErrorQueueCount(getOfflineErrorQueue().length);
     window.addEventListener(ERROR_QUEUE_UPDATED_EVENT, syncQueue);
     return () => window.removeEventListener(ERROR_QUEUE_UPDATED_EVENT, syncQueue);
+  }, []);
+
+  React.useEffect(() => {
+    let active = true;
+    void listDesktopDrives().then((drives) => {
+      if (active && drives.length > 0) setAvailableDrives(drives);
+    });
+    return () => {
+      active = false;
+    };
   }, []);
 
   const updateBillQrQuick = (patch: Partial<BillPageSetup>, msgMr: string, msgEn: string) => {
@@ -549,6 +562,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Unified Print Margins, Color/B&W Hub & Separate Report/Bill Digital Letterhead Designers */}
+      <UnifiedPrintLetterheadPanel
+        settings={formData}
+        onSaveSettings={(updated) => {
+          setFormData(updated);
+          onSaveSettings(updated);
+        }}
+        language={language}
+      />
 
       {/* Global Date Format & Barcode / Sticker Studio Quick Controls */}
       <div className="bg-slate-50 border-2 border-slate-300 rounded-2xl p-4 shadow-sm space-y-3">
@@ -1568,51 +1591,255 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </select>
                 </div>
 
-                <div>
-                  <label className="block text-xs font-bold text-[#263746] mb-1">
-                    {isMr ? 'निवडलेला मुख्य फोल्डर (Root Archive):' : 'Configured Root Folder:'}
-                  </label>
-                  <input
-                    type="text"
-                    readOnly
-                    value={pilot.archiveFolderLabel || pilot.archiveFolderPath || 'Documents/PathoLab Pro Archive (Desktop Default)'}
-                    className="w-full min-h-[42px] px-3 py-1.5 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-xs font-mono text-[#263746]"
-                  />
-                </div>
-
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      const picked = await pickArchiveRootFolder();
-                      if (picked.ok) {
+                <div className="space-y-3">
+                  {/* Separate Reports & Bills Toggle */}
+                  <label className="flex items-start gap-2.5 p-2.5 bg-[#E6F4F1] border border-[#0F766E]/30 rounded-xl cursor-pointer text-xs sm:text-sm font-bold text-[#17324D]">
+                    <input
+                      type="checkbox"
+                      checked={pilot.separateReportBillFolders !== false}
+                      onChange={(e) => {
                         const updatedCfg = {
                           ...pilot,
-                          archiveFolderPath: picked.folderPath || '',
-                          archiveFolderLabel: picked.label || picked.folderPath || '',
+                          separateReportBillFolders: e.target.checked,
                         };
                         const nextSettings = { ...formData, v4PilotConfig: updatedCfg };
                         setFormData(nextSettings);
                         onSaveSettings(nextSettings);
-                      } else if (picked.error) {
-                        setNumberingStatus(picked.error);
-                      }
-                    }}
-                    className="min-h-[42px] flex-1 inline-flex items-center justify-center gap-1.5 px-3.5 py-2 bg-[#0F766E] hover:bg-[#115E59] text-white text-sm font-bold rounded-xl cursor-pointer"
-                  >
-                    <FolderOpen className="w-4 h-4" />
-                    <span>{isMr ? 'फोल्डर निवडा' : 'Choose Folder'}</span>
-                  </button>
+                      }}
+                      className="mt-0.5 w-4 h-4 accent-[#0F766E]"
+                    />
+                    <span>
+                      {isMr
+                        ? 'रिपोर्ट आणि बिल वेगवेगळ्या फोल्डरमध्ये सेव्ह करा (Reports आणि Bills वेगळे)'
+                        : 'Save Reports and Bills in separate folders (Reports / Bills)'}
+                    </span>
+                  </label>
 
-                  {typeof (window as any)?.patholabDesktop?.openArchiveFolder === 'function' && (
-                    <button
-                      type="button"
-                      onClick={() => void openArchiveRootFolder(pilot.archiveFolderPath)}
-                      className="min-h-[42px] inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#F3F6F8] hover:bg-[#E2E8F0] text-[#263746] border border-[#CBD5E1] text-sm font-bold rounded-xl cursor-pointer"
-                    >
-                      <ExternalLink className="w-4 h-4" />
-                      <span>{isMr ? 'फोल्डर उघडा' : 'Open'}</span>
-                    </button>
+                  {/* Quick Windows Drive Switcher */}
+                  <div className="p-2.5 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl space-y-1.5">
+                    <div className="text-xs font-bold text-[#17324D]">
+                      {isMr
+                        ? 'ड्राईव्ह बदला (C: ऐवजी D: किंवा I: ठेवल्यास Windows फॉरमॅट झाला तरी डेटा सुरक्षित राहील):'
+                        : 'Quick Drive Switcher (prefer D:/I: over C: so data survives Windows reinstall):'}
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {(availableDrives.length > 0 ? availableDrives : ['C:', 'D:', 'E:', 'I:']).map((drv) => {
+                        const selected = (pilot.archiveDriveLetter || '').toUpperCase() === drv.toUpperCase();
+                        return (
+                          <button
+                            key={drv}
+                            type="button"
+                            onClick={() => {
+                              const base = `${drv}\\PathoLab Pro Archive`;
+                              const repDir = `${drv}\\PathoLab Pro Archive\\Reports`;
+                              const billDir = `${drv}\\PathoLab Pro Archive\\Bills`;
+                              const updatedCfg = {
+                                ...pilot,
+                                archiveDriveLetter: drv,
+                                archiveFolderPath: base,
+                                archiveFolderLabel: base,
+                                separateReportBillFolders: true,
+                                reportArchiveFolderPath: repDir,
+                                reportArchiveFolderLabel: repDir,
+                                billArchiveFolderPath: billDir,
+                                billArchiveFolderLabel: billDir,
+                              };
+                              const nextSettings = { ...formData, v4PilotConfig: updatedCfg };
+                              setFormData(nextSettings);
+                              onSaveSettings(nextSettings);
+                              setNumberingStatus(
+                                isMr
+                                  ? `✅ सेव्ह ड्राईव्ह ${drv} वर सेट केला: ${repDir} आणि ${billDir}`
+                                  : `✅ Archive drive set to ${drv}: ${repDir} & ${billDir}`
+                              );
+                            }}
+                            className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-mono font-black border cursor-pointer transition ${
+                              selected
+                                ? 'bg-[#0F766E] text-white border-[#0A4F49]'
+                                : 'bg-white text-[#17324D] border-[#CBD5E1] hover:bg-[#EFF6FF]'
+                            }`}
+                          >
+                            {drv}\
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Separate Reports & Bills paths when enabled */}
+                  {pilot.separateReportBillFolders !== false ? (
+                    <div className="space-y-2.5">
+                      {/* Report Folder */}
+                      <div className="space-y-1">
+                        <label className="block text-xs font-bold text-[#1D4ED8]">
+                          {isMr ? 'रिपोर्ट फोल्डर पाथ (Reports Folder):' : 'Reports Folder Path:'}
+                        </label>
+                        <div className="flex flex-wrap gap-1.5">
+                          <input
+                            type="text"
+                            value={pilot.reportArchiveFolderPath || ''}
+                            onChange={(e) =>
+                              updatePilot({
+                                reportArchiveFolderPath: e.target.value,
+                                reportArchiveFolderLabel: e.target.value,
+                              })
+                            }
+                            placeholder="D:\PathoLab Pro Archive\Reports"
+                            className="flex-1 min-w-[180px] min-h-[40px] px-3 py-1.5 bg-white border border-[#CBD5E1] rounded-xl text-xs font-mono text-[#263746]"
+                          />
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const picked = await pickArchiveRootFolder(
+                                pilot.reportArchiveFolderPath ||
+                                  (pilot.archiveDriveLetter ? `${pilot.archiveDriveLetter}\\` : undefined)
+                              );
+                              if (picked.ok) {
+                                const updatedCfg = {
+                                  ...pilot,
+                                  separateReportBillFolders: true,
+                                  reportArchiveFolderPath: picked.folderPath || '',
+                                  reportArchiveFolderLabel: picked.label || picked.folderPath || '',
+                                };
+                                const nextSettings = { ...formData, v4PilotConfig: updatedCfg };
+                                setFormData(nextSettings);
+                                onSaveSettings(nextSettings);
+                              } else if (picked.error) {
+                                setNumberingStatus(picked.error);
+                              }
+                            }}
+                            className="min-h-[40px] inline-flex items-center gap-1 px-3 py-1.5 bg-[#1D4ED8] hover:bg-blue-800 text-white text-xs font-bold rounded-xl cursor-pointer"
+                          >
+                            <FolderOpen className="w-3.5 h-3.5" />
+                            <span>{isMr ? 'निवडा' : 'Browse'}</span>
+                          </button>
+                          {typeof (window as any)?.patholabDesktop?.openArchiveFolder === 'function' && (
+                            <button
+                              type="button"
+                              onClick={() => void openArchiveRootFolder(pilot.reportArchiveFolderPath || pilot.archiveFolderPath)}
+                              className="min-h-[40px] inline-flex items-center gap-1 px-2.5 py-1.5 bg-[#F3F6F8] hover:bg-[#E2E8F0] text-[#263746] border border-[#CBD5E1] text-xs font-bold rounded-xl cursor-pointer"
+                            >
+                              <ExternalLink className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Bill Folder */}
+                      <div className="space-y-1">
+                        <label className="block text-xs font-bold text-[#166534]">
+                          {isMr ? 'बिल फोल्डर पाथ (Bills Folder):' : 'Bills Folder Path:'}
+                        </label>
+                        <div className="flex flex-wrap gap-1.5">
+                          <input
+                            type="text"
+                            value={pilot.billArchiveFolderPath || ''}
+                            onChange={(e) =>
+                              updatePilot({
+                                billArchiveFolderPath: e.target.value,
+                                billArchiveFolderLabel: e.target.value,
+                              })
+                            }
+                            placeholder="D:\PathoLab Pro Archive\Bills"
+                            className="flex-1 min-w-[180px] min-h-[40px] px-3 py-1.5 bg-white border border-[#CBD5E1] rounded-xl text-xs font-mono text-[#263746]"
+                          />
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const picked = await pickArchiveRootFolder(
+                                pilot.billArchiveFolderPath ||
+                                  (pilot.archiveDriveLetter ? `${pilot.archiveDriveLetter}\\` : undefined)
+                              );
+                              if (picked.ok) {
+                                const updatedCfg = {
+                                  ...pilot,
+                                  separateReportBillFolders: true,
+                                  billArchiveFolderPath: picked.folderPath || '',
+                                  billArchiveFolderLabel: picked.label || picked.folderPath || '',
+                                };
+                                const nextSettings = { ...formData, v4PilotConfig: updatedCfg };
+                                setFormData(nextSettings);
+                                onSaveSettings(nextSettings);
+                              } else if (picked.error) {
+                                setNumberingStatus(picked.error);
+                              }
+                            }}
+                            className="min-h-[40px] inline-flex items-center gap-1 px-3 py-1.5 bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-bold rounded-xl cursor-pointer"
+                          >
+                            <FolderOpen className="w-3.5 h-3.5" />
+                            <span>{isMr ? 'निवडा' : 'Browse'}</span>
+                          </button>
+                          {typeof (window as any)?.patholabDesktop?.openArchiveFolder === 'function' && (
+                            <button
+                              type="button"
+                              onClick={() => void openArchiveRootFolder(pilot.billArchiveFolderPath || pilot.archiveFolderPath)}
+                              className="min-h-[40px] inline-flex items-center gap-1 px-2.5 py-1.5 bg-[#F3F6F8] hover:bg-[#E2E8F0] text-[#263746] border border-[#CBD5E1] text-xs font-bold rounded-xl cursor-pointer"
+                            >
+                              <ExternalLink className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      <div>
+                        <label className="block text-xs font-bold text-[#263746] mb-1">
+                          {isMr ? 'निवडलेला मुख्य फोल्डर (Root Archive):' : 'Configured Root Folder:'}
+                        </label>
+                        <input
+                          type="text"
+                          value={pilot.archiveFolderPath || ''}
+                          onChange={(e) =>
+                            updatePilot({
+                              archiveFolderPath: e.target.value,
+                              archiveFolderLabel: e.target.value,
+                            })
+                          }
+                          placeholder="Documents/PathoLab Pro Archive (Desktop Default)"
+                          className="w-full min-h-[42px] px-3 py-1.5 bg-white border border-[#CBD5E1] rounded-xl text-xs font-mono text-[#263746]"
+                        />
+                      </div>
+
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const picked = await pickArchiveRootFolder(
+                              pilot.archiveFolderPath ||
+                                (pilot.archiveDriveLetter ? `${pilot.archiveDriveLetter}\\` : undefined)
+                            );
+                            if (picked.ok) {
+                              const updatedCfg = {
+                                ...pilot,
+                                archiveFolderPath: picked.folderPath || '',
+                                archiveFolderLabel: picked.label || picked.folderPath || '',
+                              };
+                              const nextSettings = { ...formData, v4PilotConfig: updatedCfg };
+                              setFormData(nextSettings);
+                              onSaveSettings(nextSettings);
+                            } else if (picked.error) {
+                              setNumberingStatus(picked.error);
+                            }
+                          }}
+                          className="min-h-[42px] flex-1 inline-flex items-center justify-center gap-1.5 px-3.5 py-2 bg-[#0F766E] hover:bg-[#115E59] text-white text-sm font-bold rounded-xl cursor-pointer"
+                        >
+                          <FolderOpen className="w-4 h-4" />
+                          <span>{isMr ? 'फोल्डर निवडा' : 'Choose Folder'}</span>
+                        </button>
+
+                        {typeof (window as any)?.patholabDesktop?.openArchiveFolder === 'function' && (
+                          <button
+                            type="button"
+                            onClick={() => void openArchiveRootFolder(pilot.archiveFolderPath)}
+                            className="min-h-[42px] inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#F3F6F8] hover:bg-[#E2E8F0] text-[#263746] border border-[#CBD5E1] text-sm font-bold rounded-xl cursor-pointer"
+                          >
+                            <ExternalLink className="w-4 h-4" />
+                            <span>{isMr ? 'फोल्डर उघडा' : 'Open'}</span>
+                          </button>
+                        )}
+                      </div>
+                    </>
                   )}
                 </div>
               </div>

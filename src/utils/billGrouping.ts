@@ -26,11 +26,17 @@ interface GroupDescriptor {
 }
 
 function classifyTestForBill(r: TestResultValue): GroupDescriptor | null {
-  // 1. Explicit Profile / Package keeps its exact package name (e.g., LFT, Lipid Profile, RFT, CBC)
+  // 1. Explicit Profile / Package keeps its exact package name (e.g., ANC Profile, LFT, Lipid Profile, RFT, CBC)
   if (r.sourcePackageId && r.sourcePackageId.trim() !== '') {
-    const pkgLabel = (r.sourcePackageName || '').trim() || 'Profile';
-    // Friendly short label when package is CBC
-    const normalizedLabel = /complete blood count|\bcbc\b/i.test(pkgLabel) ? 'CBC' : pkgLabel;
+    const rawPkgLabel = (r.sourcePackageName || '').trim() || 'Profile';
+    // Only normalize to 'CBC' when the package itself IS a CBC panel (NOT when 'CBC' appears inside ANC/Fever/Full Body profiles!)
+    const isPureCbcPackage = /^\s*(complete\s+blood\s+count(\s*\(\s*cbc(\s*(profile|panel|test))?\s*\))?|cbc(\s*(profile|panel|test|package))?)\s*$/i.test(rawPkgLabel);
+    let normalizedLabel = isPureCbcPackage ? 'CBC' : rawPkgLabel;
+    // Strip overly long parenthetical test lists on bills so the profile title stays clean and crisp
+    if (!isPureCbcPackage && normalizedLabel.length > 30) {
+      const stripped = normalizedLabel.replace(/\s*\([^)]{10,}\)\s*$/, '').trim();
+      if (stripped.length >= 3) normalizedLabel = stripped;
+    }
     return { key: `pkg:${r.sourcePackageId}`, label: normalizedLabel };
   }
 

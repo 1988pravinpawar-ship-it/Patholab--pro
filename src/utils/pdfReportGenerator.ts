@@ -13,6 +13,7 @@ import { getGenderFilteredNormalRange, parsePatientAgeYears } from './calculator
 import { PaginatedReportPage } from './reportPagination';
 import { getBillShortTestName, getDisplayTestName } from './testDisplay';
 import { capitalizeProperly } from './textFormatting';
+import { formatNumericUhid } from './uhidHelper';
 import {
   CBC_CANONICAL_ORDER,
   getCbcCanonicalRank,
@@ -23,6 +24,11 @@ import { buildPatientDocumentFilename, cleanPatientNameForFilename, formatDateFo
 import { formatResultMatchingRange, normalizeAmountInWords } from './numberFormat';
 import { formatDisplayDate } from './dateFormat';
 import { getPrintPalette } from '../core/printFormatPolicy';
+import {
+  DEFAULT_MEDICO_LEGAL_DISCLAIMER,
+  isPageInterpretationsCombined,
+  resolveProfileInterpretation,
+} from './profileInterpretations';
 import {
   drawRealCode128Canvas,
   formatPatientBarcode,
@@ -36,6 +42,37 @@ import {
   resolveBillPaymentQrDataUrl,
   resolveStaticReportQrDataUrl,
 } from './billQr';
+import {
+  isTargetBlackAndWhite,
+  resolveUnifiedDocumentLayoutMm,
+} from './unifiedDocumentLayout';
+import { loadDigitalLetterhead } from './letterheadStorage';
+
+function loadCanvasImageSafe(dataUrl?: string): Promise<HTMLImageElement | null> {
+  if (!dataUrl || typeof Image === 'undefined') return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => resolve(null);
+    img.src = dataUrl;
+  });
+}
+
+function applyCanvasGrayscale(ctx: CanvasRenderingContext2D, w: number, h: number): void {
+  try {
+    const imgData = ctx.getImageData(0, 0, w, h);
+    const d = imgData.data;
+    for (let i = 0; i < d.length; i += 4) {
+      const lum = Math.round(0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]);
+      d[i] = lum;
+      d[i + 1] = lum;
+      d[i + 2] = lum;
+    }
+    ctx.putImageData(imgData, 0, 0);
+  } catch {
+    // non-fatal
+  }
+}
 
 /**
  * Resolve Reference Range strictly respecting historical snapshots:
@@ -176,10 +213,11 @@ export function buildWhatsAppReportNotificationText(
     patient.reportDate || patient.sampleCollectionDate || '',
     settings.dateFormat || 'DD-MM-YYYY'
   );
+  const uhidDisplay = formatNumericUhid(patient.uhid);
   const lines = [
     `नमस्कार ${cleanName},`,
     '',
-    `${labName} मधून आपला तपासणी रिपोर्ट (PID #${patient.patientId || '-'}, दिनांक ${dateStr}) तयार झाला आहे.`,
+    `${labName} मधून आपला तपासणी रिपोर्ट (PID #${patient.patientId || '-'}${uhidDisplay ? `, UHID: ${uhidDisplay}` : ''}, दिनांक ${dateStr}) तयार झाला आहे.`,
     'कृपया सोबत जोडलेला रिपोर्ट तपासून घ्यावा किंवा लॅबमधून त्याची हार्ड कॉपी कलेक्ट करून घ्यावी.',
     settings.phone ? `संपर्क: ${settings.phone}` : '',
     '',
@@ -230,7 +268,7 @@ export function buildWhatsAppReportText(
     settings.phone ? `Contact: ${settings.phone}` : '',
     '==============================',
     waReportHeading,
-    `Patient : ${cleanName} (PID #${patient.patientId})`,
+    `Patient : ${cleanName} (PID #${patient.patientId}${formatNumericUhid(patient.uhid) ? ` | UHID: ${formatNumericUhid(patient.uhid)}` : ''})`,
     `Age/Sex : ${ageGender}`,
     `Date    : ${dateStr}`,
     `Ref. Dr : ${cleanDoc}`,
@@ -341,7 +379,7 @@ export function buildWhatsAppBillText(params: {
     `*${settings.enableGst ? 'TAX BILL / RECEIPT' : 'BILL / RECEIPT'}*`,
     `Bill No: *#${invoice.billNumber}*  |  Date: ${formatDisplayDate(invoice.billDate || patient.reportDate || '-', settings.dateFormat || 'DD-MM-YYYY')}`,
     `Patient: *${capitalizeProperly(invoice.patientName || patient.fullName || '-')}*`,
-    `Patient ID: *#${invoice.patientId || patient.patientId || '1'}*`,
+    `Patient ID: *#${invoice.patientId || patient.patientId || '1'}*${formatNumericUhid(patient.uhid) ? `  |  UHID: *${formatNumericUhid(patient.uhid)}*` : ''}`,
     `Ref. Doctor: ${refDoc}`,
     `Age / Sex: ${ageSex}`,
     '--------------------------------',
@@ -583,8 +621,13 @@ export async function generateVectorPdfReport(
   const pageImages: PdfPageImage[] = [];
   const totalPages = pages.length;
 
-  const leftPx = Math.max(12, pageConfig.marginLeftMm || 12) * 6;
-  const rightPx = Math.max(12, pageConfig.marginRightMm || 12) * 6;
+  const uLayout = resolveUnifiedDocumentLayoutMm({
+    target: 'pdf',
+    unified: settings.unifiedPrintControl,
+    pageConfig,
+  });
+  const leftPx = uLayout.marginLeftMm * 6;
+  const rightPx = uLayout.marginRightMm * 6;
   const contentW = pxW - leftPx - rightPx;
 
   // Pre-resolve independent static Report Payment QR (NO amount lock)
@@ -673,7 +716,33 @@ export async function generateVectorPdfReport(
   }
 
   await ensurePdfFontsLoaded();
-  const pal = getPrintPalette(pageConfig.printColorMode);
+  const pdfIsBw = settings.unifiedPrintControl
+    ? isTargetBlackAndWhite(settings.unifiedPrintControl, 'pdf') ||
+      isTargetBlackAndWhite(settings.unifiedPrintControl, 'report')
+    : pageConfig.printColorMode !== 'color';
+  const pal = getPrintPalette(pdfIsBw ? 'bw' : 'color');
+  const reportLh = typeof document !== 'undefined' ? await loadDigitalLetterhead('report') : null;
+  const [lhBgImg, lhLogoImg, lhHeaderImg, lhFooterImg, lhFooterPhotoImgs] = reportLh
+    ? await Promise.all([
+        loadCanvasImageSafe(reportLh.backgroundImageDataUrl),
+        loadCanvasImageSafe(reportLh.logoDataUrl),
+        loadCanvasImageSafe(reportLh.headerImageDataUrl),
+        loadCanvasImageSafe(reportLh.footerImageDataUrl),
+        Promise.all(
+          (reportLh.footerPhotos || []).map(async (ph) => ({
+            label: ph.label || '',
+            img: await loadCanvasImageSafe(ph.dataUrl),
+          }))
+        ),
+      ])
+    : [null, null, null, null, []];
+
+  const overflowInterpretations: Array<{
+    category: string;
+    title: string;
+    method: string;
+    text: string;
+  }> = [];
 
   for (let i = 0; i < pages.length; i++) {
     const page = pages[i];
@@ -688,36 +757,154 @@ export async function generateVectorPdfReport(
 
     ctx.fillStyle = '#FFFFFF';
     ctx.fillRect(0, 0, pxW, pxH);
+
+    // Draw Digital Letterhead full-page background image (when configured)
+    if (
+      reportLh &&
+      reportLh.mode !== 'default' &&
+      reportLh.mode !== 'preprinted' &&
+      lhBgImg
+    ) {
+      ctx.save();
+      ctx.globalAlpha = Math.max(0.05, Math.min(1, (reportLh.backgroundOpacityPct ?? 100) / 100));
+      ctx.drawImage(lhBgImg, 0, 0, pxW, pxH);
+      ctx.restore();
+    }
+
+    // Draw Digital Letterhead watermark (text or logo)
+    if (reportLh?.watermark?.enabled) {
+      ctx.save();
+      ctx.translate(pxW / 2, pxH / 2);
+      ctx.rotate(((reportLh.watermark.angleDeg ?? -35) * Math.PI) / 180);
+      ctx.globalAlpha = Math.max(0.03, Math.min(0.35, (reportLh.watermark.opacityPct ?? 10) / 100));
+      if (reportLh.watermark.type === 'logo' && lhLogoImg) {
+        const wMm = Math.max(25, Math.min(140, reportLh.watermark.sizePct ?? 65)) * 1.4;
+        const dw = wMm * 6;
+        const ratio = lhLogoImg.naturalHeight / Math.max(1, lhLogoImg.naturalWidth);
+        const dh = dw * ratio;
+        ctx.drawImage(lhLogoImg, -dw / 2, -dh / 2, dw, dh);
+      } else {
+        const wmText = (reportLh.watermark.text || settings.labName || '').trim().toUpperCase();
+        if (wmText) {
+          const wmPx = Math.max(36, Math.round((reportLh.watermark.sizePct ?? 65) * 1.65));
+          ctx.fillStyle = '#0F172A';
+          ctx.font = `900 ${wmPx}px ${mainFont}`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(wmText, 0, 0);
+        }
+      }
+      ctx.restore();
+    }
+
     ctx.fillStyle = '#000000';
     ctx.textBaseline = 'top';
 
-    let y = Math.max(12, pageConfig.marginTopMm || 12) * 6;
-    const headerHeightPx = Math.max(8, pageConfig.headerHeightMm ?? 20) * 6;
+    let y = uLayout.marginTopMm * 6;
+    const headerHeightPx = uLayout.headerHeightMm * 6;
 
-    if (pageConfig.showLabHeader) {
+    if (reportLh?.mode === 'preprinted') {
+      y += headerHeightPx;
+    } else if (reportLh?.mode === 'images' && lhHeaderImg) {
+      const targetH = Math.max(10, Math.min(65, reportLh.headerImageHeightMm || uLayout.headerHeightMm)) * 6;
+      const ratio = lhHeaderImg.naturalWidth / Math.max(1, lhHeaderImg.naturalHeight);
+      const drawW = Math.min(contentW, targetH * ratio);
+      const drawH = drawW / ratio;
+      ctx.drawImage(lhHeaderImg, leftPx + (contentW - drawW) / 2, y, drawW, drawH);
+      y += Math.max(headerHeightPx, drawH + 8);
+      if (pageConfig.showHeaderDivider !== false) {
+        ctx.strokeStyle = pal.accentBorder;
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.moveTo(leftPx, y);
+        ctx.lineTo(leftPx + contentW, y);
+        ctx.stroke();
+      }
+      y += 12;
+    } else if (reportLh?.mode === 'manual' && reportLh.headerLines.some((l) => l.text.trim())) {
       const headerStart = y;
+      let textX = leftPx;
+      let textW = contentW;
+      let logoBottom = y;
+      if (lhLogoImg) {
+        const logoH = Math.max(6, Math.min(40, reportLh.logoHeightMm || 16)) * 6;
+        const logoW = Math.min(contentW * 0.35, (logoH * lhLogoImg.naturalWidth) / Math.max(1, lhLogoImg.naturalHeight));
+        const lx =
+          reportLh.logoPosition === 'center'
+            ? leftPx + (contentW - logoW) / 2
+            : reportLh.logoPosition === 'right'
+            ? leftPx + contentW - logoW
+            : leftPx;
+        ctx.drawImage(lhLogoImg, lx, y, logoW, logoH);
+        logoBottom = y + logoH + 6;
+        if (reportLh.logoPosition === 'left') {
+          textX = leftPx + logoW + 18;
+          textW = contentW - logoW - 18;
+        } else if (reportLh.logoPosition === 'right') {
+          textW = contentW - logoW - 18;
+        } else {
+          y = logoBottom;
+        }
+      }
+      reportLh.headerLines
+        .filter((l) => l.text.trim())
+        .forEach((ln) => {
+          const pxSz = Math.max(10, Math.round((ln.fontSizePt || 10) * 2.35));
+          ctx.fillStyle = pdfIsBw && reportLh.colorMode !== 'color' ? '#000000' : ln.color || '#0F172A';
+          ctx.font = `${ln.italic ? 'italic ' : ''}${ln.bold ? '800' : '400'} ${pxSz}px ${ln.fontFamily || mainFont}`;
+          ctx.textAlign = ln.align || 'left';
+          const ax =
+            ln.align === 'center'
+              ? textX + textW / 2
+              : ln.align === 'right'
+              ? textX + textW
+              : textX;
+          ctx.fillText(ln.text, ax, y);
+          y += Math.round(pxSz * 1.24);
+        });
+      ctx.textAlign = 'left';
+      y = Math.max(y, logoBottom, headerStart + headerHeightPx);
+      if (pageConfig.showHeaderDivider !== false) {
+        ctx.strokeStyle = pal.accentBorder;
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.moveTo(leftPx, y);
+        ctx.lineTo(leftPx + contentW, y);
+        ctx.stroke();
+      }
+      y += 12;
+    } else if (pageConfig.showLabHeader) {
+      const headerStart = y;
+      let textX = leftPx;
+      if (lhLogoImg) {
+        const logoH = Math.max(6, Math.min(40, reportLh?.logoHeightMm || 16)) * 6;
+        const logoW = Math.min(contentW * 0.28, (logoH * lhLogoImg.naturalWidth) / Math.max(1, lhLogoImg.naturalHeight));
+        const lx = reportLh?.logoPosition === 'right' ? leftPx + contentW - logoW : leftPx;
+        ctx.drawImage(lhLogoImg, lx, y, logoW, logoH);
+        if (reportLh?.logoPosition !== 'right') textX = leftPx + logoW + 18;
+      }
       ctx.fillStyle = pal.headerTitle;
       ctx.font = `900 ${Math.round(38 * headerScale)}px ${mainFont}`;
-      ctx.fillText(String(settings.labName || 'PATHOLOGY LABORATORY').toUpperCase(), leftPx, y);
+      ctx.fillText(String(settings.labName || 'PATHOLOGY LABORATORY').toUpperCase(), textX, y);
       y += Math.round(46 * headerScale);
 
       if (settings.tagline) {
         ctx.fillStyle = pal.headerSub;
         ctx.font = `700 ${Math.round(20 * headerScale)}px ${mainFont}`;
-        ctx.fillText(settings.tagline, leftPx, y);
+        ctx.fillText(settings.tagline, textX, y);
         y += Math.round(26 * headerScale);
       }
 
       ctx.fillStyle = pal.headerSub;
       ctx.font = `500 ${Math.round(18 * headerScale)}px ${mainFont}`;
-      ctx.fillText(`${settings.address || ''} • Contact: ${settings.phone || ''}`, leftPx, y);
+      ctx.fillText(`${settings.address || ''} • Contact: ${settings.phone || ''}`, textX, y);
       y += Math.round(24 * headerScale);
 
       ctx.font = `500 ${Math.round(17 * headerScale)}px ${monoFont}`;
       const regLine = `Reg: ${settings.regNumber || '-'} ${
         settings.gstin ? `| GSTIN: ${settings.gstin}` : ''
       } | Email: ${settings.email || '-'}`;
-      ctx.fillText(regLine, leftPx, y);
+      ctx.fillText(regLine, textX, y);
       y += Math.round(24 * headerScale);
       y = Math.max(y, headerStart + headerHeightPx);
 
@@ -731,7 +918,7 @@ export async function generateVectorPdfReport(
       }
       y += 12;
     } else {
-      y += Math.max(headerHeightPx, (pageConfig.marginTopMm || 10) * 6);
+      y += Math.max(headerHeightPx, uLayout.marginTopMm * 6);
     }
 
     if (
@@ -850,12 +1037,29 @@ export async function generateVectorPdfReport(
       ctx.fillText(ageSex, colRight + sexW, yRow);
       yRow += 28;
 
-      // Row 3: Patient ID (single line)
+      // Row 3: Patient ID & UHID (single line)
       ctx.font = `400 19px ${mainFont}`;
       ctx.fillText('Patient ID: ', colLeft, yRow);
       const pidW = ctx.measureText('Patient ID: ').width;
       ctx.font = `700 20px ${monoFont}`;
-      ctx.fillText(`#${patient.patientId || '1'}`, colLeft + pidW, yRow);
+      const pidTxt = `#${patient.patientId || '1'}`;
+      ctx.fillText(pidTxt, colLeft + pidW, yRow);
+      const repUhidDisplay = formatNumericUhid(patient.uhid);
+      if (repUhidDisplay) {
+        const pidValW = ctx.measureText(pidTxt).width;
+        let ux = colLeft + pidW + pidValW;
+        ctx.font = `400 19px ${mainFont}`;
+        ctx.fillStyle = '#64748B';
+        const sepTxt = '  |  ';
+        ctx.fillText(sepTxt, ux, yRow);
+        ux += ctx.measureText(sepTxt).width;
+        ctx.fillStyle = '#000000';
+        const uLbl = 'UHID: ';
+        ctx.fillText(uLbl, ux, yRow);
+        ux += ctx.measureText(uLbl).width;
+        ctx.font = `700 20px ${monoFont}`;
+        ctx.fillText(repUhidDisplay, ux, yRow);
+      }
       yRow += 30;
 
       if (shouldRenderBarcode && isBelowDoctorBc) {
@@ -890,7 +1094,7 @@ export async function generateVectorPdfReport(
       const isRightMarginVertical =
         (barcodeCfg.reportPlacement || 'right-margin-vertical') === 'right-margin-vertical';
       const bcTopPx = isRightMarginVertical
-        ? Math.max(12, pageConfig.marginTopMm || 12) * 6
+        ? uLayout.marginTopMm * 6
         : Math.round(coords.yMm * 6);
       const rawBarLenPx = Math.round((coords.orientation === 'vertical' ? coords.heightMm : coords.widthMm) * 6);
       const bcBarLenPx = isRightMarginVertical
@@ -924,7 +1128,7 @@ export async function generateVectorPdfReport(
         ? 'HAEMATOLOGY REPORT'
         : 'CLINICAL PATHOLOGY REPORT';
 
-    const footerLimitY = pxH - (Math.max(10, pageConfig.footerHeightMm ?? 16) * 6 + 75);
+    const footerLimitY = pxH - (Math.max(8, uLayout.footerHeightMm) * 6 + 75);
 
     ctx.strokeStyle = pal.accentBorder;
     ctx.lineWidth = 1.5;
@@ -1056,7 +1260,155 @@ export async function generateVectorPdfReport(
         }
         y += rowH;
       }
+
+      // Per-profile clinical interpretation on last page showing this profile
+      const isLastPageForCat = !pages.some(
+        (pg) =>
+          pg.pageNumber > page.pageNumber &&
+          pg.profiles.some((p) => p.category === block.category)
+      );
+      if (isLastPageForCat) {
+        const interp = resolveProfileInterpretation(
+          block.category,
+          settings,
+          report.profileInterpretationOverrides
+        );
+        const combineThisPage = isPageInterpretationsCombined(
+          page.pageNumber,
+          report.profileInterpretationOverrides
+        );
+        if (interp.enabled && interp.text.trim()) {
+          if (combineThisPage) {
+            // Defer to one compact combined block at bottom of this page
+            if (interp.method) {
+              ctx.fillStyle = '#94A3B8';
+              ctx.font = `italic 400 ${Math.round(9.8 * fontScale)}px ${mainFont}`;
+              ctx.fillText(`Method: ${interp.method}`, leftPx + 6, y + 1);
+              y += Math.round(12 * fontScale);
+            }
+          } else {
+            ctx.font = `400 ${Math.round(12.2 * fontScale)}px ${mainFont}`;
+            const interpLines = wrapCanvasText(ctx, interp.text.trim(), contentW - 4);
+            const interpLineH = Math.round(16 * fontScale);
+            const methodLineH = interp.method ? Math.round(12 * fontScale) : 0;
+            const blockTopGap = 6;
+            const boxH = blockTopGap + 18 + methodLineH + interpLines.length * interpLineH + 6;
+            if (y + boxH <= footerLimitY) {
+              const startY = y + blockTopGap;
+              ctx.fillStyle = '#0F172A';
+              ctx.font = `700 ${Math.round(12 * fontScale)}px ${mainFont}`;
+              ctx.fillText(interp.title, leftPx, startY);
+              let bodyStartY = startY + 16;
+              if (interp.method) {
+                ctx.fillStyle = '#94A3B8';
+                ctx.font = `italic 400 ${Math.round(9.8 * fontScale)}px ${mainFont}`;
+                ctx.fillText(`Method: ${interp.method}`, leftPx, startY + 14);
+                bodyStartY = startY + 16 + methodLineH;
+              }
+              ctx.fillStyle = '#1F2937';
+              ctx.font = `400 ${Math.round(12.2 * fontScale)}px ${mainFont}`;
+              interpLines.forEach((line, li) => {
+                ctx.fillText(line, leftPx, bodyStartY + li * interpLineH);
+              });
+              y += boxH + 4;
+            } else {
+              // Never skip an interpretation on a full page: push it to a clean continuation page!
+              overflowInterpretations.push({
+                category: block.category,
+                title: interp.title,
+                method: interp.method,
+                text: interp.text.trim(),
+              });
+            }
+          }
+        }
+      }
+
       y += 6;
+    }
+
+    // Combined bottom interpretation box for this page when toggled ON
+    if (isPageInterpretationsCombined(page.pageNumber, report.profileInterpretationOverrides)) {
+      const seenKeys = new Set<string>();
+      const combinedItems = page.profiles
+        .filter(
+          (block) =>
+            !pages.some(
+              (pg) =>
+                pg.pageNumber > page.pageNumber &&
+                pg.profiles.some((p) => p.category === block.category)
+            )
+        )
+        .map((block) => ({
+          category: block.category,
+          interp: resolveProfileInterpretation(
+            block.category,
+            settings,
+            report.profileInterpretationOverrides
+          ),
+        }))
+        .filter(({ interp }) => {
+          if (!interp.enabled || !interp.text.trim() || seenKeys.has(interp.key)) return false;
+          seenKeys.add(interp.key);
+          return true;
+        });
+
+      if (combinedItems.length > 0) {
+        const interpLineH = Math.round(15 * fontScale);
+        const headerH = 20;
+        let totalH = headerH + 8;
+        const laidOut = combinedItems.map(({ category, interp }) => {
+          ctx.font = `400 ${Math.round(12 * fontScale)}px ${mainFont}`;
+          const lines = wrapCanvasText(ctx, interp.text.trim(), contentW - 4);
+          const itemH = 16 + lines.length * interpLineH + 8;
+          totalH += itemH;
+          return { category, interp, lines, itemH };
+        });
+
+        if (y + totalH <= footerLimitY) {
+          y += 6;
+          ctx.fillStyle = '#0F172A';
+          ctx.font = `700 ${Math.round(11.8 * fontScale)}px ${mainFont}`;
+          ctx.fillText('Interpretation & Method', leftPx, y);
+          ctx.strokeStyle = '#E2E8F0';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(leftPx, y + 16);
+          ctx.lineTo(leftPx + contentW, y + 16);
+          ctx.stroke();
+          let curY = y + headerH + 2;
+          laidOut.forEach(({ interp, lines, itemH }) => {
+            ctx.fillStyle = '#0F172A';
+            ctx.font = `700 ${Math.round(11.2 * fontScale)}px ${mainFont}`;
+            const shortTitle = interp.title.replace(/^(Clinical\s+)?Interpretation\s*/i, '');
+            const methodTxt = interp.method ? `  •  Method: ${interp.method}` : '';
+            ctx.fillText(shortTitle, leftPx, curY);
+            if (methodTxt) {
+              const titleW = ctx.measureText(shortTitle).width;
+              ctx.fillStyle = '#94A3B8';
+              ctx.font = `italic 400 ${Math.round(9.4 * fontScale)}px ${mainFont}`;
+              ctx.fillText(methodTxt, leftPx + titleW, curY);
+            }
+            curY += 15;
+            ctx.fillStyle = '#1F2937';
+            ctx.font = `400 ${Math.round(12 * fontScale)}px ${mainFont}`;
+            lines.forEach((line, li) => {
+              ctx.fillText(line, leftPx, curY + li * interpLineH);
+            });
+            curY += itemH - 15;
+          });
+          y += totalH + 4;
+        } else {
+          combinedItems.forEach(({ category, interp }) => {
+            overflowInterpretations.push({
+              category,
+              title: interp.title,
+              method: interp.method,
+              text: interp.text.trim(),
+            });
+          });
+        }
+      }
     }
 
     if (
@@ -1098,8 +1450,8 @@ export async function generateVectorPdfReport(
       ctx.strokeRect(leftPx, boxStart, contentW, innerY - boxStart + 8);
     }
 
-    const footerHeightPx = Math.max(8, pageConfig.footerHeightMm ?? 16) * 6;
-    const marginBottomPx = (pageConfig.marginBottomMm || 8) * 6;
+    const footerHeightPx = Math.max(8, uLayout.footerHeightMm) * 6;
+    const marginBottomPx = uLayout.marginBottomMm * 6;
 
     const showReportQrOnThisPage = Boolean(
       staticReportQrImg &&
@@ -1193,7 +1545,7 @@ export async function generateVectorPdfReport(
       ctx.font = `700 16px ${monoFont}`;
       if (pageNumPos === 'top-right') {
         ctx.textAlign = 'right';
-        ctx.fillText(pageTxt, leftPx + contentW, Math.max(16, (pageConfig.marginTopMm || 8) * 3));
+        ctx.fillText(pageTxt, leftPx + contentW, Math.max(16, uLayout.marginTopMm * 3));
       } else if (pageNumPos === 'bottom-right') {
         ctx.textAlign = 'right';
         ctx.fillText(pageTxt, leftPx + contentW, footerLineY + 10);
@@ -1336,12 +1688,49 @@ export async function generateVectorPdfReport(
       const disc =
         pageConfig.disclaimerText?.trim()
           ? pageConfig.disclaimerText.trim()
-          : 'Laboratory results should be correlated clinically. Please contact the lab for any clarification. • Authorized Computer Generated Report';
-      ctx.fillStyle = '#111827';
-      ctx.font = `400 15px ${mainFont}`;
+          : DEFAULT_MEDICO_LEGAL_DISCLAIMER;
+      ctx.fillStyle = '#1E293B';
+      ctx.font = `400 11.5px ${mainFont}`;
+      const dLines = wrapCanvasText(ctx, disc, contentW - 10).slice(0, 3);
+      const baseBottomY = pxH - uLayout.marginBottomMm * 6 - (dLines.length * 14 + 4);
       ctx.textAlign = 'center';
-      ctx.fillText(disc.slice(0, 130), leftPx + contentW / 2, pxH - (pageConfig.marginBottomMm || 12) * 6 - 14);
+      dLines.forEach((line, li) => {
+        ctx.fillText(line, leftPx + contentW / 2, baseBottomY + li * 14);
+      });
       ctx.textAlign = 'left';
+    }
+
+    // Draw Digital Letterhead footer banner & uniform machine/badge photos (near bottom above margin)
+    if (reportLh && reportLh.mode !== 'default' && reportLh.mode !== 'preprinted') {
+      const discReserve = pageConfig.showDisclaimer ? 48 : 8;
+      let bottomCursorY = pxH - uLayout.marginBottomMm * 6 - discReserve;
+      if (reportLh.mode === 'images' && lhFooterImg) {
+        const fh = Math.max(8, Math.min(45, reportLh.footerImageHeightMm || uLayout.footerHeightMm)) * 6;
+        const ratio = lhFooterImg.naturalWidth / Math.max(1, lhFooterImg.naturalHeight);
+        const drawW = Math.min(contentW, fh * ratio);
+        const drawH = drawW / ratio;
+        ctx.drawImage(lhFooterImg, leftPx + (contentW - drawW) / 2, bottomCursorY - drawH, drawW, drawH);
+        bottomCursorY -= drawH + 8;
+      }
+      const validPhotos = lhFooterPhotoImgs.filter((x) => Boolean(x.img));
+      if (validPhotos.length > 0) {
+        const phH = Math.max(6, Math.min(28, reportLh.footerPhotoHeightMm || 12)) * 6;
+        const gap = 16;
+        const widths = validPhotos.map((x) =>
+          Math.min(180, (phH * (x.img!.naturalWidth || 1)) / Math.max(1, x.img!.naturalHeight || 1))
+        );
+        const totalW = widths.reduce((a, b) => a + b, 0) + gap * (widths.length - 1);
+        let px = leftPx + (contentW - totalW) / 2;
+        const py = bottomCursorY - phH;
+        validPhotos.forEach((x, idx) => {
+          ctx.drawImage(x.img!, px, py, widths[idx], phH);
+          px += widths[idx] + gap;
+        });
+      }
+    }
+
+    if (pdfIsBw) {
+      applyCanvasGrayscale(ctx, pxW, pxH);
     }
 
     const jpegDataUrl = canvas.toDataURL('image/jpeg', 0.92);
@@ -1352,6 +1741,123 @@ export async function generateVectorPdfReport(
       widthPt,
       heightPt,
     });
+  }
+
+  // Emit clean continuation page(s) for any clinical interpretations that did not fit on a full page
+  if (overflowInterpretations.length > 0) {
+    let ovIdx = 0;
+    while (ovIdx < overflowInterpretations.length) {
+      const ovCanvas = document.createElement('canvas');
+      ovCanvas.width = pxW;
+      ovCanvas.height = pxH;
+      const octx = ovCanvas.getContext('2d')!;
+      octx.fillStyle = '#FFFFFF';
+      octx.fillRect(0, 0, pxW, pxH);
+      octx.textBaseline = 'top';
+
+      let oy = uLayout.marginTopMm * 6;
+      const headerHeightPx = uLayout.headerHeightMm * 6;
+      if (pageConfig.showLabHeader) {
+        const hs = oy;
+        octx.fillStyle = pal.headerTitle;
+        octx.font = `900 ${Math.round(30 * headerScale)}px ${mainFont}`;
+        octx.fillText(String(settings.labName || 'PATHOLOGY LABORATORY').toUpperCase(), leftPx, oy);
+        oy += Math.round(36 * headerScale);
+        if (settings.address || settings.phone) {
+          octx.fillStyle = pal.headerSub;
+          octx.font = `500 ${Math.round(15 * headerScale)}px ${mainFont}`;
+          octx.fillText(`${settings.address || ''} • Contact: ${settings.phone || ''}`, leftPx, oy);
+          oy += Math.round(22 * headerScale);
+        }
+        oy = Math.max(oy, hs + Math.round(headerHeightPx * 0.6));
+        octx.strokeStyle = pal.accentBorder;
+        octx.lineWidth = 2;
+        octx.beginPath();
+        octx.moveTo(leftPx, oy);
+        octx.lineTo(leftPx + contentW, oy);
+        octx.stroke();
+        oy += 12;
+      }
+
+      // Slim patient identification strip on continuation page
+      octx.fillStyle = '#F8FAFC';
+      octx.fillRect(leftPx, oy, contentW, 30);
+      octx.strokeStyle = '#CBD5E1';
+      octx.lineWidth = 1;
+      octx.strokeRect(leftPx, oy, contentW, 30);
+      octx.fillStyle = '#0F172A';
+      octx.font = `700 13.5px ${mainFont}`;
+      const pName = capitalizeProperly(patient.fullName || '-');
+      octx.fillText(
+        `Patient: ${pName}   |   ID: ${patient.patientId || '-'}   |   Date: ${patient.reportDate || '-'}   |   Interpretation (Cont.)`,
+        leftPx + 10,
+        oy + 8
+      );
+      oy += 44;
+
+      octx.fillStyle = pal.bannerText;
+      octx.font = `700 15px ${mainFont}`;
+      octx.fillText('Interpretations & Notes (Continued)', leftPx, oy);
+      oy += 26;
+
+      const ovFooterLimitY = pxH - (Math.max(8, uLayout.footerHeightMm) * 6 + 65);
+      while (ovIdx < overflowInterpretations.length) {
+        const item = overflowInterpretations[ovIdx];
+        octx.font = `400 ${Math.round(13 * fontScale)}px ${mainFont}`;
+        const lines = wrapCanvasText(octx, item.text, contentW - 4);
+        const lh = Math.round(17.5 * fontScale);
+        const mh = item.method ? Math.round(14 * fontScale) : 0;
+        const bh = 22 + mh + lines.length * lh + 12;
+        if (oy + bh > ovFooterLimitY && oy > 160) break;
+
+        octx.fillStyle = '#0F172A';
+        octx.font = `700 ${Math.round(13 * fontScale)}px ${mainFont}`;
+        octx.fillText(item.title, leftPx, oy);
+        let textY = oy + 19;
+        if (item.method) {
+          octx.fillStyle = '#94A3B8';
+          octx.font = `italic 400 ${Math.round(10.5 * fontScale)}px ${mainFont}`;
+          octx.fillText(`Method: ${item.method}`, leftPx, oy + 16);
+          textY = oy + 19 + mh;
+        }
+        octx.fillStyle = '#1F2937';
+        octx.font = `400 ${Math.round(13 * fontScale)}px ${mainFont}`;
+        lines.forEach((line, li) => {
+          octx.fillText(line, leftPx, textY + li * lh);
+        });
+        oy += bh + 8;
+        ovIdx += 1;
+      }
+
+      if (pageConfig.showDisclaimer) {
+        const disc =
+          pageConfig.disclaimerText?.trim()
+            ? pageConfig.disclaimerText.trim()
+            : DEFAULT_MEDICO_LEGAL_DISCLAIMER;
+        octx.fillStyle = '#1E293B';
+        octx.font = `400 11.5px ${mainFont}`;
+        const dLines = wrapCanvasText(octx, disc, contentW - 10).slice(0, 3);
+        const baseBottomY = pxH - uLayout.marginBottomMm * 6 - (dLines.length * 14 + 4);
+        octx.textAlign = 'center';
+        dLines.forEach((line, li) => {
+          octx.fillText(line, leftPx + contentW / 2, baseBottomY + li * 14);
+        });
+        octx.textAlign = 'left';
+      }
+
+      if (pdfIsBw) {
+        applyCanvasGrayscale(octx, pxW, pxH);
+      }
+
+      const ovJpeg = ovCanvas.toDataURL('image/jpeg', 0.92);
+      pageImages.push({
+        jpegBytes: dataUrlToUint8Array(ovJpeg),
+        widthPx: pxW,
+        heightPx: pxH,
+        widthPt,
+        heightPt,
+      });
+    }
   }
 
   const cleanTitleName = cleanPatientNameForFilename(patient.fullName);
@@ -1590,7 +2096,11 @@ export async function generateInvoicePdf(params: {
     return `${str.trimEnd()}…`;
   };
 
-  const billPal = getPrintPalette(pageConfig?.printColorMode);
+  const billPdfIsBw = settings.unifiedPrintControl
+    ? isTargetBlackAndWhite(settings.unifiedPrintControl, 'pdf') ||
+      isTargetBlackAndWhite(settings.unifiedPrintControl, 'bill')
+    : pageConfig?.printColorMode !== 'color';
+  const billPal = getPrintPalette(billPdfIsBw ? 'bw' : 'color');
 
   let y = topPx;
   const gapPx = Math.max(4, Math.round(10 * autoScale.scale));
@@ -1735,7 +2245,7 @@ export async function generateInvoicePdf(params: {
   const pPadY = Math.max(3, Math.round(8 * fontScale));
   const pLineH = Math.max(9, Math.round(21 * fontScale));
   const patientBoxH = pPadY * 2 + pLineH * (showDoctor || showAgeSex ? 2 : 1);
-  const midX = leftPx + Math.round(contentW * 0.64);
+  const midX = leftPx + Math.round(contentW * 0.58);
 
   if (showBorders) {
     ctx.strokeStyle = borderColor;
@@ -1761,8 +2271,38 @@ export async function generateInvoicePdf(params: {
   }
   const rightColX = midX + innerPadX;
   const rightColMaxW = Math.max(40, rightPx - rightColX - innerPadX * 0.6);
+  const billUhidDisplay = formatNumericUhid(patient.uhid);
   if (showPatientId) {
-    drawLabelValue(rightColX, y + pPadY, rightColMaxW, 'Patient ID: ', `#${pidDisplay}`);
+    const scaledFs = Math.max(6.5, Math.round(13.8 * fontScale));
+    const drawInlinePair = (
+      xPos: number,
+      yPos: number,
+      maxW: number,
+      segments: Array<{ text: string; bold?: boolean; color?: string }>
+    ) => {
+      let cx = xPos;
+      const limit = xPos + maxW;
+      for (const seg of segments) {
+        ctx.fillStyle = seg.color || '#000000';
+        ctx.font = `${seg.bold ? '700' : '600'} ${scaledFs}px ${mainFont}`;
+        const remain = Math.max(0, limit - cx);
+        if (remain <= 4) break;
+        const txt = fitText(seg.text, remain);
+        ctx.fillText(txt, cx, yPos);
+        cx += ctx.measureText(txt).width;
+      }
+    };
+    if (billUhidDisplay) {
+      drawInlinePair(rightColX, y + pPadY, rightColMaxW, [
+        { text: 'Patient ID: ', color: '#111827' },
+        { text: `#${pidDisplay}`, bold: true },
+        { text: ' | ', color: '#64748B' },
+        { text: 'UHID: ', color: '#111827' },
+        { text: billUhidDisplay, bold: true },
+      ]);
+    } else {
+      drawLabelValue(rightColX, y + pPadY, rightColMaxW, 'Patient ID: ', `#${pidDisplay}`);
+    }
   }
   if (showAgeSex) {
     drawLabelValue(rightColX, y + pPadY + pLineH, rightColMaxW, 'Age / Sex: ', ageGenderText);

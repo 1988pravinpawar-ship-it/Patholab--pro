@@ -29,6 +29,7 @@ import { getStoredDoctors, addStoredDoctor, deleteStoredDoctor, getStoredProfile
 import { formatINR, calculateAgeFromDob } from '../utils/calculator';
 import { normalizeLiveInput, capitalizeProperly } from '../utils/textFormatting';
 import { getDisplayTestName, matchesTestSearch } from '../utils/testDisplay';
+import { formatNumericUhid, findUhidMatchesForForm } from '../utils/uhidHelper';
 import { SpellingAssistBar } from './SpellingAssistBar';
 import { DateInputDMY, formatIsoToDMY } from './DateInputDMY';
 import {
@@ -201,24 +202,24 @@ export const PatientForm: React.FC<PatientFormProps> = ({
     return Array.from(map.values()).slice(0, 6);
   }, [trimmedName, savedReports]);
 
-  // Duplicate patient alert check (mobile, full name, or normalized UHID)
-  const duplicateMatch = useMemo(() => {
-    const mob = (patient.contact || '').trim();
-    const name = (patient.fullName || '').trim().toLowerCase();
-    const uhid = (patient.uhid || '').trim().toLowerCase();
-    if (!mob && !uhid && (!name || name.length < 3)) return null;
-
-    return savedReports.find((r) => {
-      if (r.patient.patientId === patient.patientId) return false;
-      const rMob = (r.patient.contact || '').trim();
-      const rName = (r.patient.fullName || '').trim().toLowerCase();
-      const rUhid = (r.patient.uhid || '').trim().toLowerCase();
-      if (uhid && rUhid && uhid === rUhid) return true;
-      if (mob && rMob && mob.length >= 10 && mob === rMob) return true;
-      if (name && rName && name === rName && name.length >= 3) return true;
-      return false;
-    });
-  }, [patient.contact, patient.fullName, patient.uhid, patient.patientId, savedReports]);
+  // Family-safe repeat-patient & shared-mobile matching:
+  // - Same Person = Name + Mobile OR Name + Age/Gender -> offer lifelong UHID reuse
+  // - Shared Mobile (different name) = Family member -> list separately, NEVER auto-merge UHID
+  const uhidMatches = useMemo(() => {
+    return findUhidMatchesForForm(patient, savedReports);
+  }, [
+    patient.contact,
+    patient.fullName,
+    patient.age,
+    patient.ageUnit,
+    patient.gender,
+    patient.patientId,
+    savedReports,
+  ]);
+  const duplicateMatch = uhidMatches.samePersonReports[0] || null;
+  const duplicatePrimaryUhid = uhidMatches.samePersonPrimaryUhid || (duplicateMatch ? formatNumericUhid(duplicateMatch.patient.uhid) : '');
+  const isAlreadyLinkedToDuplicateUhid =
+    Boolean(duplicatePrimaryUhid) && formatNumericUhid(patient.uhid) === duplicatePrimaryUhid;
 
   const dateChronologyWarning = useMemo(() => {
     const colDate = (patient.sampleCollectionDate || '').trim();
@@ -252,11 +253,13 @@ export const PatientForm: React.FC<PatientFormProps> = ({
     }));
   };
 
-  const handleAutoFillFromDuplicate = (prevRep: PatientLabReport) => {
+  const handleAutoFillFromDuplicate = (prevRep: PatientLabReport, preferredUhid?: string) => {
     setPatient((curr) => {
       const nextDoc = prevRep.patient.referringDoctor || curr.referringDoctor;
+      const linkedUhid = formatNumericUhid(preferredUhid || prevRep.patient.uhid);
       return {
         ...curr,
+        uhid: linkedUhid || curr.uhid,
         fullName: prevRep.patient.fullName || curr.fullName,
         age: prevRep.patient.age || curr.age,
         ageUnit: prevRep.patient.ageUnit || curr.ageUnit,
@@ -327,8 +330,10 @@ export const PatientForm: React.FC<PatientFormProps> = ({
   const handleSelectSuggestedPatient = (prevPatient: PatientInfo) => {
     setPatient((prev) => {
       const nextDoc = prevPatient.referringDoctor || prev.referringDoctor;
+      const linkedUhid = formatNumericUhid(prevPatient.uhid);
       return {
         ...prev,
+        uhid: linkedUhid || prev.uhid,
         fullName: prevPatient.fullName,
         age: prevPatient.age || prev.age,
         ageUnit: prevPatient.ageUnit || prev.ageUnit,
@@ -702,23 +707,60 @@ export const PatientForm: React.FC<PatientFormProps> = ({
             const previousPendingDue = pendingReports.reduce((s, r) => s + (r.billing?.balanceAmount || 0), 0);
             return (
               <>
-                {duplicateMatch && (
+                {duplicateMatch && !isAlreadyLinkedToDuplicateUhid && (
                   <div className="mb-3 p-3.5 bg-[#FEF3C7] border-2 border-[#92400E]/40 rounded-xl flex flex-wrap items-center justify-between gap-3 text-base text-[#92400E] animate-in fade-in">
                     <div className="flex items-center gap-2 font-bold">
                       <AlertTriangle className="w-5 h-5 text-[#92400E] shrink-0" />
                       <span>
-                        {isMr ? 'सूचना — मागील रुग्ण नोंद आढळली:' : 'Warning — Existing patient match found:'}{' '}
-                        <strong className="text-[#263746]">{duplicateMatch.patient.fullName}</strong> (PID: #{duplicateMatch.patient.patientId} •{' '}
-                        {duplicateMatch.patient.contact || '-'})
+                        {isMr ? 'जुना पेशंट आढळला:' : 'Same patient found:'}{' '}
+                        <strong className="text-[#263746]">{duplicateMatch.patient.fullName}</strong>{' '}
+                        ({duplicatePrimaryUhid ? `UHID: ${duplicatePrimaryUhid} • ` : ''}
+                        {uhidMatches.samePersonReports.length}{' '}
+                        {isMr ? 'जुने रिपोर्ट' : 'past visits'} • {duplicateMatch.patient.contact || '-'})
                       </span>
                     </div>
                     <button
                       type="button"
-                      onClick={() => handleAutoFillFromDuplicate(duplicateMatch)}
+                      onClick={() => handleAutoFillFromDuplicate(duplicateMatch, duplicatePrimaryUhid)}
                       className="min-h-[42px] px-4 py-2 bg-[#92400E] hover:bg-amber-900 text-white font-bold rounded-xl text-sm sm:text-base shadow-xs transition cursor-pointer"
                     >
-                      {isMr ? 'मागील माहिती भरा (Auto-fill)' : 'Auto-fill Details'}
+                      {isMr
+                        ? `जुना UHID${duplicatePrimaryUhid ? ` (${duplicatePrimaryUhid})` : ''} वापरा`
+                        : `Use Existing UHID${duplicatePrimaryUhid ? ` (${duplicatePrimaryUhid})` : ''}`}
                     </button>
+                  </div>
+                )}
+                {duplicateMatch && isAlreadyLinkedToDuplicateUhid && (
+                  <div className="mb-3 px-3.5 py-2.5 bg-[#DCFCE7] border border-[#86EFAC] rounded-xl flex flex-wrap items-center justify-between gap-2 text-sm font-bold text-[#166534]">
+                    <span>
+                      {isMr
+                        ? `✓ जुना पेशंट जोडला गेला — UHID: ${duplicatePrimaryUhid} (${uhidMatches.samePersonReports.length} मागील रिपोर्ट एकाच UHID खाली)`
+                        : `✓ Linked to existing patient — UHID: ${duplicatePrimaryUhid} (${uhidMatches.samePersonReports.length} prior visits under same UHID)`}
+                    </span>
+                  </div>
+                )}
+                {uhidMatches.familySameMobileMembers.length > 0 && (
+                  <div className="mb-3 p-3 bg-[#EFF6FF] border border-[#BFDBFE] rounded-xl text-sm text-[#1E3A8A] space-y-1.5">
+                    <div className="font-bold">
+                      {isMr
+                        ? 'याच मोबाईल नंबरवर कुटुंबातील इतर सदस्य नोंदलेले आहेत (वेगवेगळा UHID — आपोआप जोडले जाणार नाही):'
+                        : 'Other family members registered on this mobile number (separate UHIDs — not auto-merged):'}
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {uhidMatches.familySameMobileMembers.map((fm) => (
+                        <button
+                          key={`${fm.uhidDisplay}-${fm.patient.patientId}`}
+                          type="button"
+                          onClick={() => handleAutoFillFromDuplicate(fm.latestReport, fm.uhidDisplay)}
+                          className="px-2.5 py-1.5 bg-white hover:bg-blue-50 border border-[#93C5FD] rounded-lg text-xs font-bold text-[#1E3A8A] cursor-pointer transition"
+                          title={isMr ? 'हा सदस्य असेल तर क्लिक करा' : 'Click if this visit is for this family member'}
+                        >
+                          {fm.patient.fullName}
+                          {fm.uhidDisplay ? ` · UHID: ${fm.uhidDisplay}` : ''}
+                          {` · ${fm.reportCount} ${isMr ? 'रिपोर्ट' : 'visits'}`}
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 )}
                 {previousPendingDue > 0 && (
@@ -953,6 +995,11 @@ export const PatientForm: React.FC<PatientFormProps> = ({
                                 ({p.age} {p.ageUnit === 'years' ? (isMr ? 'वर्षे' : 'Yrs') : p.ageUnit},{' '}
                                 {p.gender === 'Male' ? (isMr ? 'पुरुष' : 'Male') : p.gender === 'Female' ? (isMr ? 'स्त्री' : 'Female') : isMr ? 'इतर' : 'Other'})
                               </span>
+                              {formatNumericUhid(p.uhid) && (
+                                <span className="text-xs font-mono font-bold px-1.5 py-0.5 rounded bg-[#E0F2FE] text-[#0369A1] border border-[#7DD3FC]">
+                                  UHID: {formatNumericUhid(p.uhid)}
+                                </span>
+                              )}
                             </div>
                             <div className="text-sm text-[#4B5563]">
                               {p.contact && `📞 ${p.contact} • `}

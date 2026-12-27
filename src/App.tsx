@@ -64,6 +64,7 @@ import {
   ensurePreV410UpgradeSnapshot,
   markDefaultTestDeleted,
 } from './utils/storage';
+import { formatNumericUhid, isSamePersonPatient } from './utils/uhidHelper';
 import {
   ALLOWED_SCREEN_SCALES,
   WorkspaceExperienceMode,
@@ -87,8 +88,13 @@ import { parseRangeBounds } from './utils/numberFormat';
 import { localizeSettingsForLanguage } from './utils/englishText';
 import { saveCustomDisplayTestName } from './utils/testDisplay';
 import { RangeSyncPayload } from './components/InlineRefRangeEditor';
-import { getParameterFieldType, getParameterDropdownOptions } from './utils/fieldTypes';
-import { getCbcCanonicalRank } from './utils/cbcOrder';
+import {
+  getParameterFieldType,
+  getParameterDropdownOptions,
+  autoCalculateCbcEosinophils,
+  validateCbcDifferentialCount,
+} from './utils/fieldTypes';
+import { getCbcCanonicalRank, expandBilirubinTestIds, ensureBilirubinSerialOrder } from './utils/cbcOrder';
 import { normalizeLiveInput } from './utils/textFormatting';
 import { Header } from './components/Header';
 import { PatientForm } from './components/PatientForm';
@@ -242,6 +248,77 @@ export default function App() {
   const [layoutTick, setLayoutTick] = useState(0);
 
   const [theme, setTheme] = useState<'light' | 'dark' | 'colorful'>(() => getEffectiveTheme(settings));
+  const [splitLeftPct, setSplitLeftPct] = useState<number>(() => {
+    try {
+      const saved = parseFloat(localStorage.getItem('patholab_split_left_pct') || '');
+      if (Number.isFinite(saved)) return Math.min(58, Math.max(26, saved));
+    } catch {
+      // ignore storage errors
+    }
+    return 34;
+  });
+  const [isSplitDragging, setIsSplitDragging] = useState(false);
+  const [isLgScreen, setIsLgScreen] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
+  );
+  const splitContainerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const onResize = () => setIsLgScreen(window.innerWidth >= 1024);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  const handleStartSplitResize = (
+    e: React.MouseEvent<HTMLDivElement> | React.TouchEvent<HTMLDivElement>
+  ) => {
+    const container = splitContainerRef.current;
+    if (!container || !isLgScreen) return;
+    e.preventDefault();
+    setIsSplitDragging(true);
+    let latestPct = splitLeftPct;
+
+    const getClientX = (ev: MouseEvent | TouchEvent) =>
+      'touches' in ev && ev.touches.length > 0
+        ? ev.touches[0].clientX
+        : (ev as MouseEvent).clientX;
+
+    const onMove = (ev: MouseEvent | TouchEvent) => {
+      const rect = container.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const pct = ((getClientX(ev) - rect.left) / rect.width) * 100;
+      const clamped = Math.min(58, Math.max(26, Math.round(pct * 10) / 10));
+      latestPct = clamped;
+      setSplitLeftPct(clamped);
+    };
+
+    const onEnd = () => {
+      setIsSplitDragging(false);
+      try {
+        localStorage.setItem('patholab_split_left_pct', String(latestPct));
+      } catch {
+        // ignore storage errors
+      }
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onEnd);
+      window.removeEventListener('touchmove', onMove);
+      window.removeEventListener('touchend', onEnd);
+    };
+
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onEnd);
+    window.addEventListener('touchmove', onMove, { passive: false });
+    window.addEventListener('touchend', onEnd);
+  };
+
+  const handleResetSplitResize = () => {
+    setSplitLeftPct(34);
+    try {
+      localStorage.setItem('patholab_split_left_pct', '34');
+    } catch {
+      // ignore storage errors
+    }
+  };
   const [uiFontSize, setUiFontSize] = useState<UiFontSizeMode>(() => getEffectiveUiFontSize(settings));
   const [showFullNotesModal, setShowFullNotesModal] = useState(false);
   const [isScreenLocked, setIsScreenLocked] = useState<boolean>(() => Boolean(getStoredSettings().enableLoginLock));
@@ -1145,21 +1222,22 @@ export default function App() {
         const pidTaken = storedReps.some(
           (r) => String(r.patient?.patientId || '').trim() === String(draft.patient?.patientId || '').trim()
         );
+        const draftUhidNorm = formatNumericUhid(draft.patient?.uhid);
         const uhidTaken =
-          Boolean((draft.patient?.uhid || '').trim()) &&
+          Boolean(draftUhidNorm) &&
           storedReps.some(
             (r) =>
-              String(r.patient?.uhid || '').trim().toUpperCase() ===
-              String(draft.patient?.uhid || '').trim().toUpperCase()
+              formatNumericUhid(r.patient?.uhid) === draftUhidNorm &&
+              !isSamePersonPatient(draft.patient, r.patient)
           );
-        if (pidTaken || uhidTaken || !String(draft.patient?.uhid || '').trim()) {
+        if (pidTaken || uhidTaken || !draftUhidNorm) {
           safeDraftPatient = {
             ...draft.patient,
             patientId: pidTaken ? getNextSequentialPatientId(storedReps) : draft.patient.patientId,
             uhid:
-              uhidTaken || !String(draft.patient?.uhid || '').trim()
+              uhidTaken || !draftUhidNorm
                 ? getNextSequentialUhid(storedReps)
-                : draft.patient.uhid,
+                : draftUhidNorm,
           };
         }
       }
@@ -1438,6 +1516,11 @@ export default function App() {
   }, []);
 
   const handleAddTests = (testIds: string[]) => {
+    const rawRequestedSet = new Set(testIds);
+    const expandedTestIds = expandBilirubinTestIds(testIds);
+    const isBiliPanelPunch =
+      expandedTestIds.includes('lft-tbili') && expandedTestIds.includes('lft-dbili');
+
     const masterMap = new Map<string, TestParameter>();
     testMasters.forEach((t) => masterMap.set(t.id, t));
 
@@ -1450,11 +1533,11 @@ export default function App() {
       const m = masterMap.get(id);
       return id.startsWith('cbc-') || (m ? m.category === 'Complete Blood Count (CBC)' : false);
     };
-    const cbcCount = testIds.filter(isCbcId).length;
+    const cbcCount = expandedTestIds.filter(isCbcId).length;
     const isCbcPanelPunch = cbcCount > 1;
     let cbcHeadAssigned = false;
 
-    testIds.forEach((id) => {
+    expandedTestIds.forEach((id) => {
       if (existingMap.has(id)) {
         updatedResults.push(existingMap.get(id)!);
       } else {
@@ -1473,6 +1556,14 @@ export default function App() {
               assignedFee = 0;
               assignedCost = 0;
             }
+          } else if (
+            isBiliPanelPunch &&
+            (id === 'lft-dbili' || id === 'lft-ibili') &&
+            !rawRequestedSet.has(id)
+          ) {
+            // Auto-bundled sub-tests of a single Bilirubin click stay free so Total Bilirubin = ₹120 stays clean (editable anytime)
+            assignedFee = 0;
+            assignedCost = 0;
           }
 
           const fType = master.fieldType || getParameterFieldType(master, master.name, master.category);
@@ -1536,9 +1627,10 @@ export default function App() {
       });
     }
 
-    setResults(updatedResults);
+    const finalResults = ensureBilirubinSerialOrder(updatedResults);
+    setResults(finalResults);
     setBilling((prevBilling) => {
-      const totals = calculateReportTotals(updatedResults, prevBilling.cbcPackageFee, prevBilling.groupCbcInBilling);
+      const totals = calculateReportTotals(finalResults, prevBilling.cbcPackageFee, prevBilling.groupCbcInBilling);
       return computeBilling(prevBilling, totals.gross, totals.totalCost, totals.outsourceCost, activeGstRate);
     });
   };
@@ -1548,7 +1640,8 @@ export default function App() {
    * from standalone individual test fees/costs (TestParameter.defaultFee/defaultCost).
    */
   const handleApplyProfile = (profile: ProfilePackage, mode: 'add' | 'remove') => {
-    const validIds = profile.testIds.filter((id) => testMasters.some((m) => m.id === id));
+    const rawIds = mode === 'add' ? expandBilirubinTestIds(profile.testIds) : profile.testIds;
+    const validIds = rawIds.filter((id) => testMasters.some((m) => m.id === id));
     if (validIds.length === 0) return;
 
     if (mode === 'remove') {
@@ -1684,9 +1777,10 @@ export default function App() {
       });
     }
 
-    setResults(updatedResults);
+    const finalProfileResults = ensureBilirubinSerialOrder(updatedResults);
+    setResults(finalProfileResults);
     setBilling((prevBilling) => {
-      const totals = calculateReportTotals(updatedResults, prevBilling.cbcPackageFee, prevBilling.groupCbcInBilling);
+      const totals = calculateReportTotals(finalProfileResults, prevBilling.cbcPackageFee, prevBilling.groupCbcInBilling);
       return computeBilling(prevBilling, totals.gross, totals.totalCost, totals.outsourceCost, activeGstRate);
     });
   };
@@ -1789,6 +1883,7 @@ export default function App() {
 
       if (updated.result !== undefined || updated.numericResult !== undefined) {
         const patientAgeYears = parsePatientAgeYears(patient.age, patient.ageUnit);
+        next = autoCalculateCbcEosinophils(next, index, testMasters, patient.gender, patientAgeYears);
         const { updatedResults } = autoComputeMedicalRatios(next, patient.gender, patientAgeYears);
         next = updatedResults;
       }
@@ -2141,15 +2236,7 @@ export default function App() {
 
   const showStorageWriteError = (err: unknown) => {
     const msg = err instanceof Error ? err.message : '';
-    if (msg.startsWith('ACCOUNT_MONTH_CLOSED')) {
-      showToast(
-        isMr
-          ? '🔒 हा हिशोब महिना बंद (Account Month Closed) आहे. Admin सेटिंग्जमधून अनलॉक केल्याशिवाय बदल करता येणार नाहीत.'
-          : `🔒 ${msg}`
-      );
-    } else {
-      showToast(isMr ? `⚠️ डेटा जतन त्रुटी: ${msg || 'Unknown error'}` : `⚠️ Save failed: ${msg || 'Unknown error'}`);
-    }
+    showToast(isMr ? `⚠️ डेटा जतन त्रुटी: ${msg || 'Unknown error'}` : `⚠️ Save failed: ${msg || 'Unknown error'}`);
   };
 
   const handleAuthorizeUnpaidRelease = (
@@ -2319,6 +2406,59 @@ export default function App() {
     setReportToPrint((prev) => (prev && prev.id === targetReportId ? { ...prev, pageShifts: nextShifts } : prev));
   };
 
+  const handleGoToEntryBillingFromPrint = () => {
+    setAutoPrintPending(false);
+    setPrintView(null);
+    setActiveTab('new-report');
+    setWorkflowStage(1);
+    setCurrentStep(1);
+  };
+
+  const handleReorderReportResults = (targetReportId: string, nextResults: TestResultValue[]) => {
+    const existing = reports.find((r) => r.id === targetReportId);
+    if (existing) {
+      try {
+        const updated = saveSingleReport({
+          ...existing,
+          results: nextResults,
+          updatedAt: new Date().toISOString(),
+        });
+        setReports(updated);
+      } catch (err) {
+        showStorageWriteError(err);
+        return;
+      }
+    }
+    if (targetReportId === activeReportId) {
+      setResults(nextResults);
+    }
+    setReportToPrint((prev) => (prev && prev.id === targetReportId ? { ...prev, results: nextResults } : prev));
+  };
+
+  const handleUpdateReportProfileInterpretation = (
+    targetReportId: string,
+    nextOverrides: Record<string, { enabled: boolean; text: string; updatedAt?: string }>
+  ) => {
+    const cleaned = Object.keys(nextOverrides).length > 0 ? nextOverrides : undefined;
+    const existing = reports.find((r) => r.id === targetReportId);
+    if (existing) {
+      try {
+        const updated = saveSingleReport({
+          ...existing,
+          profileInterpretationOverrides: cleaned,
+          updatedAt: new Date().toISOString(),
+        });
+        setReports(updated);
+      } catch (err) {
+        showStorageWriteError(err);
+        return;
+      }
+    }
+    setReportToPrint((prev) =>
+      prev && prev.id === targetReportId ? { ...prev, profileInterpretationOverrides: cleaned } : prev
+    );
+  };
+
   const handleSaveReport = (forceComplete = false, overrideStatus?: PatientLabReport['status']): boolean => {
     if (!patient.fullName || patient.fullName.trim() === '') {
       showToast(isMr ? '⚠️ कृपया आधी रुग्णाचे नाव प्रविष्ट करा.' : '⚠️ Please enter patient name first.');
@@ -2326,6 +2466,16 @@ export default function App() {
     }
     if (results.length === 0) {
       showToast(isMr ? '⚠️ कृपया किमान एक रक्त चाचणी जोडा (उदा. CBC, शुगर, लिपिड).' : '⚠️ Please add at least one blood test.');
+      return false;
+    }
+
+    const dlcCheck = validateCbcDifferentialCount(results);
+    if (dlcCheck.shouldBlockFinalization) {
+      showToast(
+        isMr
+          ? `⛔ ${dlcCheck.warning || `डिफरेंशियल काउंट बेरीज ${dlcCheck.totalPercentage}% आहे — १००% होईपर्यंत सेव्ह/प्रिंट लॉक आहे.`}`
+          : `⛔ CBC Differential Count is ${dlcCheck.totalPercentage}% (must be exactly 100% with no negative values). Save & Print are locked.`
+      );
       return false;
     }
 
@@ -2426,17 +2576,22 @@ export default function App() {
         finalPid = getNextSequentialPatientId(freshStoredList, reservedIds);
         bumpedIdNotice = true;
       }
+      const normFinalUhid = formatNumericUhid(finalUhid);
       const uhidCollision =
-        !String(finalUhid || '').trim() ||
+        !normFinalUhid ||
         freshStoredList.some(
           (r) =>
-            String(r.patient?.uhid || '').trim().toUpperCase() ===
-            String(finalUhid || '').trim().toUpperCase()
+            formatNumericUhid(r.patient?.uhid) === normFinalUhid &&
+            !isSamePersonPatient(currentReportObject.patient, r.patient)
         );
       if (uhidCollision) {
         finalUhid = getNextSequentialUhid(freshStoredList, reservedUhids);
         bumpedIdNotice = true;
+      } else {
+        finalUhid = normFinalUhid;
       }
+    } else if (finalUhid) {
+      finalUhid = formatNumericUhid(finalUhid);
     }
 
     const normalizedPatientOnSave: PatientInfo = {
@@ -2503,7 +2658,8 @@ export default function App() {
       showToast(isMr ? '⚠️ कृपया किमान एक चाचणी जोडा मग रिपोर्ट प्रिंट करा.' : '⚠️ Please add at least one test to print report.');
       return;
     }
-    handleSaveReport(true);
+    const saved = handleSaveReport(true);
+    if (!saved) return;
     setReportToPrint(currentReportObject);
     // Always open Print Preview FIRST so operator can verify report & page numbers before printing
     setAutoPrintPending(false);
@@ -2515,7 +2671,8 @@ export default function App() {
       showToast(isMr ? '⚠️ कृपया आधी रुग्णाचे नाव प्रविष्ट करा.' : '⚠️ Please enter patient name first.');
       return;
     }
-    handleSaveReport(true);
+    const saved = handleSaveReport(true);
+    if (!saved) return;
     setReportToPrint(currentReportObject);
     // Always open Bill Preview FIRST before triggering OS print dialog
     setAutoPrintPending(false);
@@ -2568,7 +2725,7 @@ export default function App() {
       isSelfPatient: isSelf,
       id: `pid-${Date.now()}`,
       patientId: generateNewId(),
-      uhid: getNextSequentialUhid(getStoredReports(), dupReservedUhids),
+      uhid: formatNumericUhid(rep.patient.uhid) || getNextSequentialUhid(getStoredReports(), dupReservedUhids),
       sampleCollectionDate: new Date().toISOString().split('T')[0],
       reportDate: new Date().toISOString().split('T')[0],
       registrationTime: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
@@ -2925,21 +3082,12 @@ export default function App() {
 
     if (isProPilotUnified) {
       const isResultsView = workflowStage === 3;
-      const handleProAdvanceToResults = () => {
-        if (!patient.fullName || patient.fullName.trim() === '') {
-          showToast(isMr ? '⚠️ कृपया आधी रुग्णाचे नाव प्रविष्ट करा.' : '⚠️ Please enter patient name first.');
-          document.getElementById('patient-name-input')?.focus();
-          return;
-        }
-        if (results.length === 0) {
-          showToast(isMr ? '⚠️ कृपया किमान एक चाचणी किंवा प्रोफाईल जोडा.' : '⚠️ Please select at least one test or profile.');
-          document.getElementById('quick-test-search-input')?.focus();
-          return;
-        }
+      const autoSaveDraftOnNavigate = (nextStage: number) => {
+        if (!patient.fullName?.trim() && results.length === 0) return;
         const nowIso = new Date().toISOString();
         saveDraftSession({
           reportId: activeReportId,
-          stage: 3,
+          stage: nextStage,
           patient,
           results,
           billing,
@@ -2954,6 +3102,20 @@ export default function App() {
             second: '2-digit',
           })
         );
+      };
+
+      const handleProAdvanceToResults = () => {
+        if (!patient.fullName || patient.fullName.trim() === '') {
+          showToast(isMr ? '⚠️ कृपया आधी रुग्णाचे नाव प्रविष्ट करा.' : '⚠️ Please enter patient name first.');
+          document.getElementById('patient-name-input')?.focus();
+          return;
+        }
+        if (results.length === 0) {
+          showToast(isMr ? '⚠️ कृपया किमान एक चाचणी किंवा प्रोफाईल जोडा.' : '⚠️ Please select at least one test or profile.');
+          document.getElementById('quick-test-search-input')?.focus();
+          return;
+        }
+        autoSaveDraftOnNavigate(3);
         setWorkflowStage(3);
         setCurrentStep(5);
       };
@@ -2967,6 +3129,7 @@ export default function App() {
                 type="button"
                 id="pro-stage-entry-billing"
                 onClick={() => {
+                  autoSaveDraftOnNavigate(1);
                   setWorkflowStage(1);
                   setCurrentStep(1);
                 }}
@@ -2995,6 +3158,7 @@ export default function App() {
                 type="button"
                 id="pro-stage-results"
                 onClick={() => {
+                  autoSaveDraftOnNavigate(3);
                   setWorkflowStage(3);
                   setCurrentStep(5);
                 }}
@@ -3061,9 +3225,17 @@ export default function App() {
           </div>
 
           {!isResultsView ? (
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-2.5 items-start animate-in fade-in">
-              {/* Left Column: Patient Details + Today's Quick Recall */}
-              <div className="lg:col-span-4 space-y-2 min-w-0">
+            <div
+              ref={splitContainerRef}
+              className={`w-full flex flex-col lg:flex-row lg:items-start gap-2.5 lg:gap-0 animate-in fade-in ${
+                isSplitDragging ? 'select-none cursor-col-resize' : ''
+              }`}
+            >
+              {/* Left Column: Patient Details + Today's Quick Recall (Resizable width on desktop, full width on small screens) */}
+              <div
+                style={isLgScreen ? { width: `${splitLeftPct}%` } : undefined}
+                className="w-full lg:shrink-0 space-y-2 min-w-0 lg:min-w-[270px] lg:pr-1"
+              >
                 <PatientForm
                   patient={patient}
                   setPatient={setPatient}
@@ -3140,8 +3312,34 @@ export default function App() {
                 )}
               </div>
 
-              {/* Right Column: Top Easy Test & Package Selection + Bottom Billing & Payment */}
-              <div className="lg:col-span-8 space-y-2 min-w-0">
+              {/* Draggable Vertical Resize Handle (Desktop only; double-click resets width to 34%) */}
+              <div
+                role="separator"
+                aria-orientation="vertical"
+                aria-label={isMr ? 'पॅनेल रुंदी बदला' : 'Resize panels'}
+                onMouseDown={handleStartSplitResize}
+                onTouchStart={handleStartSplitResize}
+                onDoubleClick={handleResetSplitResize}
+                title={
+                  isMr
+                    ? 'माऊसने डावीकडे/उजवीकडे सरकवून रुंदी कमी-जास्त करा (डबल-क्लिक: मूळ आकार)'
+                    : 'Drag left/right to resize panels (double-click to reset)'
+                }
+                className={`hidden lg:flex items-center justify-center w-3 shrink-0 self-stretch cursor-col-resize group transition-colors rounded ${
+                  isSplitDragging ? 'bg-[#0F766E]/20' : 'hover:bg-[#0F766E]/15'
+                }`}
+              >
+                <div
+                  className={`w-1 h-16 rounded-full transition-colors ${
+                    isSplitDragging
+                      ? 'bg-[#0F766E]'
+                      : 'bg-[#CBD5E1] group-hover:bg-[#0F766E]'
+                  }`}
+                />
+              </div>
+
+              {/* Right Column: Top Easy Test & Package Selection + Bottom Billing & Payment (Automatically fills remaining screen width) */}
+              <div className="w-full lg:flex-1 space-y-2 min-w-0 lg:pl-1">
                 <PatientForm
                   patient={patient}
                   setPatient={setPatient}
@@ -3365,9 +3563,11 @@ export default function App() {
                 type="button"
                 onClick={() => {
                   if (isResultsView) {
+                    autoSaveDraftOnNavigate(1);
                     setWorkflowStage(1);
                     setCurrentStep(1);
                   } else {
+                    autoSaveDraftOnNavigate(1);
                     setActiveTab('dashboard');
                   }
                 }}
@@ -3398,10 +3598,10 @@ export default function App() {
                     type="button"
                     id="primary-save-next-btn"
                     onClick={handleProAdvanceToResults}
-                    className="min-h-[34px] flex items-center gap-1.5 px-3.5 py-1 bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-black rounded-lg shadow-xs transition cursor-pointer focus:outline-none focus:ring-2 focus:ring-offset-1 focus:ring-[#1D4ED8]"
+                    className="min-h-[34px] flex items-center gap-1.5 px-4 py-1 bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-black rounded-lg shadow-xs transition cursor-pointer focus:outline-none focus:ring-2 focus:ring-offset-1 focus:ring-[#1D4ED8]"
                   >
                     <ClipboardCheck className="w-3.5 h-3.5 text-white" />
-                    <span>{isMr ? 'जतन करा व निकाल भरा →' : 'Save & Enter Results →'}</span>
+                    <span>{isMr ? 'पुढे (Next) →' : 'Next →'}</span>
                   </button>
                   <button
                     type="button"
@@ -4089,12 +4289,19 @@ export default function App() {
                       setAutoPrintPending(false);
                       setPrintView(null);
                     }}
+                    onGoToEntryBilling={handleGoToEntryBillingFromPrint}
+                    onNewPatient={handleStartNewPatientScreen}
                     language={language}
                     onAuthorizeUnpaidRelease={handleAuthorizeUnpaidRelease}
                     onUpdateReportStatus={(newStatus, reason) =>
                       handleUpdateReportStatusForId(reportToPrint.id, newStatus, reason)
                     }
                     onUpdatePageShifts={(shifts) => handleUpdatePageShiftsForReport(reportToPrint.id, shifts)}
+                    onReorderReportResults={(next) => handleReorderReportResults(reportToPrint.id, next)}
+                    onUpdateSettings={handleSaveSettings}
+                    onUpdateReportProfileInterpretation={(overrides) =>
+                      handleUpdateReportProfileInterpretation(reportToPrint.id, overrides)
+                    }
                     autoTriggerPrint={autoPrintPending}
                     onAutoTriggerPrintConsumed={() => setAutoPrintPending(false)}
                   />
@@ -4110,6 +4317,7 @@ export default function App() {
                       setAutoPrintPending(false);
                       setPrintView(null);
                     }}
+                    onGoToEntryBilling={handleGoToEntryBillingFromPrint}
                     onInvoiceUpdated={handleSyncReportsAfterInvoiceMutation}
                     onSelectBillReport={(rep, target) =>
                       handleSelectReportFromHistory(rep, target || 'invoice')
@@ -4331,6 +4539,13 @@ export default function App() {
                                   onUpdatePageShifts={(shifts) =>
                                     handleUpdatePageShiftsForReport(currentReportObject.id, shifts)
                                   }
+                                  onReorderReportResults={(next) =>
+                                    handleReorderReportResults(currentReportObject.id, next)
+                                  }
+                                  onUpdateSettings={handleSaveSettings}
+                                  onUpdateReportProfileInterpretation={(overrides) =>
+                                    handleUpdateReportProfileInterpretation(currentReportObject.id, overrides)
+                                  }
                                   previewZoom={previewZoom}
                                   isCompactSplitPreview={true}
                                 />
@@ -4393,6 +4608,7 @@ export default function App() {
                         language={language}
                         controlledStatusFilter={historyStatusFilter}
                         onStatusFilterChange={setHistoryStatusFilter}
+                        settings={effectiveSettings}
                       />
                     </Suspense>
                   )}
