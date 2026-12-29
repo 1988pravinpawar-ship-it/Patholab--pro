@@ -50,7 +50,7 @@ export default defineConfig(() => {
           clientsClaim: true,
           maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
-          globIgnores: ['**/*.pdf', '**/*.exe', '**/*.zip', '**/*.bat', '**/*.tar.gz', 'archives/**', 'assets/aistudio/**', 'download-win7/**', 'win7-package/**'],
+          globIgnores: ['**/*.pdf', '**/*.exe', '**/*.zip', '**/*.bat', '**/*.tar.gz', 'archives/**', 'assets/aistudio/**', 'download-win7/**', 'win7-package/**', 'win7/**', 'PathoLab_Pro_*.html'],
           navigateFallbackDenylist: [
             /^\/PathoLab_Pro_/,
             /^\/PathoLabPro\.exe/,

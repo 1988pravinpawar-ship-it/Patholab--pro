@@ -513,6 +513,7 @@ function httpsGetFollowRedirects(url, options = {}, maxRedirects = 5) {
       return reject(new Error('Invalid update URL.'));
     }
     const client = parsed.protocol === 'http:' ? http : https;
+    const reqTimeoutMs = options.timeoutMs || 120000;
     const req = client.get(
       parsed,
       {
@@ -521,7 +522,7 @@ function httpsGetFollowRedirects(url, options = {}, maxRedirects = 5) {
           Accept: options.accept || '*/*',
           ...(options.headers || {}),
         },
-        timeout: options.timeoutMs || 15000,
+        timeout: reqTimeoutMs,
       },
       (res) => {
         const status = res.statusCode || 0;
@@ -656,6 +657,180 @@ async function promptMinimizedUpdateReady(version) {
   }
 }
 
+function verifyExeFileHeader(filePath) {
+  let fd = null;
+  try {
+    fd = fs.openSync(filePath, 'r');
+    const header = Buffer.alloc(2);
+    const bytesRead = fs.readSync(fd, header, 0, 2, 0);
+    return bytesRead === 2 && header[0] === 0x4d && header[1] === 0x5a; // 'MZ'
+  } catch {
+    return false;
+  } finally {
+    if (fd !== null) {
+      try { fs.closeSync(fd); } catch {}
+    }
+  }
+}
+
+function downloadSingleAttempt(assetUrl, tmpPath, version, manual, attempt, maxAttempts) {
+  return new Promise((resolve, reject) => {
+    let existingBytes = 0;
+    try {
+      if (fs.existsSync(tmpPath)) {
+        existingBytes = fs.statSync(tmpPath).size || 0;
+      }
+    } catch {
+      existingBytes = 0;
+    }
+
+    const reqHeaders = { Accept: 'application/octet-stream' };
+    if (existingBytes > 0) {
+      reqHeaders.Range = `bytes=${existingBytes}-`;
+    }
+
+    let settled = false;
+    let stallTimer = null;
+    let activeRes = null;
+    let activeStream = null;
+
+    const clearStallTimer = () => {
+      if (stallTimer) {
+        clearTimeout(stallTimer);
+        stallTimer = null;
+      }
+    };
+
+    const fail = (err, resetPartial = false) => {
+      if (settled) return;
+      settled = true;
+      clearStallTimer();
+      try { if (activeStream) activeStream.destroy(); } catch {}
+      try { if (activeRes) activeRes.destroy(); } catch {}
+      if (resetPartial) {
+        try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch {}
+      }
+      reject(err instanceof Error ? err : new Error(String(err || 'Download failed')));
+    };
+
+    const resetStallTimer = () => {
+      clearStallTimer();
+      // 120 seconds of NO incoming bytes before considering the download stalled
+      stallTimer = setTimeout(() => {
+        fail(new Error('ETIMEDOUT: Download stalled (no data received for 120s).'), false);
+      }, 120000);
+    };
+
+    resetStallTimer();
+    httpsGetFollowRedirects(assetUrl, {
+      accept: 'application/octet-stream',
+      headers: reqHeaders,
+      timeoutMs: 120000,
+    })
+      .then((res) => {
+        activeRes = res;
+        const status = res.statusCode || 0;
+
+        if (status === 416 && existingBytes > 0) {
+          // Partial file size exceeds/matches remote; check if it's already a complete valid EXE
+          res.resume();
+          clearStallTimer();
+          if (verifyExeFileHeader(tmpPath) && existingBytes >= 1024 * 100) {
+            settled = true;
+            return resolve({ ok: true, size: existingBytes });
+          }
+          return fail(new Error('Partial download mismatched remote file; retrying cleanly.'), true);
+        }
+
+        if (status >= 400) {
+          res.resume();
+          return fail(new Error(`HTTP ${status} downloading setup installer.`), status === 404);
+        }
+
+        const isResumed = status === 206 && existingBytes > 0;
+        const startOffset = isResumed ? existingBytes : 0;
+        let expectedTotal = 0;
+        const contentRange = String(res.headers['content-range'] || '');
+        const rangeMatch = contentRange.match(/\/(\d+)$/);
+        if (rangeMatch && rangeMatch[1]) {
+          expectedTotal = parseInt(rangeMatch[1], 10) || 0;
+        } else {
+          const contentLen = parseInt(res.headers['content-length'] || '0', 10) || 0;
+          expectedTotal = contentLen > 0 ? startOffset + contentLen : 0;
+        }
+
+        let received = startOffset;
+        let sessionBytes = 0;
+        let lastPct = -1;
+        let lastEmitAt = 0;
+        const startTime = Date.now();
+        const fileStream = fs.createWriteStream(tmpPath, { flags: isResumed ? 'a' : 'w' });
+        activeStream = fileStream;
+
+        res.on('data', (chunk) => {
+          resetStallTimer();
+          received += chunk.length;
+          sessionBytes += chunk.length;
+          const now = Date.now();
+          const pct = expectedTotal > 0 ? Math.min(99, Math.max(0, Math.round((received / expectedTotal) * 100))) : 0;
+          if (pct !== lastPct || now - lastEmitAt > 1200) {
+            lastPct = pct;
+            lastEmitAt = now;
+            const elapsedSec = Math.max(0.2, (now - startTime) / 1000);
+            sendUpdateStatus({
+              status: 'downloading',
+              version,
+              percent: pct,
+              manual,
+              downloadUrl: assetUrl,
+              bytesPerSecond: Math.round(sessionBytes / elapsedSec),
+              transferredBytes: received,
+              totalBytes: expectedTotal || undefined,
+              attempt: attempt > 1 ? attempt : undefined,
+              maxAttempts: attempt > 1 ? maxAttempts : undefined,
+            });
+          }
+        });
+
+        fileStream.on('finish', () => {
+          fileStream.close(() => {
+            if (settled) return;
+            clearStallTimer();
+            try {
+              const stat = fs.statSync(tmpPath);
+              if (!stat || stat.size < 1024 * 100) {
+                return fail(new Error('Downloaded installer file appears incomplete.'), true);
+              }
+              if (expectedTotal > 0 && stat.size < expectedTotal) {
+                return fail(new Error(`Download ended early (${stat.size}/${expectedTotal} bytes).`), false);
+              }
+              if (!verifyExeFileHeader(tmpPath)) {
+                return fail(new Error('Downloaded file is not a valid Windows EXE installer.'), true);
+              }
+              settled = true;
+              resolve({ ok: true, size: stat.size });
+            } catch (statErr) {
+              fail(statErr, false);
+            }
+          });
+        });
+
+        fileStream.on('error', (err) => {
+          fail(err?.message || 'Disk write error during update download.', false);
+        });
+
+        res.on('error', (err) => {
+          fail(err?.message || 'Network interrupted during update download.', false);
+        });
+
+        res.pipe(fileStream);
+      })
+      .catch((err) => {
+        fail(err, false);
+      });
+  });
+}
+
 function downloadFallbackExeWithProgress(assetUrl, assetName, version, manual) {
   if (isFallbackDownloading) return Promise.resolve({ ok: false, inProgress: true });
   if (!isAllowedGithubUrl(assetUrl)) {
@@ -665,95 +840,62 @@ function downloadFallbackExeWithProgress(assetUrl, assetName, version, manual) {
   const safeName = String(assetName || `PathoLab_Pro_Setup_${version || 'latest'}.exe`).replace(/[<>:"/\\|?*\x00-\x1F]+/g, '_');
   const destPath = path.join(app.getPath('temp'), safeName);
   const tmpPath = `${destPath}.part`;
+  const maxAttempts = 3;
 
-  return new Promise((resolve) => {
-    let settled = false;
-    const finish = (res) => {
-      if (settled) return;
-      settled = true;
-      isFallbackDownloading = false;
-      resolve(res);
-    };
-
-    httpsGetFollowRedirects(assetUrl, { accept: 'application/octet-stream', timeoutMs: 30000 })
-      .then((res) => {
-        if ((res.statusCode || 0) >= 400) {
-          res.resume();
-          return finish({ ok: false, error: `HTTP ${res.statusCode} downloading setup installer.` });
-        }
-        const total = parseInt(res.headers['content-length'] || '0', 10) || 0;
-        let received = 0;
-        let lastPct = -1;
-        const startTime = Date.now();
-        const fileStream = fs.createWriteStream(tmpPath);
-
-        res.on('data', (chunk) => {
-          received += chunk.length;
-          if (total > 0) {
-            const pct = Math.min(99, Math.max(0, Math.round((received / total) * 100)));
-            if (pct !== lastPct) {
-              lastPct = pct;
-              const elapsedSec = Math.max(0.2, (Date.now() - startTime) / 1000);
-              sendUpdateStatus({
-                status: 'downloading',
-                version,
-                percent: pct,
-                manual,
-                downloadUrl: assetUrl,
-                bytesPerSecond: Math.round(received / elapsedSec),
-              });
-            }
+  return (async () => {
+    let lastError = 'Could not download setup installer.';
+    try {
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        try {
+          await downloadSingleAttempt(assetUrl, tmpPath, version, manual, attempt, maxAttempts);
+          if (fs.existsSync(destPath)) {
+            try { fs.unlinkSync(destPath); } catch {}
           }
-        });
-
-        fileStream.on('finish', () => {
-          fileStream.close(() => {
-            try {
-              const stat = fs.statSync(tmpPath);
-              if (!stat || stat.size < 1024 * 100) {
-                try { fs.unlinkSync(tmpPath); } catch {}
-                return finish({ ok: false, error: 'Downloaded installer file appears incomplete.' });
-              }
-              if (fs.existsSync(destPath)) {
-                try { fs.unlinkSync(destPath); } catch {}
-              }
-              fs.renameSync(tmpPath, destPath);
-              fallbackExePath = destPath;
-              isUpdateDownloaded = true;
-              sendUpdateStatus({
-                status: 'downloaded',
-                version,
-                manual,
-                percent: 100,
-                downloadUrl: assetUrl,
-                error: undefined,
-              });
-              promptMinimizedUpdateReady(version).catch(() => {});
-              finish({ ok: true, exePath: destPath });
-            } catch (renameErr) {
-              try { fs.unlinkSync(tmpPath); } catch {}
-              finish({ ok: false, error: renameErr?.message || 'Could not finalize installer download.' });
-            }
+          fs.renameSync(tmpPath, destPath);
+          fallbackExePath = destPath;
+          isUpdateDownloaded = true;
+          sendUpdateStatus({
+            status: 'downloaded',
+            version,
+            manual,
+            percent: 100,
+            downloadUrl: assetUrl,
+            attempt: undefined,
+            maxAttempts: undefined,
+            error: undefined,
           });
-        });
-
-        fileStream.on('error', (err) => {
-          try { fs.unlinkSync(tmpPath); } catch {}
-          finish({ ok: false, error: err?.message || 'Disk write error during update download.' });
-        });
-
-        res.on('error', (err) => {
-          fileStream.destroy();
-          try { fs.unlinkSync(tmpPath); } catch {}
-          finish({ ok: false, error: err?.message || 'Network interrupted during update download.' });
-        });
-
-        res.pipe(fileStream);
-      })
-      .catch((err) => {
-        finish({ ok: false, error: err?.message || 'Could not download setup installer.' });
+          promptMinimizedUpdateReady(version).catch(() => {});
+          return { ok: true, exePath: destPath };
+        } catch (err) {
+          lastError = err?.message || 'Network interrupted during update download.';
+          if (attempt < maxAttempts) {
+            const delayMs = attempt === 1 ? 1500 : 3500;
+            sendUpdateStatus({
+              status: 'downloading',
+              version,
+              manual,
+              downloadUrl: assetUrl,
+              attempt: attempt + 1,
+              maxAttempts,
+              message: `Retrying download (${attempt + 1}/${maxAttempts})…`,
+            });
+            await new Promise((r) => setTimeout(r, delayMs));
+          }
+        }
+      }
+      sendUpdateStatus({
+        status: 'error',
+        version,
+        manual,
+        message: summarizeUpdaterError(lastError),
+        downloadUrl: assetUrl,
+        releasePageUrl: latestUpdateState.releasePageUrl || getLatestReleasesPageUrl(),
       });
-  });
+      return { ok: false, error: lastError };
+    } finally {
+      isFallbackDownloading = false;
+    }
+  })();
 }
 
 async function checkGithubReleaseApiFallback(manual = false) {

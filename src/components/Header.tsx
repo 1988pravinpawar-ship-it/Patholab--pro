@@ -55,6 +55,10 @@ interface DesktopUpdatePayload {
   version?: string;
   currentVersion?: string;
   percent?: number;
+  transferredBytes?: number;
+  totalBytes?: number;
+  attempt?: number;
+  maxAttempts?: number;
   manual?: boolean;
   message?: string;
   downloadUrl?: string;
@@ -674,6 +678,60 @@ export const Header: React.FC<HeaderProps> = ({
             </button>
           )}
 
+          {/* Direct, clearly visible Update button (existing Tools menu copy kept intact) */}
+          <button
+            type="button"
+            disabled={isCheckingUpdate}
+            onClick={() => {
+              if (desktopUpdateState?.status === 'downloaded') {
+                setShowDesktopUpdateModal(true);
+              } else {
+                checkForUpdate(true);
+              }
+            }}
+            className={`pl-btn-tactile min-h-[36px] flex items-center gap-1.5 px-2.5 sm:px-3 py-1 text-xs sm:text-sm font-extrabold rounded-lg border cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-70 ${
+              desktopUpdateState?.status === 'downloaded'
+                ? 'bg-amber-400 hover:bg-amber-300 text-slate-950 border-amber-600'
+                : desktopUpdateState?.status === 'downloading'
+                ? 'bg-[#1D4ED8] hover:bg-blue-700 text-white border-blue-800'
+                : 'bg-white hover:bg-[#F1F5F9] text-[#152230] border-[#64748B]'
+            }`}
+            title={
+              desktopUpdateState?.status === 'downloaded'
+                ? isMr
+                  ? 'नवीन अपडेट डाउनलोड झाले आहे — इन्स्टॉल करण्यासाठी क्लिक करा'
+                  : 'Update ready to install — click to review and restart'
+                : isMr
+                ? `सॉफ्टवेअर अपडेट तपासा (सध्याचे व्हर्जन v${APP_VERSION})`
+                : `Check for software updates (current v${APP_VERSION})`
+            }
+          >
+            <RefreshCw
+              className={`w-3.5 h-3.5 shrink-0 ${
+                isCheckingUpdate || desktopUpdateState?.status === 'downloading'
+                  ? 'animate-spin'
+                  : ''
+              } ${
+                desktopUpdateState?.status === 'downloaded'
+                  ? 'text-slate-900'
+                  : desktopUpdateState?.status === 'downloading'
+                  ? 'text-white'
+                  : 'text-[#0F766E]'
+              }`}
+            />
+            <span>
+              {desktopUpdateState?.status === 'downloaded'
+                ? isMr
+                  ? 'अपडेट तयार'
+                  : 'Update Ready'
+                : desktopUpdateState?.status === 'downloading'
+                ? `${desktopUpdateState.percent ?? 0}%`
+                : isMr
+                ? 'अपडेट'
+                : 'Update'}
+            </span>
+          </button>
+
           {/* Single Unified Tools, Display & Setup Dropdown (zero features deleted, much slimmer header) */}
           <div className="relative">
             <button
@@ -1070,9 +1128,26 @@ export const Header: React.FC<HeaderProps> = ({
         <div className="px-3 sm:px-4 py-2 bg-amber-500 text-slate-950 text-xs font-extrabold flex flex-wrap items-center justify-center gap-2 sm:gap-3 border-t border-amber-600">
           {desktopUpdateState?.status === 'downloading' ? (
             <span>
-              {isMr
-                ? `⬇️ नवीन अपडेट (v${availableUpdate.version}) डाउनलोड होत आहे... ${desktopUpdateState.percent ?? 0}% (काम चालू ठेवू शकता)`
-                : `⬇️ Downloading update (v${availableUpdate.version})... ${desktopUpdateState.percent ?? 0}% (you can keep working)`}
+              {(() => {
+                const gotMb =
+                  desktopUpdateState.transferredBytes && desktopUpdateState.transferredBytes > 0
+                    ? (desktopUpdateState.transferredBytes / (1024 * 1024)).toFixed(1)
+                    : null;
+                const totMb =
+                  desktopUpdateState.totalBytes && desktopUpdateState.totalBytes > 0
+                    ? (desktopUpdateState.totalBytes / (1024 * 1024)).toFixed(1)
+                    : null;
+                const mbPart = gotMb && totMb ? ` (${gotMb} / ${totMb} MB)` : gotMb ? ` (${gotMb} MB)` : '';
+                const retryPart =
+                  desktopUpdateState.attempt && desktopUpdateState.attempt > 1
+                    ? isMr
+                      ? ` · पुन्हा प्रयत्न ${desktopUpdateState.attempt}/${desktopUpdateState.maxAttempts || 3}`
+                      : ` · Retry ${desktopUpdateState.attempt}/${desktopUpdateState.maxAttempts || 3}`
+                    : '';
+                return isMr
+                  ? `⬇️ नवीन अपडेट (v${availableUpdate.version}) डाउनलोड होत आहे... ${desktopUpdateState.percent ?? 0}%${mbPart}${retryPart} (काम चालू ठेवू शकता)`
+                  : `⬇️ Downloading update (v${availableUpdate.version})... ${desktopUpdateState.percent ?? 0}%${mbPart}${retryPart} (you can keep working)`;
+              })()}
             </span>
           ) : (
             <>
