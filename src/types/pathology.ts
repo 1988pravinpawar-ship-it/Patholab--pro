@@ -797,6 +797,8 @@ export interface SoftwareVersionRecord {
 export interface ProfileInterpretationOverride {
   enabled: boolean;
   text: string;
+  method?: string;
+  title?: string;
   updatedAt?: string;
 }
 

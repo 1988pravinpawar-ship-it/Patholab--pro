@@ -344,17 +344,41 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
   }, [postPrintCountdown, onNewPatient]);
   const [editingInterpKey, setEditingInterpKey] = useState<string | null>(null);
   const [editingInterpText, setEditingInterpText] = useState<string>('');
+  const [editingInterpMethod, setEditingInterpMethod] = useState<string>('');
+  const [editingInterpTitle, setEditingInterpTitle] = useState<string>('');
   const [pendingInterpConfirm, setPendingInterpConfirm] = useState<
-    | { kind: 'hide-interp'; key: string; title: string; text: string }
+    | {
+        kind: 'save-report';
+        key: string;
+        title: string;
+        oldTitle: string;
+        oldMethod: string;
+        oldText: string;
+        newTitle: string;
+        newMethod: string;
+        newText: string;
+      }
+    | {
+        kind: 'save-permanent';
+        key: string;
+        title: string;
+        oldTitle: string;
+        oldMethod: string;
+        oldText: string;
+        newTitle: string;
+        newMethod: string;
+        newText: string;
+      }
+    | { kind: 'hide-interp'; key: string; title: string; text: string; method?: string; interpTitle?: string }
     | { kind: 'reset-interp'; key: string; title: string }
     | { kind: 'reset-disclaimer' }
     | null
   >(null);
   const [localReportInterps, setLocalReportInterps] = useState<
-    Record<string, { enabled: boolean; text: string; updatedAt?: string }>
+    Record<string, { enabled: boolean; text: string; method?: string; title?: string; updatedAt?: string }>
   >(() => report.profileInterpretationOverrides || {});
   const [localSettingsInterps, setLocalSettingsInterps] = useState<
-    Record<string, { enabled: boolean; text: string; updatedAt?: string }>
+    Record<string, { enabled: boolean; text: string; method?: string; title?: string; updatedAt?: string }>
   >(() => settings.profileInterpretationOverrides || {});
 
   useEffect(() => {
@@ -370,10 +394,22 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
     [settings, localSettingsInterps]
   );
 
-  const handleSaveInterpForReport = (key: string, enabled: boolean, text: string) => {
+  const handleSaveInterpForReport = (
+    key: string,
+    enabled: boolean,
+    text: string,
+    method?: string,
+    title?: string
+  ) => {
     const next = {
       ...localReportInterps,
-      [key]: { enabled, text, updatedAt: new Date().toISOString() },
+      [key]: {
+        enabled,
+        text,
+        ...(method !== undefined ? { method: method.trim() } : localReportInterps[key]?.method !== undefined ? { method: localReportInterps[key].method } : {}),
+        ...(title !== undefined && title.trim() ? { title: title.trim() } : localReportInterps[key]?.title ? { title: localReportInterps[key].title } : {}),
+        updatedAt: new Date().toISOString(),
+      },
     };
     setLocalReportInterps(next);
     onUpdateReportProfileInterpretation?.(next);
@@ -381,19 +417,31 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
     setDeliveryToast(
       isMr
         ? enabled
-          ? '✅ फक्त या रिपोर्टसाठी इंटरप्रिटेशन सेव्ह झाले!'
+          ? '✅ फक्त या रिपोर्टसाठी Method व Interpretation सेव्ह झाले!'
           : '✅ या रिपोर्टसाठी इंटरप्रिटेशन लपवले!'
         : enabled
-        ? '✅ Interpretation saved for this report!'
+        ? '✅ Method & Interpretation saved for this report!'
         : '✅ Interpretation hidden for this report!'
     );
   };
 
-  const handleSaveInterpPermanently = (key: string, enabled: boolean, text: string) => {
+  const handleSaveInterpPermanently = (
+    key: string,
+    enabled: boolean,
+    text: string,
+    method?: string,
+    title?: string
+  ) => {
     const nowIso = new Date().toISOString();
     const nextSettingsMap = {
       ...localSettingsInterps,
-      [key]: { enabled, text, updatedAt: nowIso },
+      [key]: {
+        enabled,
+        text,
+        ...(method !== undefined ? { method: method.trim() } : {}),
+        ...(title !== undefined && title.trim() ? { title: title.trim() } : {}),
+        updatedAt: nowIso,
+      },
     };
     setLocalSettingsInterps(nextSettingsMap);
     onUpdateSettings?.({ ...settings, profileInterpretationOverrides: nextSettingsMap });
@@ -406,8 +454,8 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
     setEditingInterpKey(null);
     setDeliveryToast(
       isMr
-        ? '✅ कायमस्वरूपी सेव्ह झाले! पुढच्या सर्व रिपोर्टवर हेच इंटरप्रिटेशन येईल.'
-        : '✅ Saved permanently as default for all future reports!'
+        ? '✅ कायमस्वरूपी सेव्ह झाले! ती टेस्ट जिथे जिथे असेल (आताचे व पुढचे सर्व रिपोर्ट, PDF, Word) तिथे हीच Method व Interpretation येईल.'
+        : '✅ Saved permanently! This Method & Interpretation now applies everywhere for this test.'
     );
   };
 
@@ -3048,13 +3096,19 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                               pg.profiles.some((p) => p.category === grp.category)
                           )
                       )
-                      .map((grp) =>
-                        resolveProfileInterpretation(
+                      .map((grp) => {
+                        const allCatTests = pages.flatMap((pg) =>
+                          pg.profiles
+                            .filter((p) => p.category === grp.category)
+                            .flatMap((p) => p.tests)
+                        );
+                        return resolveProfileInterpretation(
                           grp.category,
                           effectiveSettingsForInterp,
-                          localReportInterps
-                        )
-                      )
+                          localReportInterps,
+                          allCatTests
+                        );
+                      })
                       .filter((it) => {
                         const usableText = (it.text || it.defaultText || '').trim();
                         if (!usableText || seenKeys.has(it.key)) return false;
@@ -3752,10 +3806,16 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                                     pg.profiles.some((p) => p.category === grp.category)
                                 );
                                 if (!isLastPageForCat) return null;
+                                const allCatTests = pages.flatMap((pg) =>
+                                  pg.profiles
+                                    .filter((p) => p.category === grp.category)
+                                    .flatMap((p) => p.tests)
+                                );
                                 const interp = resolveProfileInterpretation(
                                   grp.category,
                                   effectiveSettingsForInterp,
-                                  localReportInterps
+                                  localReportInterps,
+                                  allCatTests
                                 );
                                 const isEditingThis = editingInterpKey === interp.key;
                                 const isCombinedThisPage = isPageInterpretationsCombined(
@@ -3779,41 +3839,99 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                                   return (
                                     <tr className="print:hidden">
                                       <td colSpan={4} className="py-1.5 px-1">
-                                        <div className="p-2.5 bg-[#F8FAFC] border border-[#0F766E] rounded-lg space-y-1.5 text-[11px] font-sans">
+                                        <div className="p-2.5 bg-[#F8FAFC] border-2 border-[#0F766E] rounded-xl space-y-2 text-[11px] font-sans shadow-sm">
                                           <div className="flex items-center justify-between gap-2 font-bold text-[#17324D]">
-                                            <span>{interp.title}</span>
+                                            <span>
+                                              {isMr ? `संपादित करा: ${interp.title}` : `Edit: ${interp.title}`}
+                                            </span>
                                             <button
                                               type="button"
                                               onClick={() => setEditingInterpKey(null)}
-                                              className="text-slate-500 hover:text-slate-800 cursor-pointer"
+                                              className="text-slate-500 hover:text-slate-800 cursor-pointer px-1"
                                             >
                                               ✕
                                             </button>
                                           </div>
-                                          <textarea
-                                            rows={3}
-                                            value={editingInterpText}
-                                            onChange={(e) => setEditingInterpText(e.target.value)}
-                                            className="w-full p-2 bg-white border border-[#CBD5E1] rounded text-[11px] leading-snug text-[#152230]"
-                                          />
+                                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                                            <div>
+                                              <label className="block text-[10px] font-bold text-[#334155] mb-0.5">
+                                                {isMr ? 'शीर्षक (Title):' : 'Title:'}
+                                              </label>
+                                              <input
+                                                type="text"
+                                                value={editingInterpTitle}
+                                                onChange={(e) => setEditingInterpTitle(e.target.value)}
+                                                placeholder={interp.defaultTitle}
+                                                className="w-full px-2 py-1 bg-white border border-[#CBD5E1] rounded-lg text-[11px] font-bold text-[#152230] focus:border-[#0F766E] focus:outline-none"
+                                              />
+                                            </div>
+                                            <div>
+                                              <label className="block text-[10px] font-bold text-[#0F766E] mb-0.5">
+                                                {isMr ? 'पद्धत (Method — कायमची बदलता येते):' : 'Test Method (can save permanently):'}
+                                              </label>
+                                              <input
+                                                type="text"
+                                                value={editingInterpMethod}
+                                                onChange={(e) => setEditingInterpMethod(e.target.value)}
+                                                placeholder={interp.defaultMethod || (isMr ? 'उदा. Diazo (Jendrassik-Grof)' : 'e.g. Diazo (Jendrassik-Grof)')}
+                                                className="w-full px-2 py-1 bg-white border border-[#0F766E]/50 rounded-lg text-[11px] font-semibold italic text-[#152230] focus:border-[#0F766E] focus:outline-none"
+                                              />
+                                            </div>
+                                          </div>
+                                          <div>
+                                            <label className="block text-[10px] font-bold text-[#334155] mb-0.5">
+                                              {isMr ? 'इंटरप्रिटेशन / क्लिनिकल टीप:' : 'Interpretation / Clinical Note:'}
+                                            </label>
+                                            <textarea
+                                              rows={3}
+                                              value={editingInterpText}
+                                              onChange={(e) => setEditingInterpText(e.target.value)}
+                                              className="w-full p-2 bg-white border border-[#CBD5E1] rounded-lg text-[11px] leading-snug text-[#152230] focus:border-[#0F766E] focus:outline-none"
+                                            />
+                                          </div>
+                                          <p className="text-[10px] text-[#475569] bg-amber-50 border border-amber-200 rounded-md px-2 py-1">
+                                            {isMr
+                                              ? 'सुरक्षिततेसाठी सेव्ह करण्यापूर्वी कन्फर्मेशन पॉपअप दिसेल (जुना व नवीन बदल तपासूनच सेव्ह करा).'
+                                              : 'A confirmation popup will show Old vs New changes before saving so accidental typos are prevented.'}
+                                          </p>
                                           <div className="flex flex-wrap items-center gap-1.5">
                                             <button
                                               type="button"
                                               onClick={() =>
-                                                handleSaveInterpForReport(interp.key, true, editingInterpText)
+                                                setPendingInterpConfirm({
+                                                  kind: 'save-report',
+                                                  key: interp.key,
+                                                  title: interp.title,
+                                                  oldTitle: interp.title,
+                                                  oldMethod: interp.method,
+                                                  oldText: interp.text,
+                                                  newTitle: editingInterpTitle.trim() || interp.defaultTitle,
+                                                  newMethod: editingInterpMethod.trim(),
+                                                  newText: editingInterpText,
+                                                })
                                               }
-                                              className="px-2.5 py-1 bg-[#1D4ED8] hover:bg-blue-800 text-white rounded font-bold cursor-pointer"
+                                              className="px-2.5 py-1 bg-[#1D4ED8] hover:bg-blue-800 text-white rounded-lg font-bold cursor-pointer"
                                             >
                                               {isMr ? 'फक्त या रिपोर्टसाठी सेव्ह' : 'Save This Report'}
                                             </button>
                                             <button
                                               type="button"
                                               onClick={() =>
-                                                handleSaveInterpPermanently(interp.key, true, editingInterpText)
+                                                setPendingInterpConfirm({
+                                                  kind: 'save-permanent',
+                                                  key: interp.key,
+                                                  title: interp.title,
+                                                  oldTitle: interp.title,
+                                                  oldMethod: interp.method,
+                                                  oldText: interp.text,
+                                                  newTitle: editingInterpTitle.trim() || interp.defaultTitle,
+                                                  newMethod: editingInterpMethod.trim(),
+                                                  newText: editingInterpText,
+                                                })
                                               }
-                                              className="px-2.5 py-1 bg-[#0F766E] hover:bg-teal-800 text-white rounded font-bold cursor-pointer"
+                                              className="px-2.5 py-1 bg-[#0F766E] hover:bg-teal-800 text-white rounded-lg font-bold cursor-pointer"
                                             >
-                                              {isMr ? 'कायमस्वरूपी सेव्ह करा' : 'Save Permanently'}
+                                              {isMr ? 'कायमस्वरूपी सेव्ह (सर्व ठिकाणी लागू)' : 'Save Permanently (All Reports)'}
                                             </button>
                                             <button
                                               type="button"
@@ -3823,9 +3941,11 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                                                   key: interp.key,
                                                   title: interp.title,
                                                   text: editingInterpText,
+                                                  method: editingInterpMethod,
+                                                  interpTitle: editingInterpTitle,
                                                 })
                                               }
-                                              className="px-2.5 py-1 bg-amber-100 hover:bg-amber-200 text-amber-900 rounded font-bold cursor-pointer"
+                                              className="px-2.5 py-1 bg-amber-100 hover:bg-amber-200 text-amber-900 rounded-lg font-bold cursor-pointer"
                                             >
                                               {isMr ? 'या रिपोर्टमध्ये लपवा' : 'Hide Here'}
                                             </button>
@@ -3838,9 +3958,9 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                                                   title: interp.title,
                                                 })
                                               }
-                                              className="px-2.5 py-1 bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-200 rounded font-bold cursor-pointer ml-auto"
+                                              className="px-2.5 py-1 bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-200 rounded-lg font-bold cursor-pointer ml-auto"
                                             >
-                                              {isMr ? '↺ मूळ मजकूर (रीसेट)' : '↺ Reset Default'}
+                                              {isMr ? '↺ मूळ मानक (रीसेट)' : '↺ Reset Default'}
                                             </button>
                                           </div>
                                         </div>
@@ -3867,7 +3987,7 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                                               <button
                                                 type="button"
                                                 onClick={() =>
-                                                  handleSaveInterpForReport(interp.key, true, quickText)
+                                                  handleSaveInterpForReport(interp.key, true, quickText, interp.method, interp.title)
                                                 }
                                                 className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-[#0F766E] bg-[#0F766E] hover:bg-[#115E59] text-[10px] font-bold text-white cursor-pointer"
                                                 title={
@@ -3877,14 +3997,16 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                                                 }
                                               >
                                                 {isMr
-                                                  ? `+ नोट्स टाका (${grp.category})`
-                                                  : `+ Add Notes (${grp.category})`}
+                                                  ? `+ नोट्स टाका (${interp.title.replace(/^Interpretation\s*\((.*)\)$/i, '$1')})`
+                                                  : `+ Add Notes (${interp.title.replace(/^Interpretation\s*\((.*)\)$/i, '$1')})`}
                                               </button>
                                             )}
                                             <button
                                               type="button"
                                               onClick={() => {
                                                 setEditingInterpKey(interp.key);
+                                                setEditingInterpTitle(interp.title);
+                                                setEditingInterpMethod(interp.method);
                                                 setEditingInterpText(interp.text || interp.defaultText);
                                               }}
                                               className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-blue-200 bg-blue-50 hover:bg-blue-100 text-[10px] font-bold text-[#1D4ED8] cursor-pointer"
@@ -3918,6 +4040,8 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                                               type="button"
                                               onClick={() => {
                                                 setEditingInterpKey(interp.key);
+                                                setEditingInterpTitle(interp.title);
+                                                setEditingInterpMethod(interp.method);
                                                 setEditingInterpText(interp.text);
                                               }}
                                               className="px-1.5 py-0.5 rounded border border-blue-200 bg-blue-50 hover:bg-blue-100 text-[#1D4ED8] cursor-pointer"
@@ -3927,7 +4051,14 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                                             <button
                                               type="button"
                                               onClick={() =>
-                                                handleSaveInterpForReport(interp.key, false, interp.text)
+                                                setPendingInterpConfirm({
+                                                  kind: 'hide-interp',
+                                                  key: interp.key,
+                                                  title: interp.title,
+                                                  text: interp.text,
+                                                  method: interp.method,
+                                                  interpTitle: interp.title,
+                                                })
                                               }
                                               className="px-1.5 py-0.5 rounded border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-900 cursor-pointer"
                                             >
@@ -3958,13 +4089,19 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                                     pg.profiles.some((p) => p.category === grp.category)
                                 )
                             )
-                            .map((grp) =>
-                              resolveProfileInterpretation(
+                            .map((grp) => {
+                              const allCatTests = pages.flatMap((pg) =>
+                                pg.profiles
+                                  .filter((p) => p.category === grp.category)
+                                  .flatMap((p) => p.tests)
+                              );
+                              return resolveProfileInterpretation(
                                 grp.category,
                                 effectiveSettingsForInterp,
-                                localReportInterps
-                              )
-                            )
+                                localReportInterps,
+                                allCatTests
+                              );
+                            })
                             .filter((it) => {
                               if (!it.enabled || !it.text.trim() || seenKeys.has(it.key)) return false;
                               seenKeys.add(it.key);
@@ -3997,6 +4134,8 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                                             type="button"
                                             onClick={() => {
                                               setEditingInterpKey(interp.key);
+                                              setEditingInterpTitle(interp.title);
+                                              setEditingInterpMethod(interp.method);
                                               setEditingInterpText(interp.text);
                                             }}
                                             className="px-1.5 py-0.5 rounded border border-blue-200 bg-blue-50 hover:bg-blue-100 text-[#1D4ED8] cursor-pointer"
@@ -4006,7 +4145,14 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                                           <button
                                             type="button"
                                             onClick={() =>
-                                              handleSaveInterpForReport(interp.key, false, interp.text)
+                                              setPendingInterpConfirm({
+                                                kind: 'hide-interp',
+                                                key: interp.key,
+                                                title: interp.title,
+                                                text: interp.text,
+                                                method: interp.method,
+                                                interpTitle: interp.title,
+                                              })
                                             }
                                             className="px-1.5 py-0.5 rounded border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-900 cursor-pointer"
                                           >
@@ -4605,54 +4751,115 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
 
       {pendingInterpConfirm && (
         <div
-          className="fixed inset-0 z-[1000] print:hidden bg-black/50 flex items-center justify-center p-4"
+          className="fixed inset-0 z-[1000] print:hidden bg-black/55 flex items-center justify-center p-4"
           onClick={() => setPendingInterpConfirm(null)}
         >
           <div
-            className="bg-white border border-[#CBD5E1] rounded-2xl shadow-2xl max-w-md w-full p-5 space-y-3"
+            className="bg-white border-2 border-[#0F766E] rounded-2xl shadow-2xl max-w-lg w-full p-5 space-y-3"
             onClick={(e) => e.stopPropagation()}
           >
             <h3 className="text-base font-black text-[#17324D]">
-              {pendingInterpConfirm.kind === 'hide-interp'
+              {pendingInterpConfirm.kind === 'save-permanent'
+                ? isMr
+                  ? 'कायमस्वरूपी बदल लागू करायचे का?'
+                  : 'Apply Permanent Change Everywhere?'
+                : pendingInterpConfirm.kind === 'save-report'
+                ? isMr
+                  ? 'हा बदल फक्त या रिपोर्टवर सेव्ह करायचा का?'
+                  : 'Save Change for This Report?'
+                : pendingInterpConfirm.kind === 'hide-interp'
                 ? isMr
                   ? 'इंटरप्रिटेशन लपवायचे आहे का?'
                   : 'Hide this interpretation?'
                 : pendingInterpConfirm.kind === 'reset-interp'
                 ? isMr
-                  ? 'सेव्ह केलेले इंटरप्रिटेशन रीसेट करायचे का?'
-                  : 'Reset saved interpretation to default?'
+                  ? 'सेव्ह केलेले इंटरप्रिटेशन व Method रीसेट करायचे का?'
+                  : 'Reset saved interpretation & method to default?'
                 : isMr
                 ? 'डिस्क्लेमर मूळ मजकुरावर रीसेट करायचा का?'
                 : 'Reset footer disclaimer to default?'}
             </h3>
-            <p className="text-xs text-[#475569] leading-relaxed">
-              {pendingInterpConfirm.kind === 'hide-interp'
-                ? isMr
-                  ? `${pendingInterpConfirm.title} फक्त या रिपोर्टसाठी लपवले जाईल. तुमचा कायमस्वरूपी सेव्ह केलेला मजकूर सुरक्षित राहील.`
-                  : `${pendingInterpConfirm.title} will be hidden on this report only. Your permanently saved default text stays safe.`
-                : pendingInterpConfirm.kind === 'reset-interp'
-                ? isMr
-                  ? `सावधान! ${pendingInterpConfirm.title} साठी तुम्ही एडिट करून सेव्ह केलेला मजकूर काढून मूळ मानक मजकूर येईल. नक्की पुढे जायचे का?`
-                  : `Warning: your custom saved text for ${pendingInterpConfirm.title} will be replaced with the standard default interpretation.`
-                : isMr
-                ? 'तुमचा एडिट केलेला डिस्क्लेमर काढून मानक इंग्लिश मेडिको-लीगल डिस्क्लेमर परत येईल. नक्की रीसेट करायचे का?'
-                : 'Your custom footer disclaimer text will be replaced with the standard English medico-legal disclaimer.'}
-            </p>
-            <div className="flex justify-end gap-2 pt-2 border-t border-[#E2E8F0]">
+
+            {(pendingInterpConfirm.kind === 'save-report' ||
+              pendingInterpConfirm.kind === 'save-permanent') && (
+              <div className="space-y-2 text-[11px]">
+                <p className="text-[#475569] leading-relaxed">
+                  {pendingInterpConfirm.kind === 'save-permanent'
+                    ? isMr
+                      ? 'हा बदल कायमस्वरूपी सेव्ह होईल. ती टेस्ट जिथे जिथे असेल (आत्ताचे व पुढचे सर्व रिपोर्ट, PDF व Word) तिथे हाच बदल दिसेल. कृपया स्पेलिंग/मजकूर तपासून खात्री करा:'
+                      : 'This change will be saved permanently and applied everywhere this test appears (preview, PDF, Word, and all future reports). Please verify carefully before confirming:'
+                    : isMr
+                    ? 'हा बदल फक्त सध्याच्या रिपोर्टपुरता लागू होईल. कृपया तपासून खात्री करा:'
+                    : 'This change will apply to this report only. Please verify before confirming:'}
+                </p>
+                <div className="max-h-56 overflow-y-auto space-y-1.5 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl p-2.5">
+                  {pendingInterpConfirm.newTitle !== pendingInterpConfirm.oldTitle && (
+                    <div className="space-y-0.5 border-b border-[#E2E8F0] pb-1.5">
+                      <div className="font-bold text-[#334155]">{isMr ? 'शीर्षक (Title):' : 'Title:'}</div>
+                      <div className="text-rose-700 line-through">{pendingInterpConfirm.oldTitle || '-'}</div>
+                      <div className="text-emerald-800 font-bold">{pendingInterpConfirm.newTitle}</div>
+                    </div>
+                  )}
+                  {pendingInterpConfirm.newMethod !== pendingInterpConfirm.oldMethod && (
+                    <div className="space-y-0.5 border-b border-[#E2E8F0] pb-1.5">
+                      <div className="font-bold text-[#334155]">{isMr ? 'पद्धत (Method):' : 'Method:'}</div>
+                      <div className="text-rose-700 line-through">{pendingInterpConfirm.oldMethod || (isMr ? '(रिकामे)' : '(empty)')}</div>
+                      <div className="text-emerald-800 font-bold">{pendingInterpConfirm.newMethod || (isMr ? '(रिकामे)' : '(empty)')}</div>
+                    </div>
+                  )}
+                  <div className="space-y-0.5">
+                    <div className="font-bold text-[#334155]">{isMr ? 'नवीन Interpretation:' : 'New Interpretation:'}</div>
+                    <div className="text-[#152230] whitespace-pre-wrap leading-snug bg-white border border-emerald-200 rounded-lg p-2">
+                      {pendingInterpConfirm.newText || (isMr ? '(रिकामे)' : '(empty)')}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {pendingInterpConfirm.kind !== 'save-report' &&
+              pendingInterpConfirm.kind !== 'save-permanent' && (
+                <p className="text-xs text-[#475569] leading-relaxed">
+                  {pendingInterpConfirm.kind === 'hide-interp'
+                    ? isMr
+                      ? `${pendingInterpConfirm.title} फक्त या रिपोर्टसाठी लपवले जाईल. तुमचा कायमस्वरूपी सेव्ह केलेला मजकूर व Method सुरक्षित राहील.`
+                      : `${pendingInterpConfirm.title} will be hidden on this report only. Your permanently saved default text & Method stay safe.`
+                    : pendingInterpConfirm.kind === 'reset-interp'
+                    ? isMr
+                      ? `सावधान! ${pendingInterpConfirm.title} साठी तुम्ही एडिट करून सेव्ह केलेली Method व मजकूर काढून मूळ मानक माहिती परत येईल. नक्की पुढे जायचे का?`
+                      : `Warning: your custom saved Method & text for ${pendingInterpConfirm.title} will be replaced with the standard default interpretation.`
+                    : isMr
+                    ? 'तुमचा एडिट केलेला डिस्क्लेमर काढून मानक इंग्लिश मेडिको-लीगल डिस्क्लेमर परत येईल. नक्की रीसेट करायचे का?'
+                    : 'Your custom footer disclaimer text will be replaced with the standard English medico-legal disclaimer.'}
+                </p>
+              )}
+
+            <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-[#E2E8F0]">
               <button
                 type="button"
                 onClick={() => setPendingInterpConfirm(null)}
                 className="min-h-[38px] px-4 py-1.5 bg-[#F1F5F9] hover:bg-[#E2E8F0] text-[#334155] rounded-xl text-xs font-bold cursor-pointer"
               >
-                {isMr ? 'रद्द करा (Cancel)' : 'Cancel'}
+                {pendingInterpConfirm.kind === 'save-report' ||
+                pendingInterpConfirm.kind === 'save-permanent'
+                  ? isMr
+                    ? '← परत एडिट करा'
+                    : '← Edit Again'
+                  : isMr
+                  ? 'रद्द करा (Cancel)'
+                  : 'Cancel'}
               </button>
               <button
                 type="button"
                 onClick={() => {
                   const act = pendingInterpConfirm;
                   setPendingInterpConfirm(null);
-                  if (act.kind === 'hide-interp') {
-                    handleSaveInterpForReport(act.key, false, act.text);
+                  if (act.kind === 'save-report') {
+                    handleSaveInterpForReport(act.key, true, act.newText, act.newMethod, act.newTitle);
+                  } else if (act.kind === 'save-permanent') {
+                    handleSaveInterpPermanently(act.key, true, act.newText, act.newMethod, act.newTitle);
+                  } else if (act.kind === 'hide-interp') {
+                    handleSaveInterpForReport(act.key, false, act.text, act.method, act.interpTitle);
                   } else if (act.kind === 'reset-interp') {
                     handleResetInterpDefault(act.key);
                   } else {
@@ -4668,12 +4875,24 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                   }
                 }}
                 className={`min-h-[38px] px-4 py-1.5 text-white rounded-xl text-xs font-bold cursor-pointer ${
-                  pendingInterpConfirm.kind === 'hide-interp'
+                  pendingInterpConfirm.kind === 'save-permanent'
+                    ? 'bg-[#0F766E] hover:bg-[#115E59]'
+                    : pendingInterpConfirm.kind === 'save-report'
+                    ? 'bg-[#1D4ED8] hover:bg-blue-800'
+                    : pendingInterpConfirm.kind === 'hide-interp'
                     ? 'bg-amber-600 hover:bg-amber-700'
                     : 'bg-rose-600 hover:bg-rose-700'
                 }`}
               >
-                {pendingInterpConfirm.kind === 'hide-interp'
+                {pendingInterpConfirm.kind === 'save-permanent'
+                  ? isMr
+                    ? '✓ हो, कायमचे सेव्ह करा'
+                    : '✓ Yes, Save Permanently'
+                  : pendingInterpConfirm.kind === 'save-report'
+                  ? isMr
+                    ? '✓ हो, सेव्ह करा'
+                    : '✓ Yes, Save'
+                  : pendingInterpConfirm.kind === 'hide-interp'
                   ? isMr
                     ? 'हो, लपवा'
                     : 'Yes, Hide'

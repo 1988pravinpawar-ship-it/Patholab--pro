@@ -1,14 +1,17 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Calendar, FileText, Receipt, Search, X } from 'lucide-react';
+import { Calendar, Edit, FileText, IndianRupee, Receipt, Search, X } from 'lucide-react';
 import { LabInvoice, PatientLabReport } from '../types/pathology';
 import { getStoredBillPrintOverrides, getStoredInvoices, getStoredReports } from '../utils/storage';
 import { capitalizeProperly } from '../utils/textFormatting';
 import { DateInputDMY } from './DateInputDMY';
+import { QuickPayModal } from './QuickPayModal';
 
 export interface BillSearchModalProps {
   isOpen?: boolean;
   onClose?: () => void;
   onSelectRecord: (report: PatientLabReport, target: 'invoice' | 'report') => void;
+  onEditRecord?: (report: PatientLabReport) => void;
+  onPaymentUpdated?: () => void;
   language: 'mr' | 'en';
   variant?: 'modal' | 'inline';
   currentReportId?: string;
@@ -40,6 +43,8 @@ export const BillSearchModal: React.FC<BillSearchModalProps> = ({
   isOpen = true,
   onClose,
   onSelectRecord,
+  onEditRecord,
+  onPaymentUpdated,
   language,
   variant = 'modal',
   currentReportId,
@@ -52,6 +57,7 @@ export const BillSearchModal: React.FC<BillSearchModalProps> = ({
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'Paid' | 'Partial' | 'Unpaid' | 'Cancelled'>('ALL');
   const [inlineExpanded, setInlineExpanded] = useState(false);
   const [refreshTick, setRefreshTick] = useState(0);
+  const [quickPayReport, setQuickPayReport] = useState<PatientLabReport | null>(null);
 
   useEffect(() => {
     if (isOpen) {
@@ -368,7 +374,28 @@ export const BillSearchModal: React.FC<BillSearchModalProps> = ({
                           ({row.status})
                         </div>
                       </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
+                      <div className="flex items-center flex-wrap gap-1.5 shrink-0">
+                        {onEditRecord && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onEditRecord(row.report);
+                              setInlineExpanded(false);
+                            }}
+                            className="min-h-[34px] px-2.5 py-1 bg-[#FEF3C7] hover:bg-amber-200 text-[#92400E] border border-[#F59E0B]/70 rounded-lg text-xs font-extrabold flex items-center gap-1 cursor-pointer"
+                          >
+                            <Edit className="w-3.5 h-3.5" />
+                            <span>{isMr ? 'एडिट' : 'Edit'}</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setQuickPayReport(row.report)}
+                          className="min-h-[34px] px-2.5 py-1 bg-[#E6F4F1] hover:bg-[#CCFBF1] text-[#0F766E] border border-[#0F766E]/40 rounded-lg text-xs font-extrabold flex items-center gap-1 cursor-pointer"
+                        >
+                          <IndianRupee className="w-3.5 h-3.5" />
+                          <span>{isMr ? 'पैसे जमा' : 'Pay'}</span>
+                        </button>
                         <button
                           type="button"
                           onClick={() => {
@@ -398,6 +425,17 @@ export const BillSearchModal: React.FC<BillSearchModalProps> = ({
               )}
             </div>
           </div>
+        )}
+        {quickPayReport && (
+          <QuickPayModal
+            report={quickPayReport}
+            language={language}
+            onClose={() => setQuickPayReport(null)}
+            onPaymentSaved={() => {
+              setRefreshTick((t) => t + 1);
+              onPaymentUpdated?.();
+            }}
+          />
         )}
       </div>
     );
@@ -650,7 +688,28 @@ export const BillSearchModal: React.FC<BillSearchModalProps> = ({
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex items-center flex-wrap gap-2 shrink-0">
+                  {onEditRecord && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onEditRecord(row.report);
+                        onClose?.();
+                      }}
+                      className="min-h-[40px] px-3.5 py-1.5 bg-[#FEF3C7] hover:bg-amber-200 text-[#92400E] border border-[#F59E0B]/70 rounded-xl text-sm font-extrabold flex items-center gap-1.5 cursor-pointer shadow-xs"
+                    >
+                      <Edit className="w-4 h-4" />
+                      <span>{isMr ? 'एडिट' : 'Edit'}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setQuickPayReport(row.report)}
+                    className="min-h-[40px] px-3.5 py-1.5 bg-[#E6F4F1] hover:bg-[#CCFBF1] text-[#0F766E] border border-[#0F766E]/40 rounded-xl text-sm font-extrabold flex items-center gap-1.5 cursor-pointer shadow-xs"
+                  >
+                    <IndianRupee className="w-4 h-4" />
+                    <span>{isMr ? 'पैसे जमा' : 'Quick Pay'}</span>
+                  </button>
                   <button
                     type="button"
                     onClick={() => {
@@ -679,6 +738,18 @@ export const BillSearchModal: React.FC<BillSearchModalProps> = ({
           )}
         </div>
       </div>
+
+      {quickPayReport && (
+        <QuickPayModal
+          report={quickPayReport}
+          language={language}
+          onClose={() => setQuickPayReport(null)}
+          onPaymentSaved={() => {
+            setRefreshTick((t) => t + 1);
+            onPaymentUpdated?.();
+          }}
+        />
+      )}
     </div>
   );
 };

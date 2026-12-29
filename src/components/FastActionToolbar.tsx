@@ -117,15 +117,15 @@ export const FastActionToolbar: React.FC<FastActionToolbarProps> = ({
             type="button"
             tabIndex={-1}
             onClick={onToggleSplitView}
-            className={`pl-btn-tactile min-h-[36px] flex items-center gap-1.5 px-3 py-1 font-extrabold text-xs sm:text-sm rounded-lg cursor-pointer border whitespace-nowrap shrink-0 ${
+            className={`pl-btn-tactile min-h-[34px] flex items-center gap-1 px-2.5 py-1 font-extrabold text-xs sm:text-sm rounded-lg cursor-pointer border whitespace-nowrap shrink-0 ${
               isSplitView
                 ? 'bg-[#FEF3C7] text-[#78350F] border-[#B45309]'
                 : 'bg-white hover:bg-[#F1F5F9] text-[#152230] border-[#64748B]'
             }`}
             title={isMr ? 'थेट A4 प्रिव्ह्यू स्प्लिट स्क्रीन (F4)' : 'Live A4 Split Preview (F4)'}
           >
-            <Columns2 className={`w-4 h-4 ${isSplitView ? 'text-[#92400E]' : 'text-[#0F766E]'}`} />
-            <span className="hidden md:inline">
+            <Columns2 className={`w-4 h-4 shrink-0 ${isSplitView ? 'text-[#92400E]' : 'text-[#0F766E]'}`} />
+            <span>
               {isSplitView ? (isMr ? 'प्रिव्ह्यू बंद' : 'Close Split') : 'A4 Split'}
             </span>
           </button>

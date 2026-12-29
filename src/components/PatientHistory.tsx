@@ -29,7 +29,9 @@ import {
   ChevronDown,
   ChevronUp,
   MessageCircle,
+  IndianRupee,
 } from 'lucide-react';
+import { QuickPayModal } from './QuickPayModal';
 
 export type PatientHistoryStatusFilter =
   | 'All'
@@ -50,6 +52,7 @@ interface PatientHistoryProps {
   controlledStatusFilter?: PatientHistoryStatusFilter;
   onStatusFilterChange?: (status: PatientHistoryStatusFilter) => void;
   settings?: LabSettings;
+  onPaymentUpdated?: () => void;
 }
 
 export const PatientHistory: React.FC<PatientHistoryProps> = ({
@@ -62,7 +65,9 @@ export const PatientHistory: React.FC<PatientHistoryProps> = ({
   controlledStatusFilter,
   onStatusFilterChange,
   settings,
+  onPaymentUpdated,
 }) => {
+  const [quickPayReport, setQuickPayReport] = useState<PatientLabReport | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
   const [internalStatusFilter, setInternalStatusFilter] =
     useState<PatientHistoryStatusFilter>('All');
@@ -880,6 +885,24 @@ export const PatientHistory: React.FC<PatientHistoryProps> = ({
                                 <div className="inline-flex items-center gap-1.5">
                                   <button
                                     type="button"
+                                    onClick={() => onEditReport(item)}
+                                    title={isMr ? 'एडिट करा' : 'Edit'}
+                                    className="min-h-[38px] px-2.5 bg-[#FEF3C7] hover:bg-amber-200 text-[#92400E] rounded-lg border border-[#F59E0B]/70 cursor-pointer flex items-center gap-1 text-xs font-extrabold"
+                                  >
+                                    <Edit className="w-4 h-4" />
+                                    <span className="hidden md:inline">{isMr ? 'एडिट' : 'Edit'}</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setQuickPayReport(item)}
+                                    title={isMr ? 'झटपट पैसे जमा करा (Quick Pay)' : 'Quick Pay — Add Payment'}
+                                    className="min-h-[38px] px-2.5 bg-[#E6F4F1] hover:bg-[#CCFBF1] text-[#0F766E] rounded-lg border border-[#0F766E]/40 cursor-pointer flex items-center gap-1 text-xs font-extrabold"
+                                  >
+                                    <IndianRupee className="w-3.5 h-3.5" />
+                                    <span className="hidden md:inline">{isMr ? 'जमा' : 'Pay'}</span>
+                                  </button>
+                                  <button
+                                    type="button"
                                     onClick={() => onSelectReportToPrint(item, 'report')}
                                     title={isMr ? 'रिपोर्ट प्रिंट करा' : 'Print Report'}
                                     className="min-h-[38px] px-2.5 bg-[#EFF6FF] hover:bg-blue-100 text-[#1D4ED8] rounded-lg border border-[#BFDBFE] cursor-pointer flex items-center gap-1 text-xs font-bold"
@@ -904,14 +927,6 @@ export const PatientHistory: React.FC<PatientHistoryProps> = ({
                                   >
                                     <MessageCircle className="w-4 h-4" />
                                     <span className="hidden md:inline">WA</span>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => onEditReport(item)}
-                                    title={isMr ? 'एडिट करा' : 'Edit'}
-                                    className="min-h-[38px] px-2 bg-[#F3F6F8] hover:bg-slate-200 text-[#263746] rounded-lg border border-[#CBD5E1] cursor-pointer flex items-center"
-                                  >
-                                    <Edit className="w-4 h-4" />
                                   </button>
                                   <button
                                     type="button"
@@ -1069,6 +1084,28 @@ export const PatientHistory: React.FC<PatientHistoryProps> = ({
                     {/* Actions */}
                     <td className="py-3 px-3 text-center">
                       <div className="flex items-center justify-center gap-1.5">
+                        {/* Edit FIRST */}
+                        <button
+                          type="button"
+                          onClick={() => onEditReport(item)}
+                          title={isMr ? 'एडिट करा (बदल करा)' : 'Edit'}
+                          className="min-h-[42px] px-2.5 bg-[#FEF3C7] hover:bg-amber-200 text-[#92400E] rounded-lg transition border border-[#F59E0B]/70 cursor-pointer flex items-center gap-1 text-xs font-extrabold"
+                        >
+                          <Edit className="w-4 h-4" />
+                          <span className="hidden xl:inline">{isMr ? 'एडिट' : 'Edit'}</span>
+                        </button>
+
+                        {/* Quick Pay */}
+                        <button
+                          type="button"
+                          onClick={() => setQuickPayReport(item)}
+                          title={isMr ? 'झटपट पैसे जमा करा (Quick Pay)' : 'Quick Pay — Add Payment'}
+                          className="min-h-[42px] px-2.5 bg-[#E6F4F1] hover:bg-[#CCFBF1] text-[#0F766E] rounded-lg transition border border-[#0F766E]/40 cursor-pointer flex items-center gap-1 text-xs font-extrabold"
+                        >
+                          <IndianRupee className="w-3.5 h-3.5" />
+                          <span className="hidden xl:inline">{isMr ? 'जमा' : 'Pay'}</span>
+                        </button>
+
                         {/* Print Report */}
                         <button
                           type="button"
@@ -1097,16 +1134,6 @@ export const PatientHistory: React.FC<PatientHistoryProps> = ({
                           className="min-h-[42px] px-2.5 bg-[#25D366]/15 hover:bg-[#25D366]/25 text-[#15803D] rounded-lg transition border border-[#86EFAC] cursor-pointer flex items-center"
                         >
                           <MessageCircle className="w-4 h-4" />
-                        </button>
-
-                        {/* Edit */}
-                        <button
-                          type="button"
-                          onClick={() => onEditReport(item)}
-                          title={isMr ? 'एडिट करा (बदल करा)' : 'Edit'}
-                          className="min-h-[42px] px-2.5 bg-[#F3F6F8] hover:bg-slate-200 text-[#263746] rounded-lg transition border border-[#CBD5E1] cursor-pointer flex items-center"
-                        >
-                          <Edit className="w-4 h-4" />
                         </button>
 
                         {/* Duplicate */}
@@ -1159,6 +1186,17 @@ export const PatientHistory: React.FC<PatientHistoryProps> = ({
           </div>
         )}
       </div>
+
+      {quickPayReport && (
+        <QuickPayModal
+          report={quickPayReport}
+          language={language}
+          onClose={() => setQuickPayReport(null)}
+          onPaymentSaved={() => {
+            onPaymentUpdated?.();
+          }}
+        />
+      )}
     </div>
   );
 };

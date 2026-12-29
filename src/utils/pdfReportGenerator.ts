@@ -1268,10 +1268,16 @@ export async function generateVectorPdfReport(
           pg.profiles.some((p) => p.category === block.category)
       );
       if (isLastPageForCat) {
+        const allCatTests = pages.flatMap((pg) =>
+          pg.profiles
+            .filter((p) => p.category === block.category)
+            .flatMap((p) => p.tests)
+        );
         const interp = resolveProfileInterpretation(
           block.category,
           settings,
-          report.profileInterpretationOverrides
+          report.profileInterpretationOverrides,
+          allCatTests
         );
         const combineThisPage = isPageInterpretationsCombined(
           page.pageNumber,
@@ -1339,14 +1345,22 @@ export async function generateVectorPdfReport(
                 pg.profiles.some((p) => p.category === block.category)
             )
         )
-        .map((block) => ({
-          category: block.category,
-          interp: resolveProfileInterpretation(
-            block.category,
-            settings,
-            report.profileInterpretationOverrides
-          ),
-        }))
+        .map((block) => {
+          const allCatTests = pages.flatMap((pg) =>
+            pg.profiles
+              .filter((p) => p.category === block.category)
+              .flatMap((p) => p.tests)
+          );
+          return {
+            category: block.category,
+            interp: resolveProfileInterpretation(
+              block.category,
+              settings,
+              report.profileInterpretationOverrides,
+              allCatTests
+            ),
+          };
+        })
         .filter(({ interp }) => {
           if (!interp.enabled || !interp.text.trim() || seenKeys.has(interp.key)) return false;
           seenKeys.add(interp.key);

@@ -63,6 +63,7 @@ import {
   ensurePreV400UpgradeSnapshot,
   ensurePreV410UpgradeSnapshot,
   markDefaultTestDeleted,
+  syncInvoiceFromReport,
 } from './utils/storage';
 import { formatNumericUhid, isSamePersonPatient } from './utils/uhidHelper';
 import {
@@ -109,6 +110,18 @@ import { LeftNavPanel, NavModuleId } from './components/LeftNavPanel';
 import { MultiScreenTabs, WorkspaceScreenTab } from './components/MultiScreenTabs';
 import { FastActionToolbar } from './components/FastActionToolbar';
 import { SpellingAssistBar } from './components/SpellingAssistBar';
+import { SafeLazyBoundary } from './components/SafeLazyBoundary';
+import { QuickPayModal } from './components/QuickPayModal';
+import {
+  loadWorkspaceCardsLayout,
+  saveWorkspaceCardsLayout,
+  resetWorkspaceCardsLayout,
+  cloneWorkspaceCardsLayout,
+  areWorkspaceLayoutsEqual,
+  type WorkspaceCardConfig,
+  type WorkspaceCardId,
+  type WorkspaceCardsLayoutMap,
+} from './utils/workspaceCardLayout';
 import { useBarcodeScanner } from './hooks/useBarcodeScanner';
 import { formatPatientBarcode, getStoredBarcodeConfig } from './utils/barcodeEngine';
 
@@ -178,6 +191,10 @@ import {
   FlaskConical,
   ClipboardCheck,
   AlertTriangle,
+  Maximize2,
+  SlidersHorizontal,
+  IndianRupee,
+  Edit,
 } from 'lucide-react';
 
 interface PatientSessionData {
@@ -382,6 +399,97 @@ export default function App() {
   const [previewZoom, setPreviewZoom] = useState<number | 'fit'>('fit');
   const [isPreviewMinimized, setIsPreviewMinimized] = useState<boolean>(false);
   const [currentNavModule, setCurrentNavModule] = useState<NavModuleId>('new-report');
+  const [quickPayReport, setQuickPayReport] = useState<PatientLabReport | null>(null);
+
+  // Isolated inner workspace card layout editor (never alters outer shell, patient data, or other settings)
+  const [cardsLayout, setCardsLayout] = useState<WorkspaceCardsLayoutMap>(() =>
+    loadWorkspaceCardsLayout()
+  );
+  const [layoutEditMode, setLayoutEditMode] = useState<boolean>(false);
+  const [cardsLayoutSnapshot, setCardsLayoutSnapshot] =
+    useState<WorkspaceCardsLayoutMap | null>(null);
+  const [showLayoutSavePrompt, setShowLayoutSavePrompt] = useState<boolean>(false);
+
+  const handleToggleLayoutEditMode = () => {
+    if (!layoutEditMode) {
+      setCardsLayoutSnapshot(cloneWorkspaceCardsLayout(cardsLayout));
+      setLayoutEditMode(true);
+      return;
+    }
+    if (
+      cardsLayoutSnapshot &&
+      !areWorkspaceLayoutsEqual(cardsLayout, cardsLayoutSnapshot)
+    ) {
+      setShowLayoutSavePrompt(true);
+    } else {
+      setLayoutEditMode(false);
+      setCardsLayoutSnapshot(null);
+    }
+  };
+
+  const handleAdjustCard = (
+    cardId: WorkspaceCardId,
+    patch: Partial<WorkspaceCardConfig>
+  ) => {
+    setCardsLayout((prev) => ({
+      ...prev,
+      [cardId]: {
+        ...prev[cardId],
+        ...patch,
+      },
+    }));
+  };
+
+  const handleMoveCardOrder = (
+    cardId: WorkspaceCardId,
+    direction: 'up' | 'down'
+  ) => {
+    setCardsLayout((prev) => {
+      const currentOrder = prev[cardId].order;
+      const nextOrder = Math.max(0, Math.min(10, currentOrder + (direction === 'up' ? -1 : 1)));
+      return {
+        ...prev,
+        [cardId]: {
+          ...prev[cardId],
+          order: nextOrder,
+        },
+      };
+    });
+  };
+
+  const handleConfirmSaveCardLayout = () => {
+    saveWorkspaceCardsLayout(cardsLayout);
+    setShowLayoutSavePrompt(false);
+    setLayoutEditMode(false);
+    setCardsLayoutSnapshot(null);
+    showToast(
+      language === 'mr'
+        ? '✅ चौकटींचा आकार व जागा सेव्ह झाली!'
+        : '✅ Card layout saved!'
+    );
+  };
+
+  const handleCancelCardLayout = () => {
+    if (cardsLayoutSnapshot) {
+      setCardsLayout(cloneWorkspaceCardsLayout(cardsLayoutSnapshot));
+    }
+    setShowLayoutSavePrompt(false);
+    setLayoutEditMode(false);
+    setCardsLayoutSnapshot(null);
+  };
+
+  const handleResetCardLayout = () => {
+    const def = resetWorkspaceCardsLayout();
+    setCardsLayout(def);
+    setShowLayoutSavePrompt(false);
+    setLayoutEditMode(false);
+    setCardsLayoutSnapshot(null);
+    showToast(
+      language === 'mr'
+        ? '↩ मूळ डिफॉल्ट लेआउट एका क्लिकमध्ये परत आले!'
+        : '↩ Default card layout restored!'
+    );
+  };
 
   const isMr = language === 'mr';
 
@@ -2615,6 +2723,12 @@ export default function App() {
     try {
       const updatedReports = saveSingleReport(reportToSave);
       setReports(updatedReports);
+      // Sync linked invoice immediately so adding/removing tests or editing never leaves stale/double bills
+      try {
+        syncInvoiceFromReport(reportToSave);
+      } catch (invSyncErr) {
+        console.warn('Invoice sync warning after save:', invSyncErr);
+      }
       if (bumpedIdNotice) {
         setPatient((prev) => ({ ...prev, patientId: finalPid, uhid: finalUhid }));
       }
@@ -3235,6 +3349,31 @@ export default function App() {
               </button>
               <button
                 type="button"
+                onClick={handleToggleLayoutEditMode}
+                className={`pl-btn-tactile min-h-[36px] md:min-h-[34px] flex items-center justify-center gap-1 px-2 py-1 border rounded-lg text-[11px] sm:text-xs font-extrabold cursor-pointer whitespace-nowrap ${
+                  layoutEditMode
+                    ? 'bg-[#FEF3C7] text-[#92400E] border-[#D97706]'
+                    : 'bg-white hover:bg-[#F1F5F9] text-[#475569] border-[#94A3B8]'
+                }`}
+                title={
+                  isMr
+                    ? 'फक्त आतल्या चौकटींचा आकार व जागा बदला (डेटा सुरक्षित राहील)'
+                    : 'Resize or adjust inner workspace cards (no data deleted)'
+                }
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">
+                  {layoutEditMode
+                    ? isMr
+                      ? 'पूर्ण झाले'
+                      : 'Done'
+                    : isMr
+                      ? 'लेआउट एडिट'
+                      : 'Edit Cards'}
+                </span>
+              </button>
+              <button
+                type="button"
                 onClick={handleOpenPrintReport}
                 className="pl-btn-tactile min-h-[36px] md:min-h-[34px] flex items-center justify-center gap-1.5 px-2 sm:px-3 py-1 bg-[#334155] hover:bg-[#1E293B] text-white border border-[#0F172A] rounded-lg text-[11px] sm:text-xs font-extrabold cursor-pointer whitespace-nowrap"
                 title="F9"
@@ -3281,6 +3420,10 @@ export default function App() {
                   compactProMode={true}
                   onNewPatientClick={handleStartNewPatientScreen}
                   onAdvanceStage={() => document.getElementById('quick-test-search-input')?.focus()}
+                  layoutEditMode={layoutEditMode}
+                  cardsLayout={cardsLayout}
+                  onAdjustCard={handleAdjustCard}
+                  onToggleCardEditMode={handleToggleLayoutEditMode}
                 />
 
                 {/* Today's Recent Patients Quick Recall */}
@@ -3300,7 +3443,7 @@ export default function App() {
                     </div>
                     <div className="divide-y divide-[#E9EEF2]">
                       {recentTodayReports.slice(0, 3).map((rep) => (
-                        <div key={rep.id} className="py-1 flex items-center justify-between gap-2 text-xs">
+                        <div key={rep.id} className="py-1 flex flex-wrap items-center justify-between gap-1.5 text-xs">
                           <button
                             type="button"
                             onClick={() => handleEditReportFromHistory(rep)}
@@ -3311,7 +3454,7 @@ export default function App() {
                               #{rep.patient.patientId} · {rep.patient.fullName}
                             </div>
                           </button>
-                          <div className="flex items-center gap-1.5 shrink-0">
+                          <div className="flex items-center gap-1 shrink-0">
                             <span className="text-[11px] text-[#4B5563]">
                               {rep.results.length}t ·{' '}
                               {rep.billing.paymentStatus === 'Paid' ? (isMr ? 'जमा' : 'Paid') : isMr ? 'बाकी' : 'Due'}
@@ -3319,6 +3462,24 @@ export default function App() {
                             <span className="font-mono font-bold text-[#17324D] tabular-nums">
                               ₹{rep.billing.netPatientPayable}
                             </span>
+                            <button
+                              type="button"
+                              onClick={() => handleEditReportFromHistory(rep)}
+                              title={isMr ? 'एडिट करा' : 'Edit'}
+                              className="px-1.5 py-0.5 rounded bg-[#FEF3C7] hover:bg-amber-200 text-[#92400E] border border-[#F59E0B]/60 font-extrabold text-[11px] flex items-center gap-0.5 cursor-pointer"
+                            >
+                              <Edit className="w-2.5 h-2.5" />
+                              <span>{isMr ? 'एडिट' : 'Edit'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setQuickPayReport(rep)}
+                              title={isMr ? 'झटपट पैसे जमा करा' : 'Quick Pay'}
+                              className="px-1.5 py-0.5 rounded bg-[#E6F4F1] hover:bg-[#CCFBF1] text-[#0F766E] border border-[#0F766E]/40 font-extrabold text-[11px] flex items-center gap-0.5 cursor-pointer"
+                            >
+                              <IndianRupee className="w-2.5 h-2.5" />
+                              <span>{isMr ? 'जमा' : 'Pay'}</span>
+                            </button>
                             <button
                               type="button"
                               onClick={() => handleSelectReportFromHistory(rep, 'report')}
@@ -3361,31 +3522,38 @@ export default function App() {
               </div>
 
               {/* Right Column: Top Easy Test & Package Selection + Bottom Billing & Payment (Automatically fills remaining screen width) */}
-              <div className="w-full lg:flex-1 space-y-2 min-w-0 lg:pl-1">
-                <PatientForm
-                  patient={patient}
-                  setPatient={setPatient}
-                  availableTests={testMasters}
-                  selectedTestIds={results.map((r) => r.testId)}
-                  selectedResults={results}
-                  onAddTests={handleAddTests}
-                  onApplyProfile={handleApplyProfile}
-                  onSaveCustomProfile={handleSaveCustomProfile}
-                  onDeleteProfile={handleDeleteProfile}
-                  onDeleteTest={handleDeleteTest}
-                  language={language}
-                  savedReports={reports}
-                  profiles={profiles}
-                  doctorNames={activeDoctorNames}
-                  onDoctorsChange={() => setDoctorProfiles(getStoredDoctorProfiles())}
-                  onSelectReportFromHistory={handleSelectReportFromHistory}
-                  renderMode="tests-only"
-                  registrationLayout={effectiveLayouts.registration}
-                  testSelectionLayout="dual"
-                  useShortTestNames={settings.useShortTestNames !== false}
-                  compactProMode={true}
-                  onAdvanceStage={handleProAdvanceToResults}
-                />
+              <div className="w-full lg:flex-1 flex flex-col gap-2 min-w-0 lg:pl-1">
+                <div style={{ order: Math.min(cardsLayout.profiles.order, cardsLayout.singleTests.order) }}>
+                  <PatientForm
+                    patient={patient}
+                    setPatient={setPatient}
+                    availableTests={testMasters}
+                    selectedTestIds={results.map((r) => r.testId)}
+                    selectedResults={results}
+                    onAddTests={handleAddTests}
+                    onApplyProfile={handleApplyProfile}
+                    onSaveCustomProfile={handleSaveCustomProfile}
+                    onDeleteProfile={handleDeleteProfile}
+                    onDeleteTest={handleDeleteTest}
+                    language={language}
+                    savedReports={reports}
+                    profiles={profiles}
+                    doctorNames={activeDoctorNames}
+                    onDoctorsChange={() => setDoctorProfiles(getStoredDoctorProfiles())}
+                    onSelectReportFromHistory={handleSelectReportFromHistory}
+                    renderMode="tests-only"
+                    registrationLayout={effectiveLayouts.registration}
+                    testSelectionLayout="dual"
+                    useShortTestNames={settings.useShortTestNames !== false}
+                    compactProMode={true}
+                    onAdvanceStage={handleProAdvanceToResults}
+                    layoutEditMode={layoutEditMode}
+                    cardsLayout={cardsLayout}
+                    onAdjustCard={handleAdjustCard}
+                    onMoveCardOrder={handleMoveCardOrder}
+                    onToggleCardEditMode={handleToggleLayoutEditMode}
+                  />
+                </div>
 
                 <BillingCalculator
                   billing={billing}
@@ -3401,6 +3569,11 @@ export default function App() {
                   useShortTestNames={settings.useShortTestNames !== false}
                   compactLayout={true}
                   gstRate={activeGstRate}
+                  layoutEditMode={layoutEditMode}
+                  cardsLayout={cardsLayout}
+                  onAdjustCard={handleAdjustCard}
+                  onMoveCardOrder={handleMoveCardOrder}
+                  onToggleCardEditMode={handleToggleLayoutEditMode}
                 />
               </div>
             </div>
@@ -4310,24 +4483,33 @@ export default function App() {
               )}
 
               {printView === 'invoice' && reportToPrint && (
-                <Suspense fallback={<div className="p-8 text-center text-sm font-bold text-slate-600">{isMr ? 'बिल प्रिव्ह्यू लोड होत आहे...' : 'Loading bill preview...'}</div>}>
-                  <PrintableInvoice
-                    report={reportToPrint}
-                    settings={effectiveSettings}
-                    onBack={() => {
-                      setAutoPrintPending(false);
-                      setPrintView(null);
-                    }}
-                    onGoToEntryBilling={handleGoToEntryBillingFromPrint}
-                    onInvoiceUpdated={handleSyncReportsAfterInvoiceMutation}
-                    onSelectBillReport={(rep, target) =>
-                      handleSelectReportFromHistory(rep, target || 'invoice')
-                    }
-                    language={language}
-                    autoTriggerPrint={autoPrintPending}
-                    onAutoTriggerPrintConsumed={() => setAutoPrintPending(false)}
-                  />
-                </Suspense>
+                <SafeLazyBoundary
+                  language={language}
+                  label={isMr ? 'बिल प्रिंट पेज' : 'Bill print page'}
+                  onBack={() => {
+                    setAutoPrintPending(false);
+                    setPrintView(null);
+                  }}
+                >
+                  <Suspense fallback={<div className="p-8 text-center text-sm font-bold text-slate-600">{isMr ? 'बिल प्रिव्ह्यू लोड होत आहे...' : 'Loading bill preview...'}</div>}>
+                    <PrintableInvoice
+                      report={reportToPrint}
+                      settings={effectiveSettings}
+                      onBack={() => {
+                        setAutoPrintPending(false);
+                        setPrintView(null);
+                      }}
+                      onGoToEntryBilling={handleGoToEntryBillingFromPrint}
+                      onInvoiceUpdated={handleSyncReportsAfterInvoiceMutation}
+                      onSelectBillReport={(rep, target) =>
+                        handleSelectReportFromHistory(rep, target || 'invoice')
+                      }
+                      language={language}
+                      autoTriggerPrint={autoPrintPending}
+                      onAutoTriggerPrintConsumed={() => setAutoPrintPending(false)}
+                    />
+                  </Suspense>
+                </SafeLazyBoundary>
               )}
 
               {!printView && (
@@ -4422,15 +4604,15 @@ export default function App() {
                               : splitRatio === '40-60'
                                 ? 'xl:col-span-7'
                                 : 'xl:col-span-6'
-                          } sticky top-2 space-y-2 max-h-[calc(100vh-110px)] flex flex-col min-w-0`}
+                          } xl:sticky xl:top-[68px] space-y-1.5 xl:max-h-[calc(100vh-84px)] flex flex-col min-w-0`}
                         >
-                          <div className="pl-chrome-bar border-2 p-2 rounded-xl shadow-xs flex flex-wrap items-center justify-between gap-2 shrink-0">
-                            <div className="flex items-center gap-2">
-                              <Eye className="w-4 h-4 text-[#0F766E]" />
-                              <span className="text-xs font-extrabold text-[#152230]">
+                          <div className="pl-chrome-bar border-2 p-1.5 rounded-xl shadow-xs flex flex-wrap items-center justify-between gap-1.5 shrink-0">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <Eye className="w-3.5 h-3.5 text-[#0F766E] shrink-0" />
+                              <span className="text-xs font-extrabold text-[#152230] whitespace-nowrap">
                                 {isMr ? 'थेट प्रिव्ह्यू' : 'Live Preview'}
                               </span>
-                              <div className="hidden sm:flex items-center gap-1 ml-1 bg-[#E7ECF2] border border-[#7C8B9E] p-0.5 rounded-lg">
+                              <div className="hidden sm:flex items-center gap-0.5 ml-0.5 bg-[#E7ECF2] border border-[#7C8B9E] p-0.5 rounded-lg">
                                 {(
                                   [
                                     { id: '60-40', label: '40%' },
@@ -4442,7 +4624,7 @@ export default function App() {
                                     key={opt.id}
                                     type="button"
                                     onClick={() => setSplitRatio(opt.id)}
-                                    className={`pl-btn-tactile px-2 py-0.5 rounded text-[11px] font-extrabold cursor-pointer border ${
+                                    className={`pl-btn-tactile px-1.5 py-0.5 rounded text-[10px] font-extrabold cursor-pointer border ${
                                       splitRatio === opt.id
                                         ? 'bg-[#0F766E] text-white border-[#0A4F49]'
                                         : 'bg-white text-[#152230] border-[#94A3B8] hover:bg-[#F1F5F9]'
@@ -4454,9 +4636,9 @@ export default function App() {
                                 ))}
                               </div>
                             </div>
-                            <div className="flex items-center flex-wrap gap-1.5">
+                            <div className="flex items-center flex-wrap gap-1">
                               {splitRightMode === 'report' && (
-                                <div className="flex items-center gap-1 bg-[#E7ECF2] border border-[#7C8B9E] p-0.5 rounded-lg mr-1">
+                                <div className="flex items-center gap-0.5 bg-[#E7ECF2] border border-[#7C8B9E] p-0.5 rounded-lg">
                                   {(
                                     [
                                       { z: 'fit', label: 'Fit' },
@@ -4469,7 +4651,7 @@ export default function App() {
                                       key={String(item.z)}
                                       type="button"
                                       onClick={() => setPreviewZoom(item.z)}
-                                      className={`pl-btn-tactile px-2 py-0.5 rounded text-[11px] font-extrabold cursor-pointer border ${
+                                      className={`pl-btn-tactile px-1.5 py-0.5 rounded text-[10px] font-extrabold cursor-pointer border ${
                                         previewZoom === item.z
                                           ? 'bg-[#1D4ED8] text-white border-[#1E3A8A]'
                                           : 'bg-white text-[#152230] border-[#94A3B8] hover:bg-[#F1F5F9]'
@@ -4483,7 +4665,7 @@ export default function App() {
                               <button
                                 type="button"
                                 onClick={() => setSplitRightMode('report')}
-                                className={`pl-btn-tactile px-2.5 py-1 rounded-lg text-xs font-extrabold transition cursor-pointer border ${
+                                className={`pl-btn-tactile px-2 py-0.5 rounded-lg text-[11px] font-extrabold transition cursor-pointer border whitespace-nowrap ${
                                   splitRightMode === 'report'
                                     ? 'bg-[#1D4ED8] text-white border-[#1E3A8A] shadow-xs'
                                     : 'bg-white text-[#152230] border-[#64748B] hover:bg-[#F1F5F9]'
@@ -4494,7 +4676,7 @@ export default function App() {
                               <button
                                 type="button"
                                 onClick={() => setSplitRightMode('invoice')}
-                                className={`pl-btn-tactile px-2.5 py-1 rounded-lg text-xs font-extrabold transition cursor-pointer border ${
+                                className={`pl-btn-tactile px-2 py-0.5 rounded-lg text-[11px] font-extrabold transition cursor-pointer border whitespace-nowrap ${
                                   splitRightMode === 'invoice'
                                     ? 'bg-[#0F766E] text-white border-[#0A4F49] shadow-xs'
                                     : 'bg-white text-[#152230] border-[#64748B] hover:bg-[#F1F5F9]'
@@ -4504,9 +4686,21 @@ export default function App() {
                               </button>
                               <button
                                 type="button"
+                                onClick={() => {
+                                  setReportToPrint(currentReportObject);
+                                  setPrintView(splitRightMode);
+                                }}
+                                title={isMr ? 'पूर्ण स्क्रीनमध्ये पहा (Full Screen)' : 'Expand Full Screen'}
+                                className="pl-btn-tactile px-2 py-0.5 bg-[#EFF6FF] hover:bg-blue-100 text-[#1D4ED8] border border-[#93C5FD] rounded-lg transition cursor-pointer text-[11px] font-extrabold flex items-center gap-1 whitespace-nowrap"
+                              >
+                                <Maximize2 className="w-3 h-3" />
+                                <span>{isMr ? 'पूर्ण स्क्रीन' : 'Full'}</span>
+                              </button>
+                              <button
+                                type="button"
                                 onClick={() => setIsPreviewMinimized(true)}
                                 title={isMr ? 'प्रिव्ह्यू छोटे करा (Minimize)' : 'Minimize Preview'}
-                                className="pl-btn-tactile px-2.5 py-1 bg-white hover:bg-[#F1F5F9] text-[#152230] border border-[#64748B] rounded-lg transition cursor-pointer text-xs font-extrabold"
+                                className="pl-btn-tactile px-2 py-0.5 bg-white hover:bg-[#F1F5F9] text-[#152230] border border-[#64748B] rounded-lg transition cursor-pointer text-[11px] font-extrabold"
                               >
                                 _
                               </button>
@@ -4517,52 +4711,58 @@ export default function App() {
                                   setIsPreviewMinimized(false);
                                 }}
                                 title={isMr ? 'स्प्लिट स्क्रीन बंद करा' : 'Close Split View'}
-                                className="pl-btn-tactile px-2 py-1 bg-white hover:bg-red-50 text-[#991B1B] border border-[#DC2626]/60 rounded-lg transition cursor-pointer text-xs font-extrabold"
+                                className="pl-btn-tactile px-2 py-0.5 bg-white hover:bg-red-50 text-[#991B1B] border border-[#DC2626]/60 rounded-lg transition cursor-pointer text-[11px] font-extrabold"
                               >
                                 ✕
                               </button>
                             </div>
                           </div>
 
-                          <div className="flex-1 overflow-y-auto overflow-x-hidden rounded-xl border border-slate-300 bg-slate-200/70 p-2 shadow-inner">
-                            <Suspense fallback={<div className="p-6 text-center text-xs font-bold text-slate-600">{isMr ? 'प्रिव्ह्यू लोड होत आहे...' : 'Loading preview...'}</div>}>
-                              {splitRightMode === 'report' ? (
-                                <PrintableReport
-                                  report={currentReportObject}
-                                  settings={effectiveSettings}
-                                  testMasters={testMasters}
-                                  onBack={() => setIsSplitView(false)}
-                                  language={language}
-                                  onAuthorizeUnpaidRelease={handleAuthorizeUnpaidRelease}
-                                  onUpdateReportStatus={(newStatus, reason) =>
-                                    handleUpdateReportStatusForId(currentReportObject.id, newStatus, reason)
-                                  }
-                                  onUpdatePageShifts={(shifts) =>
-                                    handleUpdatePageShiftsForReport(currentReportObject.id, shifts)
-                                  }
-                                  onReorderReportResults={(next) =>
-                                    handleReorderReportResults(currentReportObject.id, next)
-                                  }
-                                  onUpdateSettings={handleSaveSettings}
-                                  onUpdateReportProfileInterpretation={(overrides) =>
-                                    handleUpdateReportProfileInterpretation(currentReportObject.id, overrides)
-                                  }
-                                  previewZoom={previewZoom}
-                                  isCompactSplitPreview={true}
-                                />
-                              ) : (
-                                <PrintableInvoice
-                                  report={currentReportObject}
-                                  settings={effectiveSettings}
-                                  onBack={() => setIsSplitView(false)}
-                                  onInvoiceUpdated={handleSyncReportsAfterInvoiceMutation}
-                                  onSelectBillReport={(rep, target) =>
-                                    handleSelectReportFromHistory(rep, target || 'invoice')
-                                  }
-                                  language={language}
-                                />
-                              )}
-                            </Suspense>
+                          <div className="flex-1 overflow-y-auto overflow-x-auto rounded-xl border border-slate-300 bg-slate-200/70 p-1.5 shadow-inner min-h-[380px]">
+                            <SafeLazyBoundary
+                              language={language}
+                              label={splitRightMode === 'invoice' ? (isMr ? 'बिल प्रिव्ह्यू' : 'Bill preview') : (isMr ? 'रिपोर्ट प्रिव्ह्यू' : 'Report preview')}
+                              onBack={() => setIsSplitView(false)}
+                            >
+                              <Suspense fallback={<div className="p-6 text-center text-xs font-bold text-slate-600">{isMr ? 'प्रिव्ह्यू लोड होत आहे...' : 'Loading preview...'}</div>}>
+                                {splitRightMode === 'report' ? (
+                                  <PrintableReport
+                                    report={currentReportObject}
+                                    settings={effectiveSettings}
+                                    testMasters={testMasters}
+                                    onBack={() => setIsSplitView(false)}
+                                    language={language}
+                                    onAuthorizeUnpaidRelease={handleAuthorizeUnpaidRelease}
+                                    onUpdateReportStatus={(newStatus, reason) =>
+                                      handleUpdateReportStatusForId(currentReportObject.id, newStatus, reason)
+                                    }
+                                    onUpdatePageShifts={(shifts) =>
+                                      handleUpdatePageShiftsForReport(currentReportObject.id, shifts)
+                                    }
+                                    onReorderReportResults={(next) =>
+                                      handleReorderReportResults(currentReportObject.id, next)
+                                    }
+                                    onUpdateSettings={handleSaveSettings}
+                                    onUpdateReportProfileInterpretation={(overrides) =>
+                                      handleUpdateReportProfileInterpretation(currentReportObject.id, overrides)
+                                    }
+                                    previewZoom={previewZoom}
+                                    isCompactSplitPreview={true}
+                                  />
+                                ) : (
+                                  <PrintableInvoice
+                                    report={currentReportObject}
+                                    settings={effectiveSettings}
+                                    onBack={() => setIsSplitView(false)}
+                                    onInvoiceUpdated={handleSyncReportsAfterInvoiceMutation}
+                                    onSelectBillReport={(rep, target) =>
+                                      handleSelectReportFromHistory(rep, target || 'invoice')
+                                    }
+                                    language={language}
+                                  />
+                                )}
+                              </Suspense>
+                            </SafeLazyBoundary>
                           </div>
                         </div>
                       </div>
@@ -4610,6 +4810,7 @@ export default function App() {
                         controlledStatusFilter={historyStatusFilter}
                         onStatusFilterChange={setHistoryStatusFilter}
                         settings={effectiveSettings}
+                        onPaymentUpdated={handleSyncReportsAfterInvoiceMutation}
                       />
                     </Suspense>
                   )}
@@ -5005,11 +5206,71 @@ export default function App() {
               setShowGlobalBillSearch(false);
               handleSelectReportFromHistory(rep, target);
             }}
+            onEditRecord={(rep) => {
+              setShowGlobalBillSearch(false);
+              handleEditReportFromHistory(rep);
+            }}
+            onPaymentUpdated={handleSyncReportsAfterInvoiceMutation}
             language={language}
             variant="modal"
             currentReportId={reportToPrint?.id || activeReportId}
           />
         </Suspense>
+      )}
+
+      {quickPayReport && (
+        <QuickPayModal
+          report={quickPayReport}
+          language={language}
+          onClose={() => setQuickPayReport(null)}
+          onPaymentSaved={handleSyncReportsAfterInvoiceMutation}
+        />
+      )}
+
+      {showLayoutSavePrompt && (
+        <div
+          onClick={() => setShowLayoutSavePrompt(false)}
+          className="no-print fixed inset-0 z-[80] bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white rounded-2xl max-w-md w-full border-2 border-amber-500 shadow-2xl p-5 space-y-4 text-[#152230]"
+          >
+            <div className="space-y-1">
+              <h3 className="text-base sm:text-lg font-extrabold">
+                {isMr ? 'चौकटींचे बदल सेव्ह करायचे का?' : 'Save Card Layout Changes?'}
+              </h3>
+              <p className="text-xs sm:text-sm text-[#475569] leading-relaxed">
+                {isMr
+                  ? 'तुम्ही फक्त आतल्या चौकटींचा आकार किंवा जागा बदलली आहे. कोणताही रुग्ण डेटा, बिल किंवा इतर सेटिंग डिलीट होणार नाही.'
+                  : 'Only inner card sizes/positions changed. No patient data, bills, or settings will be affected.'}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={handleResetCardLayout}
+                className="min-h-[38px] px-3 py-1.5 bg-amber-50 hover:bg-amber-100 text-[#92400E] border border-amber-400 rounded-xl text-xs font-extrabold cursor-pointer"
+              >
+                {isMr ? '↩ मूळ डिफॉल्ट (1-Click)' : '↩ Default Reset'}
+              </button>
+              <button
+                type="button"
+                onClick={handleCancelCardLayout}
+                className="min-h-[38px] px-3.5 py-1.5 bg-white hover:bg-slate-100 text-[#152230] border border-[#94A3B8] rounded-xl text-xs font-bold cursor-pointer"
+              >
+                {isMr ? 'रद्द करा' : 'Cancel'}
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmSaveCardLayout}
+                className="min-h-[38px] px-4 py-1.5 bg-[#0F766E] hover:bg-[#115E59] text-white rounded-xl text-xs font-extrabold cursor-pointer shadow-xs"
+              >
+                {isMr ? '✓ सेव्ह करा' : '✓ Save'}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {showBarcodeStudio && (

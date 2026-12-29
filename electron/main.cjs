@@ -388,13 +388,24 @@ function startRendererServer(preferredPort, retryCount = 0) {
       }
 
       if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+        // Never serve index.html for missing JS/CSS/font/image assets (causes broken lazy imports like PrintableInvoice)
+        const reqExt = path.extname(relPath).toLowerCase();
+        if (
+          relPath.startsWith('/assets/') ||
+          (reqExt && reqExt !== '.html')
+        ) {
+          res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+          return res.end('Asset not found');
+        }
         filePath = path.join(rendererDir, 'index.html');
       }
 
       const ext = path.extname(filePath).toLowerCase();
       res.writeHead(200, {
         'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
-        'Cache-Control': 'no-cache',
+        'Cache-Control': ext === '.html' || relPath === '/sw.js' || relPath === '/registerSW.js'
+          ? 'no-cache, no-store, must-revalidate'
+          : 'no-cache',
       });
       fs.createReadStream(filePath).pipe(res);
     });
@@ -444,7 +455,30 @@ function createWindow() {
     },
   });
 
-  mainWindow.loadURL(activeOrigin);
+  // After an auto-update on fixed loopback port 45821, clear ONLY stale serviceworker & cachestorage
+  // (NEVER touch localStorage, IndexedDB, cookies, or any patient/lab data!)
+  try {
+    const markerFile = path.join(app.getPath('userData'), 'last-renderer-version.txt');
+    const curVer = app.getVersion();
+    const prevVer = fs.existsSync(markerFile) ? fs.readFileSync(markerFile, 'utf8').trim() : '';
+    if (prevVer !== curVer) {
+      const ses = mainWindow.webContents.session;
+      ses
+        .clearStorageData({ storages: ['serviceworkers', 'cachestorage'] })
+        .then(() => ses.clearCache())
+        .catch(() => {})
+        .finally(() => {
+          try { fs.writeFileSync(markerFile, curVer, 'utf8'); } catch {}
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.loadURL(activeOrigin);
+          }
+        });
+    } else {
+      mainWindow.loadURL(activeOrigin);
+    }
+  } catch {
+    mainWindow.loadURL(activeOrigin);
+  }
 
   // Open safe print dialogs cleanly via Chromium native desktop print pipeline
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));

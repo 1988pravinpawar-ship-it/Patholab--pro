@@ -27,6 +27,13 @@ import {
   Eye,
   EyeOff,
 } from 'lucide-react';
+import { WorkspaceCardControls } from './WorkspaceCardControls';
+import {
+  getCardStyleFromLayout,
+  type WorkspaceCardConfig,
+  type WorkspaceCardId,
+  type WorkspaceCardsLayoutMap,
+} from '../utils/workspaceCardLayout';
 
 interface BillingCalculatorProps {
   billing: BillingDetails;
@@ -42,6 +49,11 @@ interface BillingCalculatorProps {
   useShortTestNames?: boolean;
   compactLayout?: boolean;
   gstRate?: number;
+  layoutEditMode?: boolean;
+  cardsLayout?: WorkspaceCardsLayoutMap;
+  onAdjustCard?: (cardId: WorkspaceCardId, patch: Partial<WorkspaceCardConfig>) => void;
+  onMoveCardOrder?: (cardId: WorkspaceCardId, direction: 'up' | 'down') => void;
+  onToggleCardEditMode?: () => void;
 }
 
 export const BillingCalculator: React.FC<BillingCalculatorProps> = ({
@@ -57,6 +69,11 @@ export const BillingCalculator: React.FC<BillingCalculatorProps> = ({
   useShortTestNames = true,
   compactLayout = false,
   gstRate = 0,
+  layoutEditMode = false,
+  cardsLayout,
+  onAdjustCard,
+  onMoveCardOrder,
+  onToggleCardEditMode,
 }) => {
   const isMr = language === 'mr';
   const [showAdvancedDrawer, setShowAdvancedDrawer] = useState(
@@ -220,7 +237,11 @@ export const BillingCalculator: React.FC<BillingCalculatorProps> = ({
 
   return (
     <div
-      className={`bg-[#EBF4F2] rounded-2xl shadow-sm border-2 border-[#5D8E88] text-base text-[#152230] ${
+      style={{
+        ...getCardStyleFromLayout(cardsLayout?.billingPayment),
+        order: cardsLayout?.billingPayment?.order ?? 3,
+      }}
+      className={`bg-[#EBF4F2] rounded-2xl shadow-sm border-2 ${layoutEditMode ? 'border-amber-500 border-dashed ring-2 ring-amber-200/70' : 'border-[#5D8E88]'} text-base text-[#152230] ${
         compactLayout ? 'p-2.5 space-y-2' : 'p-4 sm:p-5 space-y-3.5'
       }`}
     >
@@ -230,12 +251,12 @@ export const BillingCalculator: React.FC<BillingCalculatorProps> = ({
           compactLayout ? 'px-2.5 py-1.5 gap-2' : 'px-3.5 py-2.5 gap-3'
         }`}
       >
-        <div className="flex items-center gap-2 shrink-0">
-          <div className={`${compactLayout ? 'p-1.5' : 'p-2'} bg-white text-[#0F766E] rounded-lg border-2 border-[#0F766E]/40 shadow-2xs`}>
+        <div className="flex flex-wrap items-center gap-2 min-w-0">
+          <div className={`${compactLayout ? 'p-1.5' : 'p-2'} bg-white text-[#0F766E] rounded-lg border-2 border-[#0F766E]/40 shadow-2xs shrink-0`}>
             <Calculator className={compactLayout ? 'w-4 h-4' : 'w-5 h-5'} />
           </div>
-          <div>
-            <h2 className={`font-black text-[#152230] leading-tight ${compactLayout ? 'text-sm sm:text-base' : 'text-lg sm:text-xl'}`}>
+          <div className="min-w-0">
+            <h2 className={`font-black text-[#152230] leading-tight truncate ${compactLayout ? 'text-sm sm:text-base' : 'text-lg sm:text-xl'}`}>
               {compactLayout
                 ? isMr
                   ? 'बिलिंग आणि पेमेंट'
@@ -252,6 +273,17 @@ export const BillingCalculator: React.FC<BillingCalculatorProps> = ({
               </p>
             )}
           </div>
+          <WorkspaceCardControls
+            cardId="billingPayment"
+            config={cardsLayout?.billingPayment}
+            editMode={layoutEditMode}
+            language={language}
+            allowMoveColumn={false}
+            allowReorder={true}
+            onAdjust={onAdjustCard}
+            onMoveOrder={onMoveCardOrder}
+            onToggleEditMode={onToggleCardEditMode}
+          />
         </div>
 
         {/* High Contrast Financial Summary Boxes */}

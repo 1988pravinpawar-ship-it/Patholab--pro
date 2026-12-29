@@ -890,10 +890,16 @@ export async function generateWordReportDocx(
           otherPg.profiles.some((p) => p.category === grp.category)
       );
       if (isLastPageForCat) {
+        const allCatTests = resolvedPages.flatMap((otherPg) =>
+          otherPg.profiles
+            .filter((p) => p.category === grp.category)
+            .flatMap((p) => p.tests)
+        );
         const interp = resolveProfileInterpretation(
           grp.category,
           settings,
-          report.profileInterpretationOverrides
+          report.profileInterpretationOverrides,
+          allCatTests
         );
         const combineThisPage = isPageInterpretationsCombined(
           pg.pageNumber,
@@ -996,13 +1002,19 @@ export async function generateWordReportDocx(
                 otherPg.profiles.some((p) => p.category === grp.category)
             )
         )
-        .map((grp) =>
-          resolveProfileInterpretation(
+        .map((grp) => {
+          const allCatTests = resolvedPages.flatMap((otherPg) =>
+            otherPg.profiles
+              .filter((p) => p.category === grp.category)
+              .flatMap((p) => p.tests)
+          );
+          return resolveProfileInterpretation(
             grp.category,
             settings,
-            report.profileInterpretationOverrides
-          )
-        )
+            report.profileInterpretationOverrides,
+            allCatTests
+          );
+        })
         .filter((it) => {
           if (!it.enabled || !it.text.trim() || seenKeys.has(it.key)) return false;
           seenKeys.add(it.key);

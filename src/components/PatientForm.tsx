@@ -42,6 +42,44 @@ import {
   matchProfileSearch,
 } from '../utils/shortcutCategories';
 import { ShortcutCategoryModal } from './ShortcutCategoryModal';
+import { BILIRUBIN_PANEL_IDS } from '../utils/cbcOrder';
+import { WorkspaceCardControls } from './WorkspaceCardControls';
+import {
+  getCardStyleFromLayout,
+  type WorkspaceCardConfig,
+  type WorkspaceCardId,
+  type WorkspaceCardsLayoutMap,
+} from '../utils/workspaceCardLayout';
+
+const BILI_UNIFIED_IDS = new Set<string>([
+  'lft-tbili',
+  'lft-dbili',
+  'lft-ibili',
+  'lft-total-bili',
+  'lft-direct-bili',
+]);
+
+function isBilirubinSubId(id: string): boolean {
+  return BILI_UNIFIED_IDS.has(String(id || '').toLowerCase());
+}
+
+function matchesUnifiedBilirubinQuery(query: string): boolean {
+  const q = query.trim().toLowerCase();
+  if (!q) return false;
+  return (
+    'bilirubin'.includes(q) ||
+    'bili'.includes(q) ||
+    'total bilirubin'.includes(q) ||
+    'direct bilirubin'.includes(q) ||
+    'indirect bilirubin'.includes(q) ||
+    't.bili'.includes(q) ||
+    'd.bili'.includes(q) ||
+    'i.bili'.includes(q) ||
+    'jaundice'.includes(q) ||
+    'कावीळ'.includes(q) ||
+    'बिलीरुबिन'.includes(q)
+  );
+}
 
 interface PatientFormProps {
   patient: PatientInfo;
@@ -67,6 +105,11 @@ interface PatientFormProps {
   useShortTestNames?: boolean;
   compactProMode?: boolean;
   onNewPatientClick?: () => void;
+  layoutEditMode?: boolean;
+  cardsLayout?: WorkspaceCardsLayoutMap;
+  onAdjustCard?: (cardId: WorkspaceCardId, patch: Partial<WorkspaceCardConfig>) => void;
+  onMoveCardOrder?: (cardId: WorkspaceCardId, direction: 'up' | 'down') => void;
+  onToggleCardEditMode?: () => void;
 }
 
 export const PatientForm: React.FC<PatientFormProps> = ({
@@ -93,6 +136,11 @@ export const PatientForm: React.FC<PatientFormProps> = ({
   useShortTestNames = true,
   compactProMode = false,
   onNewPatientClick,
+  layoutEditMode = false,
+  cardsLayout,
+  onAdjustCard,
+  onMoveCardOrder,
+  onToggleCardEditMode,
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<ShortcutCategoryId>('all');
@@ -476,14 +524,38 @@ export const PatientForm: React.FC<PatientFormProps> = ({
     return legacySingleExactMatchId === prof.id;
   };
 
+  const bilirubinHeadTest = useMemo(
+    () =>
+      availableTests.find((t) => t.id === 'lft-tbili') ||
+      availableTests.find((t) => t.id === 'lft-total-bili') ||
+      null,
+    [availableTests]
+  );
+
   const filteredTests = useMemo(() => {
     if (categoryFilter === 'profiles') return [];
-    return availableTests.filter((test) => {
-      const matchesSearch = matchesTestSearch(test, searchTerm);
-      const matchesShortcut = !allowedShortcutIds || allowedShortcutIds.has(test.id);
-      return matchesSearch && matchesShortcut;
-    });
-  }, [availableTests, searchTerm, categoryFilter, allowedShortcutIds]);
+    const seenUnifiedBili = new Set<string>();
+    const out: TestParameter[] = [];
+    for (const test of availableTests) {
+      const isBili = isBilirubinSubId(test.id);
+      const matchesShortcut = !allowedShortcutIds || allowedShortcutIds.has(test.id) || (isBili && BILIRUBIN_PANEL_IDS.some((bid) => allowedShortcutIds.has(bid)));
+      if (!matchesShortcut) continue;
+      if (isBili) {
+        const matches = matchesTestSearch(test, searchTerm) || matchesUnifiedBilirubinQuery(searchTerm);
+        if (!matches) continue;
+        if (!seenUnifiedBili.has('unified-bili')) {
+          seenUnifiedBili.add('unified-bili');
+          const head = bilirubinHeadTest || test;
+          out.push(head);
+        }
+        continue;
+      }
+      if (matchesTestSearch(test, searchTerm)) {
+        out.push(test);
+      }
+    }
+    return out;
+  }, [availableTests, searchTerm, categoryFilter, allowedShortcutIds, bilirubinHeadTest]);
 
   const handleApplyCustomProfile = (e: React.FormEvent) => {
     e.preventDefault();
@@ -530,31 +602,66 @@ export const PatientForm: React.FC<PatientFormProps> = ({
               testIds: prof.testIds,
             }));
 
-    const testHits =
-      selectionCatalogFilter === 'packages'
-        ? []
-        : availableTests
-            .filter((t) => matchesTestSearch(t, q))
-            .sort((a, b) => {
-              const aDisp = getDisplayTestName(a.id, a.name, true).toLowerCase();
-              const bDisp = getDisplayTestName(b.id, b.name, true).toLowerCase();
-              const aPrefix = aDisp.startsWith(q) || a.name.toLowerCase().startsWith(q) ? 0 : 1;
-              const bPrefix = bDisp.startsWith(q) || b.name.toLowerCase().startsWith(q) ? 0 : 1;
-              return aPrefix - bPrefix;
-            })
-            .slice(0, 8)
-            .map((t) => ({
-              kind: 'test' as const,
-              id: t.id,
-              number: undefined as number | undefined,
-              label: useShortTestNames ? getDisplayTestName(t.id, t.name, true) : isMr ? t.marathiName : t.name,
-              sub: t.category,
-              fee: t.defaultFee,
-              testIds: [t.id],
-            }));
+    const testHits = (() => {
+      if (selectionCatalogFilter === 'packages') return [];
+      let addedUnifiedBili = false;
+      const list: Array<{
+        kind: 'test';
+        id: string;
+        number: undefined;
+        label: string;
+        sub: string;
+        fee: number;
+        testIds: string[];
+      }> = [];
+      const sorted = availableTests
+        .filter(
+          (t) =>
+            matchesTestSearch(t, q) ||
+            (isBilirubinSubId(t.id) && matchesUnifiedBilirubinQuery(q))
+        )
+        .sort((a, b) => {
+          const aDisp = getDisplayTestName(a.id, a.name, true).toLowerCase();
+          const bDisp = getDisplayTestName(b.id, b.name, true).toLowerCase();
+          const aPrefix = aDisp.startsWith(q) || a.name.toLowerCase().startsWith(q) ? 0 : 1;
+          const bPrefix = bDisp.startsWith(q) || b.name.toLowerCase().startsWith(q) ? 0 : 1;
+          return aPrefix - bPrefix;
+        });
+
+      for (const t of sorted) {
+        if (isBilirubinSubId(t.id)) {
+          if (addedUnifiedBili) continue;
+          addedUnifiedBili = true;
+          const head = bilirubinHeadTest || t;
+          list.push({
+            kind: 'test' as const,
+            id: head.id,
+            number: undefined,
+            label: isMr
+              ? 'बिलीरुबिन (Total / Direct / Indirect)'
+              : 'Bilirubin (Total / Direct / Indirect)',
+            sub: `${head.category} • 3 sub-tests (only Total charged)`,
+            fee: head.defaultFee,
+            testIds: [head.id],
+          });
+        } else {
+          list.push({
+            kind: 'test' as const,
+            id: t.id,
+            number: undefined,
+            label: useShortTestNames ? getDisplayTestName(t.id, t.name, true) : isMr ? t.marathiName : t.name,
+            sub: t.category,
+            fee: t.defaultFee,
+            testIds: [t.id],
+          });
+        }
+        if (list.length >= 8) break;
+      }
+      return list;
+    })();
 
     return [...profileHits, ...testHits];
-  }, [searchTerm, numberedProfiles, availableTests, isMr, useShortTestNames, selectionCatalogFilter]);
+  }, [searchTerm, numberedProfiles, availableTests, isMr, useShortTestNames, selectionCatalogFilter, bilirubinHeadTest]);
 
   const selectedTestObjects = useMemo(() => {
     const byId = new Map(availableTests.map((t) => [t.id, t]));
@@ -572,16 +679,18 @@ export const PatientForm: React.FC<PatientFormProps> = ({
   };
 
   const handleFieldKeyNav = (e: React.KeyboardEvent, nextId: string, prevId?: string) => {
-    if (e.key === 'Enter' || e.key === 'ArrowDown') {
+    if ((e.key === 'Enter' && e.shiftKey) || e.key === 'ArrowUp') {
+      if (prevId) {
+        e.preventDefault();
+        focusFieldById(prevId);
+      }
+    } else if (e.key === 'Enter' || e.key === 'ArrowDown') {
       e.preventDefault();
       if (nextId === 'ADVANCE_STAGE') {
         onAdvanceStage?.();
       } else {
         focusFieldById(nextId);
       }
-    } else if (e.key === 'ArrowUp' && prevId) {
-      e.preventDefault();
-      focusFieldById(prevId);
     }
   };
 
@@ -599,13 +708,16 @@ export const PatientForm: React.FC<PatientFormProps> = ({
     >
       {/* Section 1: Patient Information */}
       {showPatientSection && (
-        <div className={`bg-[#F8FAFC] rounded-xl border border-[#CBD5E1] ${compactProMode ? 'p-2' : 'p-3.5 sm:p-4'}`}>
+        <div
+          style={getCardStyleFromLayout(cardsLayout?.patientDetails)}
+          className={`bg-[#F8FAFC] rounded-xl border ${layoutEditMode ? 'border-amber-500 border-dashed ring-2 ring-amber-200/70' : 'border-[#CBD5E1]'} ${compactProMode ? 'p-2' : 'p-3.5 sm:p-4'}`}
+        >
           <div className={`flex flex-wrap items-center justify-between border-b border-[#D4DEE6] ${compactProMode ? 'gap-1.5 pb-1.5 mb-2' : 'gap-3 pb-3 mb-3'}`}>
-            <div className="flex items-center gap-2">
-              <div className={`${compactProMode ? 'p-1.5' : 'p-2'} bg-[#E6F4F1] text-[#0F766E] rounded-lg border border-[#0F766E]/25`}>
+            <div className="flex items-center gap-2 min-w-0">
+              <div className={`${compactProMode ? 'p-1.5' : 'p-2'} bg-[#E6F4F1] text-[#0F766E] rounded-lg border border-[#0F766E]/25 shrink-0`}>
                 <User className={compactProMode ? 'w-4 h-4' : 'w-5 h-5'} />
               </div>
-              <h2 className={`font-extrabold text-[#17324D] leading-tight ${compactProMode ? 'text-sm sm:text-base' : 'text-lg sm:text-xl'}`}>
+              <h2 className={`font-extrabold text-[#17324D] leading-tight truncate ${compactProMode ? 'text-sm sm:text-base' : 'text-lg sm:text-xl'}`}>
                 {compactProMode
                   ? isMr
                     ? 'रुग्ण तपशील'
@@ -617,6 +729,17 @@ export const PatientForm: React.FC<PatientFormProps> = ({
             </div>
 
             <div className={`flex flex-wrap items-center ${compactProMode ? 'gap-1.5' : 'gap-2.5'}`}>
+              <WorkspaceCardControls
+                cardId="patientDetails"
+                config={cardsLayout?.patientDetails}
+                editMode={layoutEditMode}
+                language={language}
+                allowMoveColumn={false}
+                allowReorder={false}
+                onAdjust={onAdjustCard}
+                onMoveOrder={onMoveCardOrder}
+                onToggleEditMode={onToggleCardEditMode}
+              />
               {/* Self Patient Quick Toggle */}
               <button
                 type="button"
@@ -1066,35 +1189,72 @@ export const PatientForm: React.FC<PatientFormProps> = ({
                 </div>
               )}
 
-              {/* Field 3: Gender — ALL 3 buttons directly Tab-reachable (Male -> Female -> Other -> Doctor) */}
+              {/* Field 3: Gender — ALL 3 buttons directly Tab/Arrow/Enter-reachable (Male -> Female -> Other -> Doctor) */}
               {(!isRegGuided || regGuidedStep === 1) && (
-                <div className={`${isRegDual ? 'sm:col-span-6' : isNarrowProCol ? 'sm:col-span-7' : 'sm:col-span-3'} ${isNarrowProCol ? 'space-y-1' : 'space-y-1.5'}`}>
+                <div className={`${isRegDual ? 'sm:col-span-6' : isNarrowProCol ? 'sm:col-span-12' : 'sm:col-span-3'} ${isNarrowProCol ? 'space-y-1' : 'space-y-1.5'} min-w-0`}>
                   <label className={`font-bold text-[#263746] block ${isNarrowProCol ? 'text-xs' : 'text-[15px] sm:text-base'}`}>
-                    {isNarrowProCol ? (isMr ? '३. लिंग (Gender)' : '3. Gender') : isMr ? '३. लिंग (Gender)' : '3. Gender'}
+                    {isMr ? '३. लिंग (Gender)' : '3. Gender'}
                   </label>
                   <div
+                    role="radiogroup"
+                    aria-label={isMr ? 'लिंग' : 'Gender'}
                     className={`grid grid-cols-3 gap-1 bg-[#E2E8F0] border border-[#CBD5E1] ${isNarrowProCol ? 'p-0.5 rounded-lg' : 'p-1 rounded-xl'}`}
                     onKeyDown={(e) => {
                       const opts: Array<'Male' | 'Female' | 'Other'> = ['Male', 'Female', 'Other'];
-                      const currIdx = opts.indexOf(patient.gender);
+                      const idMap: Record<'Male' | 'Female' | 'Other', string> = {
+                        Male: 'patient-gender-male',
+                        Female: 'patient-gender-female',
+                        Other: 'patient-gender-other',
+                      };
+                      const activeId = (document.activeElement as HTMLElement | null)?.id;
+                      const focusedOpt: 'Male' | 'Female' | 'Other' | null =
+                        activeId === 'patient-gender-male'
+                          ? 'Male'
+                          : activeId === 'patient-gender-female'
+                          ? 'Female'
+                          : activeId === 'patient-gender-other'
+                          ? 'Other'
+                          : null;
+                      const currIdx = focusedOpt ? opts.indexOf(focusedOpt) : opts.indexOf(patient.gender);
+
                       if (e.key === 'ArrowRight') {
                         e.preventDefault();
-                        setPatient((prev) => ({ ...prev, gender: opts[(currIdx + 1) % opts.length] }));
+                        const next = opts[(currIdx + 1) % opts.length];
+                        setPatient((prev) => ({ ...prev, gender: next }));
+                        focusFieldById(idMap[next]);
                       } else if (e.key === 'ArrowLeft') {
                         e.preventDefault();
-                        setPatient((prev) => ({ ...prev, gender: opts[(currIdx - 1 + opts.length) % opts.length] }));
+                        const prev = opts[(currIdx - 1 + opts.length) % opts.length];
+                        setPatient((p) => ({ ...p, gender: prev }));
+                        focusFieldById(idMap[prev]);
+                      } else if (e.key === 'ArrowUp' || (e.key === 'Enter' && e.shiftKey)) {
+                        e.preventDefault();
+                        focusFieldById('patient-age-input');
                       } else if (e.key === 'm' || e.key === 'M') {
                         e.preventDefault();
                         setPatient((prev) => ({ ...prev, gender: 'Male' }));
+                        focusFieldById(idMap.Male);
                       } else if (e.key === 'f' || e.key === 'F') {
                         e.preventDefault();
                         setPatient((prev) => ({ ...prev, gender: 'Female' }));
+                        focusFieldById(idMap.Female);
                       } else if (e.key === 'o' || e.key === 'O') {
                         e.preventDefault();
                         setPatient((prev) => ({ ...prev, gender: 'Other' }));
+                        focusFieldById(idMap.Other);
+                      } else if (e.key === ' ') {
+                        if (focusedOpt) {
+                          e.preventDefault();
+                          setPatient((prev) => ({ ...prev, gender: focusedOpt }));
+                        }
                       } else if (e.key === 'Enter') {
                         e.preventDefault();
-                        focusFieldById('patient-doctor-input');
+                        if (focusedOpt && patient.gender !== focusedOpt) {
+                          // First Enter selects the focused button cleanly instead of skipping!
+                          setPatient((prev) => ({ ...prev, gender: focusedOpt }));
+                        } else {
+                          focusFieldById('patient-doctor-input');
+                        }
                       }
                     }}
                   >
@@ -1107,10 +1267,12 @@ export const PatientForm: React.FC<PatientFormProps> = ({
                           key={g}
                           id={g === 'Male' ? 'patient-gender-male' : g === 'Female' ? 'patient-gender-female' : 'patient-gender-other'}
                           type="button"
+                          role="radio"
+                          aria-checked={isSelected}
                           tabIndex={0}
                           onClick={() => setPatient((prev) => ({ ...prev, gender: g }))}
                           title={fullName}
-                          className={`${isNarrowProCol ? 'min-h-[30px] py-0.5 px-1.5 text-xs rounded-md' : 'min-h-[38px] py-1.5 px-2 text-sm sm:text-base rounded-lg'} font-bold transition cursor-pointer text-center focus:outline-none focus:ring-2 focus:ring-[#1D4ED8] focus:ring-offset-1 ${
+                          className={`${isNarrowProCol ? 'min-h-[30px] py-0.5 px-1 text-[11px] sm:text-xs rounded-md' : 'min-h-[38px] py-1.5 px-1.5 text-xs sm:text-sm rounded-lg'} font-bold transition cursor-pointer text-center whitespace-nowrap min-w-0 focus:outline-none focus:ring-2 focus:ring-[#1D4ED8] focus:ring-offset-1 ${
                             isSelected ? 'bg-[#17324D] text-white shadow-xs' : 'text-[#263746] hover:bg-white'
                           }`}
                         >
@@ -1690,7 +1852,7 @@ export const PatientForm: React.FC<PatientFormProps> = ({
       {/* Section 2 & 3: Test Selection (Compact / Dual / Guided) */}
       {showTestsSection && (
         <div className={isTestDual ? `grid grid-cols-1 2xl:grid-cols-12 ${compactProMode ? 'gap-2.5' : 'gap-4'} items-start` : 'space-y-4'}>
-          <div className={`${isTestDual ? `2xl:col-span-8 min-w-0 ${compactProMode ? 'space-y-2' : 'space-y-3.5'}` : 'space-y-3.5 min-w-0'}`}>
+          <div className={`${isTestDual ? `2xl:col-span-8 min-w-0 flex flex-col ${compactProMode ? 'gap-2' : 'gap-3.5'}` : 'flex flex-col gap-3.5 min-w-0'}`}>
             {isTestGuided && (
               <div className="flex flex-wrap items-center justify-between gap-2 bg-[#F8FAFC] p-2.5 rounded-xl border border-[#CBD5E1]">
                 <div className="flex flex-wrap items-center gap-2 text-sm sm:text-base font-bold">
@@ -1740,7 +1902,13 @@ export const PatientForm: React.FC<PatientFormProps> = ({
 
             {/* 1-Click Profiles Ribbon */}
             {(!isTestGuided || testGuidedStep === 1) && selectionCatalogFilter !== 'tests' && (
-              <div className={`bg-[#F8FAFC] rounded-xl border border-[#CBD5E1] ${compactProMode ? 'p-1.5 space-y-1' : 'p-3.5 space-y-2.5'}`}>
+              <div
+                style={{
+                  ...getCardStyleFromLayout(cardsLayout?.profiles),
+                  order: cardsLayout?.profiles?.order ?? 0,
+                }}
+                className={`bg-[#F8FAFC] rounded-xl border ${layoutEditMode ? 'border-amber-500 border-dashed ring-2 ring-amber-200/70' : 'border-[#CBD5E1]'} ${compactProMode ? 'p-1.5 space-y-1' : 'p-3.5 space-y-2.5'}`}
+              >
                 <div className="flex flex-wrap items-center justify-between gap-1.5">
                   <div className="flex items-center gap-1.5">
                     <Sparkles className="w-3.5 h-3.5 text-[#92400E]" />
@@ -1748,15 +1916,28 @@ export const PatientForm: React.FC<PatientFormProps> = ({
                       {isMr ? '१-क्लिक प्रोफाईल्स:' : '1-Click Profiles:'}
                     </span>
                   </div>
-                  <button
-                    type="button"
-                    tabIndex={-1}
-                    onClick={() => setShowCustomProfileModal(true)}
-                    className={`${compactProMode ? 'min-h-[26px] px-2 py-0.5 text-[11px] rounded-lg' : 'min-h-[36px] px-3 py-1 text-xs sm:text-sm rounded-xl'} flex items-center gap-1 bg-[#17324D] hover:bg-[#102438] text-white font-bold shadow-2xs transition cursor-pointer`}
-                  >
-                    <Plus className="w-3 h-3 text-teal-300" />
-                    <span>{isMr ? 'स्वतःचे प्रोफाईल' : 'Custom'}</span>
-                  </button>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <WorkspaceCardControls
+                      cardId="profiles"
+                      config={cardsLayout?.profiles}
+                      editMode={layoutEditMode}
+                      language={language}
+                      allowMoveColumn={false}
+                      allowReorder={true}
+                      onAdjust={onAdjustCard}
+                      onMoveOrder={onMoveCardOrder}
+                      onToggleEditMode={onToggleCardEditMode}
+                    />
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      onClick={() => setShowCustomProfileModal(true)}
+                      className={`${compactProMode ? 'min-h-[26px] px-2 py-0.5 text-[11px] rounded-lg' : 'min-h-[36px] px-3 py-1 text-xs sm:text-sm rounded-xl'} flex items-center gap-1 bg-[#17324D] hover:bg-[#102438] text-white font-bold shadow-2xs transition cursor-pointer`}
+                    >
+                      <Plus className="w-3 h-3 text-teal-300" />
+                      <span>{isMr ? 'स्वतःचे प्रोफाईल' : 'Custom'}</span>
+                    </button>
+                  </div>
                 </div>
 
                 <div className={`flex flex-wrap items-center ${compactProMode ? 'gap-1.5 max-h-[144px] overflow-y-auto pr-0.5' : 'gap-2'}`}>
@@ -1844,12 +2025,29 @@ export const PatientForm: React.FC<PatientFormProps> = ({
 
             {/* Individual Test Selection + Search (F6) */}
             {(!isTestGuided || testGuidedStep === 2) && (
-              <div className={`bg-white rounded-xl border border-[#CBD5E1] ${compactProMode ? 'p-1.5 space-y-1.5' : 'p-3.5 space-y-3'}`}>
+              <div
+                style={{
+                  ...getCardStyleFromLayout(cardsLayout?.singleTests),
+                  order: cardsLayout?.singleTests?.order ?? 1,
+                }}
+                className={`bg-white rounded-xl border ${layoutEditMode ? 'border-amber-500 border-dashed ring-2 ring-amber-200/70' : 'border-[#CBD5E1]'} ${compactProMode ? 'p-1.5 space-y-1.5' : 'p-3.5 space-y-3'}`}
+              >
                 <div className="flex flex-wrap items-center justify-between gap-1.5">
                   <div className="flex items-center gap-1.5 flex-wrap">
                     <span className={`font-extrabold text-[#17324D] ${compactProMode ? 'text-xs' : 'text-base sm:text-lg'}`}>
                       {compactProMode ? (isMr ? 'चाचण्या:' : 'Tests:') : isMr ? 'चाचण्या व पॅकेज निवडा:' : 'Tests & Packages:'}
                     </span>
+                    <WorkspaceCardControls
+                      cardId="singleTests"
+                      config={cardsLayout?.singleTests}
+                      editMode={layoutEditMode}
+                      language={language}
+                      allowMoveColumn={false}
+                      allowReorder={true}
+                      onAdjust={onAdjustCard}
+                      onMoveOrder={onMoveCardOrder}
+                      onToggleEditMode={onToggleCardEditMode}
+                    />
 
                     {/* All | Packages | Individual Tests Segmented Mode */}
                     <div className="flex items-center gap-0.5 p-0.5 bg-[#F1F5F9] rounded-lg border border-[#CBD5E1]">
@@ -1911,9 +2109,12 @@ export const PatientForm: React.FC<PatientFormProps> = ({
                             e.preventDefault();
                             const hit = quickSearchMatches[activeTestMatchIdx] || quickSearchMatches[0];
                             if (hit) {
+                              const isBiliHit = hit.kind === 'test' && hit.testIds.some((id) => isBilirubinSubId(id));
                               const already =
                                 hit.kind === 'profile'
                                   ? isExactProfileSelected({ id: hit.id, testIds: hit.testIds })
+                                  : isBiliHit
+                                  ? BILIRUBIN_PANEL_IDS.every((id) => selectedTestIds.includes(id))
                                   : hit.testIds.every((id) => selectedTestIds.includes(id));
                               if (hit.kind === 'profile' && onApplyProfile) {
                                 const profObj = profiles.find((p) => p.id === hit.id);
@@ -1921,7 +2122,11 @@ export const PatientForm: React.FC<PatientFormProps> = ({
                                   onApplyProfile(profObj, already ? 'remove' : 'add');
                                 }
                               } else if (already) {
-                                onAddTests(selectedTestIds.filter((id) => !hit.testIds.includes(id)));
+                                onAddTests(
+                                  selectedTestIds.filter((id) =>
+                                    isBiliHit ? !isBilirubinSubId(id) : !hit.testIds.includes(id)
+                                  )
+                                );
                               } else {
                                 onAddTests(Array.from(new Set([...selectedTestIds, ...hit.testIds])));
                               }
@@ -1975,9 +2180,12 @@ export const PatientForm: React.FC<PatientFormProps> = ({
                           </button>
                         </div>
                         {quickSearchMatches.map((m, idx) => {
+                          const isBiliHit = m.kind === 'test' && m.testIds.some((id) => isBilirubinSubId(id));
                           const allAdded =
                             m.kind === 'profile'
                               ? isExactProfileSelected({ id: m.id, testIds: m.testIds })
+                              : isBiliHit
+                              ? BILIRUBIN_PANEL_IDS.every((id) => selectedTestIds.includes(id))
                               : m.testIds.every((id) => selectedTestIds.includes(id));
                           return (
                             <button
@@ -1991,7 +2199,11 @@ export const PatientForm: React.FC<PatientFormProps> = ({
                                     onApplyProfile(profObj, allAdded ? 'remove' : 'add');
                                   }
                                 } else if (allAdded) {
-                                  onAddTests(selectedTestIds.filter((id) => !m.testIds.includes(id)));
+                                  onAddTests(
+                                    selectedTestIds.filter((id) =>
+                                      isBiliHit ? !isBilirubinSubId(id) : !m.testIds.includes(id)
+                                    )
+                                  );
                                 } else {
                                   onAddTests(Array.from(new Set([...selectedTestIds, ...m.testIds])));
                                 }
@@ -2071,8 +2283,15 @@ export const PatientForm: React.FC<PatientFormProps> = ({
                     } overflow-y-auto bg-[#F8FAFC] rounded-xl border border-[#CBD5E1]`}
                   >
                     {filteredTests.map((test) => {
-                      const isSelected = selectedTestIds.includes(test.id);
-                      const testLabel = useShortTestNames
+                      const isBiliCard = isBilirubinSubId(test.id);
+                      const isSelected = isBiliCard
+                        ? BILIRUBIN_PANEL_IDS.some((bid) => selectedTestIds.includes(bid))
+                        : selectedTestIds.includes(test.id);
+                      const testLabel = isBiliCard
+                        ? isMr
+                          ? 'बिलीरुबिन (Total/Direct/Indirect)'
+                          : 'Bilirubin (Total/Direct/Indirect)'
+                        : useShortTestNames
                         ? getDisplayTestName(test.id, test.name, true)
                         : isMr
                         ? test.marathiName
@@ -2091,11 +2310,22 @@ export const PatientForm: React.FC<PatientFormProps> = ({
                             tabIndex={-1}
                             onClick={() => {
                               if (isSelected) {
-                                onAddTests(selectedTestIds.filter((id) => id !== test.id));
+                                onAddTests(
+                                  selectedTestIds.filter((id) =>
+                                    isBiliCard ? !isBilirubinSubId(id) : id !== test.id
+                                  )
+                                );
                               } else {
                                 onAddTests([...selectedTestIds, test.id]);
                               }
                             }}
+                            title={
+                              isBiliCard
+                                ? isMr
+                                  ? 'एकदा क्लिक केल्यास Total, Direct आणि Indirect तिन्ही येतात (शुल्क फक्त Total चे)'
+                                  : 'Adds Total, Direct & Indirect Bilirubin together (only Total charged)'
+                                : testLabel
+                            }
                             className={`flex-1 min-w-0 flex items-center justify-between gap-1.5 cursor-pointer ${compactProMode ? 'px-2.5 py-1.5' : 'px-3 py-2'}`}
                           >
                             <div className="flex items-center gap-1 min-w-0">
@@ -2210,20 +2440,34 @@ export const PatientForm: React.FC<PatientFormProps> = ({
           {/* Right Panel (Dual or Guided Step 3): Selected Tests & Charges */}
           {(isTestDual || (isTestGuided && testGuidedStep === 3)) && (
             <div
+              style={getCardStyleFromLayout(cardsLayout?.selectedTests)}
               className={`${
                 isTestDual ? `2xl:col-span-4 min-w-0 ${compactProMode ? 'max-h-[260px] 2xl:max-h-[460px]' : 'max-h-[560px]'} overflow-y-auto` : 'min-w-0'
-              } ${compactProMode ? 'p-2.5 space-y-2' : 'p-3.5 space-y-2'} bg-[#F8FAFC] rounded-xl border border-[#CBD5E1]`}
+              } ${compactProMode ? 'p-2.5 space-y-2' : 'p-3.5 space-y-2'} bg-[#F8FAFC] rounded-xl border ${layoutEditMode ? 'border-amber-500 border-dashed ring-2 ring-amber-200/70' : 'border-[#CBD5E1]'}`}
             >
-              <div className="flex items-center justify-between border-b border-[#D4DEE6] pb-1">
+              <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-[#D4DEE6] pb-1">
                 <div className="flex items-center gap-1.5">
                   <Receipt className="w-3.5 h-3.5 text-[#0F766E]" />
                   <span className={`font-extrabold text-[#17324D] ${compactProMode ? 'text-xs' : 'text-base sm:text-lg'}`}>
                     {isMr ? 'निवडलेल्या चाचण्या' : 'Selected Tests'}
                   </span>
                 </div>
-                <span className="text-xs font-mono font-black text-[#166534] tabular-nums">
-                  {selectedTestObjects.length} {isMr ? 'चाचण्या' : 'tests'}
-                </span>
+                <div className="flex items-center gap-1.5">
+                  <WorkspaceCardControls
+                    cardId="selectedTests"
+                    config={cardsLayout?.selectedTests}
+                    editMode={layoutEditMode}
+                    language={language}
+                    allowMoveColumn={false}
+                    allowReorder={false}
+                    onAdjust={onAdjustCard}
+                    onMoveOrder={onMoveCardOrder}
+                    onToggleEditMode={onToggleCardEditMode}
+                  />
+                  <span className="text-xs font-mono font-black text-[#166534] tabular-nums">
+                    {selectedTestObjects.length} {isMr ? 'चाचण्या' : 'tests'}
+                  </span>
+                </div>
               </div>
 
               {selectedTestObjects.length === 0 ? (
