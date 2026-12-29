@@ -16,6 +16,8 @@ import {
   buildDoctorMonthlySheetData,
   buildDoctorMonthlyCSV,
   exportDoctorExcelFile,
+  exportDoctorAnnualExcelFile,
+  DoctorLedgerEntryLike,
 } from '../utils/doctorExcelExport';
 import { 
   Stethoscope, 
@@ -242,10 +244,10 @@ export const DoctorStatementModal: React.FC<DoctorStatementModalProps> = ({
     return computeDoctorMonthlyLedger(currentDoctor.name, selectedMonth, reports, doctorPayments);
   }, [currentDoctor, selectedMonth, reports, doctorPayments]);
 
-  // Exact photo-matched monthly sheet data (DATE | PATIENT NAME | TOTAL | BALANCE | FREE | DISCOUNT)
+  // Exact confirmed 6-column monthly sheet data (DATE | PATIENT NAME | TOTAL | BALANCE | DISCOUNT | FREE)
   const monthlySheetData = useMemo(() => {
-    return buildDoctorMonthlySheetData(selectedMonth, ledger.monthEntries);
-  }, [selectedMonth, ledger.monthEntries]);
+    return buildDoctorMonthlySheetData(selectedMonth, ledger.monthEntries, currentDoctor?.commissionPercentage);
+  }, [selectedMonth, ledger.monthEntries, currentDoctor?.commissionPercentage]);
 
   // Shared filtered payments list for selected doctor (fixes header count vs table mismatch)
   const filteredDoctorPayments = useMemo(() => {
@@ -424,6 +426,30 @@ export const DoctorStatementModal: React.FC<DoctorStatementModalProps> = ({
         : `Excel (${fileName}) downloaded with ${monthlySheetData.sheetTabName} sheet & live formulas!`
     );
     setTimeout(() => setPrintToast(null), 4000);
+  };
+
+  // Annual 12-Month Unlocked Excel Workbook (one tab per month: 01.01.YYYY .. 01.12.YYYY)
+  const handleExportAnnualExcel = () => {
+    if (!currentDoctor) return;
+    const yearNum = parseInt((selectedMonth || '').slice(0, 4), 10) || new Date().getFullYear();
+    const monthlyEntriesByMonth: Record<string, DoctorLedgerEntryLike[]> = {};
+    for (let m = 1; m <= 12; m++) {
+      const mStr = `${yearNum}-${String(m).padStart(2, '0')}`;
+      const mLedger = computeDoctorMonthlyLedger(currentDoctor.name, mStr, reports, doctorPayments);
+      monthlyEntriesByMonth[mStr] = mLedger.monthEntries;
+    }
+    const fileName = exportDoctorAnnualExcelFile({
+      doctor: currentDoctor,
+      year: yearNum,
+      monthlyEntriesByMonth,
+      settings,
+    });
+    setPrintToast(
+      isMr
+        ? `वार्षिक Excel फाईल (${fileName}) तयार — 12 महिन्यांचे अनलॉक शीट्स (01.01.${yearNum} ते 01.12.${yearNum})!`
+        : `Annual Excel (${fileName}) downloaded with 12 unlocked monthly tabs!`
+    );
+    setTimeout(() => setPrintToast(null), 4500);
   };
 
   return (
@@ -779,6 +805,17 @@ export const DoctorStatementModal: React.FC<DoctorStatementModalProps> = ({
                 <FileSpreadsheet className="w-3.5 h-3.5" />
                 <span>Excel</span>
               </button>
+              {currentDoctor && activeReportTab !== 'all-doctors-summary' && (
+                <button
+                  type="button"
+                  onClick={handleExportAnnualExcel}
+                  className="flex items-center gap-1 px-2.5 py-1.5 bg-emerald-700 hover:bg-emerald-600 text-white font-bold rounded-lg transition cursor-pointer"
+                  title={isMr ? 'एका वर्षाची 12 महिन्यांची अनलॉक Excel फाईल डाउनलोड करा' : 'Download 12-Month Unlocked Annual Excel (.xlsx)'}
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                  <span>{isMr ? 'वार्षिक Excel' : '12M Excel'}</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={handleExportCSV}
@@ -1391,8 +1428,8 @@ export const DoctorStatementModal: React.FC<DoctorStatementModalProps> = ({
                           <th className="py-2 px-2.5 border-r border-slate-200">PATIENT NAME</th>
                           <th className="py-2 px-2.5 text-right w-24 border-r border-slate-200">TOTAL</th>
                           <th className="py-2 px-2.5 text-right w-24 border-r border-slate-200">BALANCE</th>
-                          <th className="py-2 px-2.5 text-right w-24 border-r border-slate-200">FREE</th>
-                          <th className="py-2 px-2.5 text-right w-24">DISCOUNT</th>
+                          <th className="py-2 px-2.5 text-right w-24 border-r border-slate-200">DISCOUNT</th>
+                          <th className="py-2 px-2.5 text-right w-24">FREE</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-200">
@@ -1424,8 +1461,8 @@ export const DoctorStatementModal: React.FC<DoctorStatementModalProps> = ({
                               <td className="py-1.5 px-2.5 font-sans font-bold text-slate-900 border-r border-slate-200">{r.patientName}</td>
                               <td className="py-1.5 px-2.5 text-right font-bold text-slate-900 border-r border-slate-200">{r.total > 0 ? r.total : ''}</td>
                               <td className="py-1.5 px-2.5 text-right font-bold text-amber-800 border-r border-slate-200">{r.balance > 0 ? r.balance : ''}</td>
-                              <td className="py-1.5 px-2.5 text-right font-bold text-sky-800 border-r border-slate-200">{r.free > 0 ? r.free : ''}</td>
-                              <td className="py-1.5 px-2.5 text-right font-bold text-purple-800">{r.discount > 0 ? r.discount : ''}</td>
+                              <td className="py-1.5 px-2.5 text-right font-bold text-purple-800 border-r border-slate-200">{r.discount > 0 ? r.discount : ''}</td>
+                              <td className="py-1.5 px-2.5 text-right font-bold text-sky-800">{r.free > 0 ? r.free : ''}</td>
                             </tr>
                           ))
                         )}
@@ -1436,26 +1473,44 @@ export const DoctorStatementModal: React.FC<DoctorStatementModalProps> = ({
                           <td className="py-2 px-2.5 font-sans uppercase border-r border-slate-200">TOTAL</td>
                           <td className="py-2 px-2.5 text-right border-r border-slate-200">{monthlySheetData.totalSum}</td>
                           <td className="py-2 px-2.5 text-right text-amber-900 border-r border-slate-200">{monthlySheetData.balanceSum}</td>
-                          <td className="py-2 px-2.5 text-right text-sky-900 border-r border-slate-200">{monthlySheetData.freeSum}</td>
-                          <td className="py-2 px-2.5 text-right text-purple-900">{monthlySheetData.discountSum}</td>
+                          <td className="py-2 px-2.5 text-right text-purple-900 border-r border-slate-200">{monthlySheetData.discountSum}</td>
+                          <td className="py-2 px-2.5 text-right text-sky-900">{monthlySheetData.freeSum}</td>
                         </tr>
                       </tfoot>
                     </table>
                   </div>
 
-                  {/* Exact Bottom Calculation Summary matching user Excel photo */}
+                  {/* Exact Confirmed Step-by-Step Plus/Minus Calculation Block */}
                   <div className="bg-slate-50 border border-slate-300 rounded-lg p-3 font-mono text-xs space-y-1">
                     <div className="text-slate-800 font-bold">
-                      TOTAL = {monthlySheetData.totalSum} - {monthlySheetData.balanceSum} = {monthlySheetData.netPayForDoctor}
+                      TOTAL (BASE) = ₹{monthlySheetData.totalSum}
+                    </div>
+                    <div className="text-slate-800 font-bold">
+                      DOCTOR SHARE ({monthlySheetData.commissionRate}%) = ₹{monthlySheetData.doctorGrossCommission}
+                    </div>
+                    {monthlySheetData.directCreditSum > 0 && (
+                      <div className="text-emerald-700 font-bold">
+                        PLUS DIRECT CREDIT / BONUS = + ₹{monthlySheetData.directCreditSum}
+                      </div>
+                    )}
+                    <div className="text-amber-900 font-bold">
+                      MINUS BALANCE (FROM DOCTOR) = - ₹{monthlySheetData.balanceSum}
                     </div>
                     <div className="text-sm font-black text-emerald-800 border-b border-slate-200 pb-2">
-                      TOTAL = {monthlySheetData.netPayForDoctor} PAY FOR DOCTOR
+                      PAY FOR DOCTOR = ₹{monthlySheetData.netPayForDoctor}
                     </div>
                     <div className="pt-1 space-y-0.5 text-[11px] font-bold">
-                      <div className="text-amber-900">TOTAL BALANCE = {monthlySheetData.balanceSum}</div>
-                      <div className="text-sky-900">TOTAL FREE = {monthlySheetData.freeSum}</div>
-                      <div className="text-purple-900">TOTAL DISCOUNT = {monthlySheetData.discountSum}</div>
+                      <div className="text-amber-900">TOTAL BALANCE = ₹{monthlySheetData.balanceSum}</div>
+                      <div className="text-purple-900">TOTAL DISCOUNT PATIENT = ₹{monthlySheetData.discountSum}</div>
+                      <div className="text-sky-900">TOTAL FREE = ₹{monthlySheetData.freeSum}</div>
                     </div>
+                    {monthlySheetData.totalLossSum > 0 && (
+                      <div className="pt-1 text-[11px] font-bold text-rose-700 font-sans">
+                        {isMr
+                          ? `तोटा नोंद (खर्च > बिल): ₹${monthlySheetData.totalLossSum} — लॅबने सोसायचा की डॉक्टरकडून घ्यायचा ते तपासा.`
+                          : `Loss Detected (Cost > Bill): ₹${monthlySheetData.totalLossSum} — Review whether Lab or Doctor absorbs.`}
+                      </div>
+                    )}
                     <div className="pt-2 mt-1 border-t border-slate-200 space-y-0.5 text-[11px] font-bold font-sans">
                       {monthlySheetData.doctorCollectedSum > 0 && (
                         <div className="text-teal-900">
@@ -1473,8 +1528,8 @@ export const DoctorStatementModal: React.FC<DoctorStatementModalProps> = ({
                       )}
                       <div className="text-indigo-900">
                         {isMr
-                          ? `कमिशन हिशोब (${currentDoctor?.commissionPercentage ?? 0}% प्रमाणे निव्वळ देय / येणे) = ₹${monthlySheetData.netCommissionSum}`
-                          : `Net Commission Payable (${currentDoctor?.commissionPercentage ?? 0}%) = ₹${monthlySheetData.netCommissionSum}`}
+                          ? `लेजर निव्वळ कमिशन हिशोब (${monthlySheetData.commissionRate}%) = ₹${monthlySheetData.netCommissionSum}`
+                          : `Ledger Net Commission (${monthlySheetData.commissionRate}%) = ₹${monthlySheetData.netCommissionSum}`}
                       </div>
                     </div>
                   </div>

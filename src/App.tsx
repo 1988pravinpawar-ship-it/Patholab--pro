@@ -246,6 +246,8 @@ export default function App() {
   const [workflowStage, setWorkflowStage] = useState<1 | 2 | 3>(1);
   const [lastAutoSaveTime, setLastAutoSaveTime] = useState<string | null>(null);
   const [layoutTick, setLayoutTick] = useState(0);
+  const [paymentConfirmOpen, setPaymentConfirmOpen] = useState(false);
+  const [confirmedDueReportKey, setConfirmedDueReportKey] = useState<string | null>(null);
 
   const [theme, setTheme] = useState<'light' | 'dark' | 'colorful'>(() => getEffectiveTheme(settings));
   const [splitLeftPct, setSplitLeftPct] = useState<number>(() => {
@@ -1485,8 +1487,8 @@ export default function App() {
     if (!hasContent) return;
 
     const timer = window.setTimeout(() => {
-      flushSilentReportAutoSave();
-    }, 850);
+      flushSilentReportAutoSave({ skipReactReportsUpdate: true });
+    }, 2500);
 
     return () => window.clearTimeout(timer);
   }, [
@@ -3038,6 +3040,16 @@ export default function App() {
         document.getElementById('quick-test-search-input')?.focus();
         return;
       }
+      const dueKey = `${activeReportId || patient.patientId || 'new'}:${billing.netPatientPayable}`;
+      if (
+        billing.netPatientPayable > 0 &&
+        billing.paidAmount <= 0 &&
+        billing.paymentMode !== 'Due / Pending' &&
+        confirmedDueReportKey !== dueKey
+      ) {
+        setPaymentConfirmOpen(true);
+        return;
+      }
       const nowIso = new Date().toISOString();
       saveDraftSession({
         reportId: activeReportId,
@@ -3058,7 +3070,7 @@ export default function App() {
       );
       setWorkflowStage(3);
       setCurrentStep(5);
-      showToast(isMr ? '✅ टप्पा २ जतन झाला • आता निकाल नोंदवा' : '✅ Stage 2 saved • Enter test results');
+      showToast(isMr ? '✅ आपोआप सेव्ह झाले • आता निकाल नोंदवा' : '✅ Auto-saved • Enter test results');
     } else {
       if (handleSaveReport()) {
         setCurrentStep(6);
@@ -3113,6 +3125,16 @@ export default function App() {
         if (results.length === 0) {
           showToast(isMr ? '⚠️ कृपया किमान एक चाचणी किंवा प्रोफाईल जोडा.' : '⚠️ Please select at least one test or profile.');
           document.getElementById('quick-test-search-input')?.focus();
+          return;
+        }
+        const dueKey = `${activeReportId || patient.patientId || 'new'}:${billing.netPatientPayable}`;
+        if (
+          billing.netPatientPayable > 0 &&
+          billing.paidAmount <= 0 &&
+          billing.paymentMode !== 'Due / Pending' &&
+          confirmedDueReportKey !== dueKey
+        ) {
+          setPaymentConfirmOpen(true);
           return;
         }
         autoSaveDraftOnNavigate(3);
@@ -3593,35 +3615,29 @@ export default function App() {
 
             <div className="flex items-center flex-wrap gap-1.5 shrink-0">
               {!isResultsView ? (
-                <>
-                  <button
-                    type="button"
-                    id="primary-save-next-btn"
-                    onClick={handleProAdvanceToResults}
-                    className="min-h-[34px] flex items-center gap-1.5 px-4 py-1 bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-black rounded-lg shadow-xs transition cursor-pointer focus:outline-none focus:ring-2 focus:ring-offset-1 focus:ring-[#1D4ED8]"
-                  >
-                    <ClipboardCheck className="w-3.5 h-3.5 text-white" />
-                    <span>{isMr ? 'पुढे (Next) →' : 'Next →'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    tabIndex={-1}
-                    onClick={() => handleSaveReport()}
-                    title={isMr ? 'मॅन्युअल सेव्ह (आपोआप सेव्ह चालू आहे) • शॉर्टकट: F2' : 'Manual Save (auto-save is active) • Shortcut: F2'}
-                    className="min-h-[30px] flex items-center gap-1 px-2 py-0.5 bg-slate-100 hover:bg-slate-200 text-slate-600 border border-slate-300 text-[11px] font-semibold rounded-md transition cursor-pointer"
-                  >
-                    <Save className="w-3 h-3" />
-                    <span>F2</span>
-                  </button>
-                </>
+                <button
+                  type="button"
+                  id="primary-save-next-btn"
+                  onClick={handleProAdvanceToResults}
+                  className="min-h-[34px] flex items-center gap-1.5 px-4 py-1 bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-black rounded-lg shadow-xs transition cursor-pointer focus:outline-none focus:ring-2 focus:ring-offset-1 focus:ring-[#1D4ED8]"
+                  title={isMr ? 'सर्व नोंदी आपोआप सेव्ह होतात' : 'All changes auto-save automatically'}
+                >
+                  <ArrowRight className="w-3.5 h-3.5 text-white" />
+                  <span>{isMr ? 'पुढे (Next) →' : 'Next →'}</span>
+                </button>
               ) : (
                 <button
                   type="button"
-                  onClick={() => handleSaveReport()}
+                  onClick={() => {
+                    if (handleSaveReport()) {
+                      handleOpenPrintReport();
+                    }
+                  }}
                   className="min-h-[34px] flex items-center gap-1.5 px-4 py-1 bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-black rounded-lg shadow-xs transition cursor-pointer"
+                  title={isMr ? 'सर्व नोंदी आपोआप सेव्ह होतात (शॉर्टकट: F2)' : 'Auto-save active (Shortcut: F2)'}
                 >
-                  <Save className="w-3.5 h-3.5 text-white" />
-                  <span>{isMr ? 'रिपोर्ट सेव्ह करा (F2)' : 'Save Report (F2)'}</span>
+                  <ArrowRight className="w-3.5 h-3.5 text-white" />
+                  <span>{isMr ? 'पुढे: रिपोर्ट प्रिव्ह्यू →' : 'Next: Preview Report →'}</span>
                 </button>
               )}
 
@@ -4076,29 +4092,14 @@ export default function App() {
           <div className="flex items-center flex-wrap gap-2 shrink-0">
             <button
               type="button"
-              id="bottom-save-button"
+              id="bottom-next-button"
               onClick={handleAdvanceStage}
               className="min-h-[48px] flex items-center gap-2 px-5 py-2.5 bg-[#0F766E] hover:bg-[#115E59] text-white text-base font-black rounded-xl shadow-sm transition cursor-pointer"
+              title={isMr ? 'सर्व नोंदी आपोआप सेव्ह होतात' : 'All changes auto-save automatically'}
             >
-              <Save className="w-4 h-4 text-white" />
-              <span>{workflowStage < 3 ? (isMr ? 'सेव्ह आणि पुढे →' : 'Save & Next →') : isMr ? 'सेव्ह करा (F2)' : 'Save (F2)'}</span>
+              <span>{workflowStage < 3 ? (isMr ? 'पुढे (Next) →' : 'Next →') : isMr ? 'पुढे: प्रिव्ह्यू →' : 'Next: Preview →'}</span>
+              <ArrowRight className="w-4 h-4 text-white" />
             </button>
-
-            {workflowStage < 3 && (
-              <button
-                type="button"
-                id="bottom-next-button"
-                onClick={() => {
-                  const nextStg = Math.min(3, workflowStage + 1) as 1 | 2 | 3;
-                  setWorkflowStage(nextStg);
-                  setCurrentStep(nextStg === 2 ? 3 : 5);
-                }}
-                className="min-h-[44px] flex items-center gap-1.5 px-4 py-2 bg-[#17324D] hover:bg-slate-800 text-white text-base font-bold rounded-xl transition cursor-pointer"
-              >
-                <span>{isMr ? 'पुढे' : 'Next'}</span>
-                <ArrowRight className="w-4 h-4" />
-              </button>
-            )}
 
             <button
               type="button"
@@ -4901,6 +4902,81 @@ export default function App() {
             language={language}
           />
         </Suspense>
+      )}
+
+      {paymentConfirmOpen && (
+        <div className="no-print fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white w-full max-w-md rounded-2xl shadow-2xl border-2 border-[#0F766E] p-5 space-y-4 text-[#17324D]">
+            <div className="space-y-1">
+              <h3 className="text-lg font-black text-[#17324D]">
+                {isMr ? 'पेमेंट स्थिती तपासा' : 'Confirm Payment Status'}
+              </h3>
+              <p className="text-sm text-[#475569]">
+                {isMr
+                  ? `एकूण देय रक्कम ₹${billing.netPatientPayable} आहे, पण जमा रक्कम ₹0 दिसत आहे. पुढे जाण्यापूर्वी कृपया निवड करा:`
+                  : `Total payable is ₹${billing.netPatientPayable}, but Paid amount is ₹0. Please confirm before continuing:`}
+              </p>
+            </div>
+            <div className="flex flex-col gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const paidAmt = billing.netPatientPayable;
+                  const updatedBilling = {
+                    ...billing,
+                    paidAmount: paidAmt,
+                    balanceAmount: 0,
+                    paymentStatus: 'Paid' as const,
+                    paymentMode: billing.paymentMode === 'Due / Pending' ? 'Cash' : billing.paymentMode,
+                  };
+                  setBilling(updatedBilling);
+                  setPaymentConfirmOpen(false);
+                  setWorkflowStage(3);
+                  setCurrentStep(5);
+                  showToast(isMr ? `✅ ₹${paidAmt} पूर्ण जमा नोंदवले व आपोआप सेव्ह झाले!` : `✅ Marked Paid ₹${paidAmt} & auto-saved!`);
+                }}
+                className="w-full min-h-[44px] px-4 py-2 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white font-black text-sm cursor-pointer"
+              >
+                {isMr ? `✓ पूर्ण जमा (Full Paid ₹${billing.netPatientPayable})` : `✓ Full Paid (₹${billing.netPatientPayable})`}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const dueKey = `${activeReportId || patient.patientId || 'new'}:${billing.netPatientPayable}`;
+                  setConfirmedDueReportKey(dueKey);
+                  setBilling((prev) => ({
+                    ...prev,
+                    paidAmount: 0,
+                    balanceAmount: prev.netPatientPayable,
+                    paymentStatus: 'Unpaid',
+                    paymentMode: 'Due / Pending',
+                  }));
+                  setPaymentConfirmOpen(false);
+                  setWorkflowStage(3);
+                  setCurrentStep(5);
+                  showToast(isMr ? `⚠️ उधारी / बाकी ₹${billing.netPatientPayable} नोंदवले व पुढे गेलो` : `⚠️ Marked Due ₹${billing.netPatientPayable} & continued`);
+                }}
+                className="w-full min-h-[42px] px-4 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-400 text-amber-900 font-bold text-sm cursor-pointer"
+              >
+                {isMr ? `थकीत / उधारी (Due ₹${billing.netPatientPayable})` : `Mark Due / Credit (₹${billing.netPatientPayable})`}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPaymentConfirmOpen(false);
+                  setTimeout(() => {
+                    const el = document.getElementById('billing-paid-amount-input') as HTMLInputElement | null;
+                    el?.focus();
+                    el?.select();
+                  }, 60);
+                }}
+                className="w-full min-h-[40px] px-4 py-2 rounded-xl bg-[#F3F6F8] hover:bg-slate-200 border border-[#CBD5E1] text-[#17324D] font-bold text-sm cursor-pointer"
+              >
+                {isMr ? 'जमा रक्कम भरा (Enter Amount)' : 'Enter Partial Amount'}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {activeSubWindow && (

@@ -114,41 +114,41 @@ html {
     font-style: italic;
   }
 
-  /* Pro v4.1 Pilot High-Density Clinical Workstation Scope */
+  /* Pro v4.1 Pilot High-Density Clinical Workstation Scope — scales cleanly with user Font Size & Line Spacing */
   .patholab-ui .pl-pro-dense :not(.report-page-sheet):not(.report-page-sheet *):not(.invoice-print-container):not(.invoice-print-container *) {
-    line-height: 1.25;
+    line-height: calc(var(--pl-ui-line-height, 1.38) * 0.92);
   }
 
   .patholab-ui .pl-pro-dense :is(.text-\[9px\], .text-\[10px\], .text-\[11px\]):not(.report-page-sheet *):not(.invoice-print-container *) {
-    font-size: 11px !important;
+    font-size: calc(var(--pl-ui-font-px, 15px) * 0.74) !important;
   }
 
   .patholab-ui .pl-pro-dense .text-xs:not(.report-page-sheet *):not(.invoice-print-container *) {
-    font-size: 12px !important;
+    font-size: calc(var(--pl-ui-font-px, 15px) * 0.8) !important;
   }
 
   .patholab-ui .pl-pro-dense .text-sm:not(.report-page-sheet *):not(.invoice-print-container *) {
-    font-size: 13px !important;
+    font-size: calc(var(--pl-ui-font-px, 15px) * 0.87) !important;
   }
 
   .patholab-ui .pl-pro-dense .text-base:not(.report-page-sheet *):not(.invoice-print-container *) {
-    font-size: 13.5px !important;
+    font-size: calc(var(--pl-ui-font-px, 15px) * 0.92) !important;
   }
 
   .patholab-ui .pl-pro-dense .text-lg:not(.report-page-sheet *):not(.invoice-print-container *) {
-    font-size: 15px !important;
+    font-size: calc(var(--pl-ui-font-px, 15px) * 1.02) !important;
     line-height: 1.25 !important;
   }
 
   .patholab-ui .pl-pro-dense .text-xl:not(.report-page-sheet *):not(.invoice-print-container *) {
-    font-size: 16.5px !important;
+    font-size: calc(var(--pl-ui-font-px, 15px) * 1.12) !important;
     line-height: 1.2 !important;
   }
 
   .patholab-ui .pl-pro-dense select:not(.pl-compact-input):not(.report-page-sheet *):not(.invoice-print-container *),
   .patholab-ui .pl-pro-dense input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='file']):not(.pl-compact-input):not(.report-page-sheet *):not(.invoice-print-container *) {
-    min-height: 32px;
-    font-size: 13px;
+    min-height: calc(32px * var(--pl-font-scale, 1));
+    font-size: calc(var(--pl-ui-font-px, 15px) * 0.87);
   }
 
   /* Accessible Tactile Button Feedback — subtle physical press feel, zero harsh 3D clutter */

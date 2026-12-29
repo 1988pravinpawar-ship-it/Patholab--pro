@@ -306,15 +306,16 @@ export const UnifiedPrintLetterheadPanel: React.FC<UnifiedPrintLetterheadPanelPr
             </button>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-2.5">
             {(
               [
-                ['marginTopMm', isMr ? 'वर मार्जिन (mm)' : 'Top (mm)', 5, 40],
-                ['marginBottomMm', isMr ? 'खाली मार्जिन (mm)' : 'Bottom (mm)', 5, 40],
-                ['marginLeftMm', isMr ? 'डावीकडे (mm)' : 'Left (mm)', 5, 35],
-                ['marginRightMm', isMr ? 'उजवीकडे (mm)' : 'Right (mm)', 5, 35],
-                ['headerHeightMm', isMr ? 'हेडर उंची (mm)' : 'Header H (mm)', 10, 65],
-                ['footerHeightMm', isMr ? 'फुटर उंची (mm)' : 'Footer H (mm)', 8, 45],
+                ['marginTopMm', isMr ? 'वर मार्जिन (mm)' : 'Top (mm)', 0, 80],
+                ['marginBottomMm', isMr ? 'खाली मार्जिन (mm)' : 'Bottom (mm)', 0, 80],
+                ['marginLeftMm', isMr ? 'डावीकडे (mm)' : 'Left (mm)', 0, 35],
+                ['marginRightMm', isMr ? 'उजवीकडे (mm)' : 'Right (mm)', 0, 35],
+                ['headerHeightMm', isMr ? 'हेडर उंची (mm)' : 'Header H (mm)', 0, 100],
+                ['footerHeightMm', isMr ? 'फुटर उंची (mm)' : 'Footer H (mm)', 0, 90],
+                ['safeEdgeFloorMm', isMr ? 'किमान कडा (Floor)' : 'Safe Edge (mm)', 0, 15],
               ] as const
             ).map(([field, label, min, max]) => (
               <div key={field} className="bg-[#F8FAFC] p-2.5 rounded-xl border border-[#CBD5E1]">
@@ -330,6 +331,11 @@ export const UnifiedPrintLetterheadPanel: React.FC<UnifiedPrintLetterheadPanelPr
                 />
               </div>
             ))}
+          </div>
+          <div className="text-[11px] text-[#475569] bg-[#FFFBEB] border border-amber-200 rounded-lg px-3 py-1.5">
+            {isMr
+              ? 'टीप: छापील पॅडवर (Pre-printed Letterhead) वरच्या पट्टीवर नाव येऊ नये म्हणून "हेडर उंची (mm)" पट्टी मोजून (उदा. 45–60mm) ठेवा. फुटर/तळटीप तळाशी नेण्यासाठी "फुटर उंची" व "किमान कडा" 0mm पर्यंत कमी करू शकता.'
+              : 'Tip: For pre-printed pads, measure the printed header band with a ruler and set Header H (e.g. 45–60mm) so patient details never overlap it. Lower Footer H and Safe Edge down to 0mm if you want disclaimers tight at the bottom.'}
           </div>
 
           {/* Centralized Color vs B&W independent switches */}
@@ -926,13 +932,13 @@ export const UnifiedPrintLetterheadPanel: React.FC<UnifiedPrintLetterheadPanelPr
                     {hKey && (
                       <input
                         type="number"
-                        min={10}
-                        max={60}
+                        min={0}
+                        max={slot === 'header' ? 100 : 90}
                         value={currentLh[hKey]}
                         onChange={(e) =>
                           void updateLetterhead(activeScope, {
                             ...currentLh,
-                            [hKey]: Math.max(10, Math.min(60, Number(e.target.value) || 20)),
+                            [hKey]: Math.max(0, Math.min(slot === 'header' ? 100 : 90, Number(e.target.value) || 0)),
                           })
                         }
                         className="w-14 px-1.5 py-0.5 rounded border border-[#CBD5E1] bg-white text-[11px] font-bold ml-auto"

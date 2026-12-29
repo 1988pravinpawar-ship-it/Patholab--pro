@@ -43,11 +43,38 @@ app.use('/api', (req, res, next) => {
   next();
 });
 
-// Prevent stale caching in AI Studio iframe and desktop browsers
-app.use((_req, res, next) => {
-  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-  res.setHeader('Pragma', 'no-cache');
-  res.setHeader('Expires', '0');
+// Smart caching: prevent stale HTML/API data while allowing browser caching for heavy JS deps & static assets
+app.use((req, res, next) => {
+  const urlPath = req.path || '';
+  const fullUrl = req.originalUrl || '';
+  const isApi = urlPath.startsWith('/api/');
+  const isSw =
+    urlPath === '/registerSW.js' ||
+    urlPath === '/sw.js' ||
+    urlPath === '/dev-sw.js' ||
+    urlPath.startsWith('/workbox-');
+  const isHtml =
+    urlPath === '/' ||
+    urlPath.endsWith('.html') ||
+    (req.headers.accept && req.headers.accept.includes('text/html') && !urlPath.includes('.'));
+  const isImmutableDep =
+    (urlPath.includes('/.vite/deps/') && fullUrl.includes('v=')) ||
+    urlPath.startsWith('/assets/');
+  const isStaticMedia = /\.(png|jpe?g|svg|ico|webp|woff2?|ttf|eot)$/i.test(urlPath);
+
+  if (isApi || isSw || isHtml) {
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+  } else if (isImmutableDep) {
+    // Versioned/hashed JS bundles never change under the same URL — cache aggressively to save mobile data
+    res.setHeader('Cache-Control', 'public, max-age=604800, immutable');
+  } else if (isStaticMedia) {
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+  } else {
+    // Allow ETag/304 revalidation for dev source modules instead of forcing full re-download
+    res.setHeader('Cache-Control', 'no-cache');
+  }
   next();
 });
 
@@ -344,9 +371,10 @@ async function startServer() {
 
     app.get(['/sw.js', '/dev-sw.js', '/workbox-:id.js'], (_req, res) => {
       res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+      // Unregister stale dev SW cleanly WITHOUT calling c.navigate(c.url), which caused forced reload loops
       res.send(
         "self.addEventListener('install', function(){ self.skipWaiting(); });\n" +
-        "self.addEventListener('activate', function(e){ e.waitUntil(self.registration.unregister().then(function(){ return self.clients.matchAll({ type: 'window' }); }).then(function(cs){ cs.forEach(function(c){ c.navigate(c.url); }); })); });"
+        "self.addEventListener('activate', function(e){ e.waitUntil(self.registration.unregister()); });"
       );
     });
 

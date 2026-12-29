@@ -3691,10 +3691,6 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
                       backgroundColor: '#FFFFFF',
                       color: '#000000',
                       wordBreak: 'break-word',
-                      filter:
-                        effectiveBillColorMode === 'bw' && settings.unifiedPrintControl
-                          ? 'grayscale(100%)'
-                          : undefined,
                     }}
                   >
                     {billLetterhead &&

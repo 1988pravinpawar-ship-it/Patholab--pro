@@ -16,9 +16,15 @@ import { exportFullBackup, exportPatientsToExcelCSV } from '../utils/storage';
 
 interface UserGuideModalProps {
   language: 'mr' | 'en';
+  triggerClassName?: string;
+  triggerLabel?: string;
 }
 
-export const UserGuideModal: React.FC<UserGuideModalProps> = ({ language }) => {
+export const UserGuideModal: React.FC<UserGuideModalProps> = ({
+  language,
+  triggerClassName,
+  triggerLabel,
+}) => {
   const [isOpen, setIsOpen] = useState(false);
   const [activeTopic, setActiveTopic] = useState<'singlePage' | 'addTest' | 'changeRange' | 'backup' | 'updates'>('singlePage');
   const isMr = language === 'mr';
@@ -36,12 +42,18 @@ export const UserGuideModal: React.FC<UserGuideModalProps> = ({ language }) => {
     <>
       {/* Help Button in Navigation */}
       <button
+        type="button"
         onClick={() => setIsOpen(true)}
-        className="pl-btn-tactile min-h-[36px] flex items-center gap-1.5 px-3 py-1 bg-[#FEF3C7] hover:bg-amber-200 text-[#78350F] text-xs sm:text-sm font-extrabold rounded-lg border border-[#B45309] cursor-pointer whitespace-nowrap"
+        className={
+          triggerClassName ||
+          'pl-btn-tactile min-h-[36px] flex items-center gap-1.5 px-3 py-1 bg-[#FEF3C7] hover:bg-amber-200 text-[#78350F] text-xs sm:text-sm font-extrabold rounded-lg border border-[#B45309] cursor-pointer whitespace-nowrap'
+        }
         title={isMr ? "वापर कसा करावा? (मार्गदर्शक)" : "User Guide & Help"}
       >
-        <HelpCircle className="w-4 h-4 text-[#92400E]" />
-        <span className="hidden md:inline">{isMr ? 'मदत व वापर कसा करावा?' : 'User Guide'}</span>
+        <HelpCircle className="w-4 h-4 shrink-0 text-amber-400" />
+        <span className={triggerClassName ? undefined : 'hidden md:inline'}>
+          {triggerLabel || (isMr ? 'मदत व वापर कसा करावा?' : 'User Guide')}
+        </span>
       </button>
 
       {/* Modal with backdrop click */}

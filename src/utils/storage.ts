@@ -2833,12 +2833,15 @@ export const DEFAULT_PRINT_PAGE_SETTINGS: PrintPageSettings = {
   reportPaymentQrShowBorder: true,
   reportPaymentQrHighContrast: true,
   reportPaymentQrAutoShrink: true,
+  reportPaymentQrAnchor: 'above-footer',
+  footerAnchorPosition: 'below-tests',
+  disclaimerOffsetYmm: 0,
   printColorMode: 'bw',
 };
 
 export function getStoredPrintPageSettings(): PrintPageSettings {
   try {
-    const data = localStorage.getItem(STORAGE_KEYS.PRINT_PAGE_SETTINGS);
+    const data = readStorageWithFallback(STORAGE_KEYS.PRINT_PAGE_SETTINGS);
     if (data) {
       const parsed = JSON.parse(data);
       const merged = { ...DEFAULT_PRINT_PAGE_SETTINGS, ...parsed };
@@ -2868,9 +2871,7 @@ export function getStoredPrintPageSettings(): PrintPageSettings {
 
 export function saveStoredPrintPageSettings(settings: PrintPageSettings): void {
   try {
-    const serialized = JSON.stringify(settings);
-    localStorage.setItem(STORAGE_KEYS.PRINT_PAGE_SETTINGS, serialized);
-    void putShadowKey(STORAGE_KEYS.PRINT_PAGE_SETTINGS, serialized);
+    writeStorageAndShadow(STORAGE_KEYS.PRINT_PAGE_SETTINGS, JSON.stringify(settings));
   } catch (e) {
     console.error('Failed to save print page settings:', e);
   }
@@ -3360,7 +3361,7 @@ export const DEFAULT_BILL_PAGE_SETUP: BillPageSetup = {
 
 export function getStoredBillPageSettings(): BillPageSetup {
   try {
-    const data = localStorage.getItem(STORAGE_KEYS.BILL_PAGE_SETTINGS);
+    const data = readStorageWithFallback(STORAGE_KEYS.BILL_PAGE_SETTINGS);
     if (data) {
       const parsed = JSON.parse(data);
       return { ...DEFAULT_BILL_PAGE_SETUP, ...parsed };
@@ -4148,6 +4149,11 @@ export function computeDoctorMonthlyLedger(
     commissionBase?: number;
     commissionRate?: number;
     labShare?: number;
+    doctorBalanceAmount?: number;
+    directCreditAmount?: number;
+    doctorAccountMode?: 'normal' | 'free-no-charge' | 'free-deduct-doctor' | 'lump-sum-lab' | 'lump-sum-doctor';
+    lossAmount?: number;
+    isFullyRefunded?: boolean;
   }> = [];
 
   const isTargetDocSelf = isDoctorNameSelf(cleanDoc);
@@ -4289,6 +4295,11 @@ export function computeDoctorMonthlyLedger(
           commissionBase: commRes?.commissionBase,
           commissionRate: commRes?.commissionPercentage,
           labShare: commRes?.labShare,
+          doctorBalanceAmount: commRes?.doctorBalanceAmount ?? 0,
+          directCreditAmount: commRes?.directCredit ?? 0,
+          doctorAccountMode: commRes?.doctorAccountMode || 'normal',
+          lossAmount: commRes?.lossAmount ?? 0,
+          isFullyRefunded: commRes?.isFullyRefunded ?? isCancelled,
         });
       }
     }

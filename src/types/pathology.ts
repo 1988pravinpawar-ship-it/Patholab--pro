@@ -337,6 +337,11 @@ export interface BillingDetails {
   directDeduction?: number;
   directCredit?: number;
 
+  // Confirmed Doctor Account Rules (Free / Staff / Lump-Sum handling)
+  doctorAccountMode?: 'normal' | 'free-no-charge' | 'free-deduct-doctor' | 'lump-sum-lab' | 'lump-sum-doctor';
+  doctorBalanceDeduction?: number;
+  gstAmount?: number;
+
   // Instructions & remarks
   billNumber?: string;
   refundHistory?: RefundRecord[];
@@ -409,6 +414,9 @@ export interface PrintPageSettings {
   reportPaymentQrShowBorder?: boolean;
   reportPaymentQrHighContrast?: boolean;
   reportPaymentQrAutoShrink?: boolean; // shrinks gracefully when space is tight; never pushes to next page
+  reportPaymentQrAnchor?: 'above-footer' | 'below-tests'; // 'above-footer' pins QR above footer/machine strip instead of floating under last test
+  footerAnchorPosition?: 'bottom' | 'below-tests'; // pushes disclaimer/footer/QR cleanly toward bottom of sheet
+  disclaimerOffsetYmm?: number; // fine vertical nudge (-40..+40mm) for disclaimer line
   printColorMode?: 'bw' | 'color'; // 'bw' (default, pure laser B&W) or 'color' (highlights headers, H/L flags, QR border)
 }
 

@@ -697,6 +697,7 @@ export const BillingCalculator: React.FC<BillingCalculatorProps> = ({
                 ₹
               </span>
               <input
+                id="billing-paid-amount-input"
                 type="number"
                 min="0"
                 value={billing.paidAmount}
@@ -1262,6 +1263,26 @@ export const BillingCalculator: React.FC<BillingCalculatorProps> = ({
                   placeholder="₹0"
                   className="w-full min-h-[42px] px-3 py-1.5 bg-[#F8FAFC] border border-[#166534]/35 rounded-xl text-base font-mono font-bold text-[#263746]"
                 />
+              </div>
+              <div className="space-y-1 sm:col-span-2">
+                <label className="text-[14px] font-bold text-[#263746] block">
+                  {isMr ? 'डॉक्टर अकाउंट प्रकार (फ्री / स्टाफ / ठोक):' : 'Doctor Account Mode (Free / Staff / Lump-Sum):'}
+                </label>
+                <select
+                  value={billing.doctorAccountMode || 'normal'}
+                  onChange={(e) =>
+                    updateField({
+                      doctorAccountMode: e.target.value as BillingDetails['doctorAccountMode'],
+                    })
+                  }
+                  className="w-full min-h-[42px] px-3 py-1.5 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-sm font-semibold text-[#263746]"
+                >
+                  <option value="normal">{isMr ? 'सामान्य (खर्च व डिस्काउंट काढून % कमिशन)' : 'Normal (Commission % after costs & discount)'}</option>
+                  <option value="free-no-charge">{isMr ? 'पूर्ण फ्री (कोणाकडूनही वजा नाही)' : 'Full Free (No deduction anywhere)'}</option>
+                  <option value="free-deduct-doctor">{isMr ? 'फ्री (डॉक्टर कमिशनमधून वजा)' : 'Free (Deduct from Doctor Commission)'}</option>
+                  <option value="lump-sum-lab">{isMr ? 'ठोक रक्कम लॅबकडे (0% डॉक्टर कट)' : 'Lump-Sum Paid to Lab (0% Doctor Cut)'}</option>
+                  <option value="lump-sum-doctor">{isMr ? 'ठोक रक्कम डॉक्टरांकडे (पूर्ण वजा)' : 'Lump-Sum Paid to Doctor (100% Deduct)'}</option>
+                </select>
               </div>
             </div>
           </div>

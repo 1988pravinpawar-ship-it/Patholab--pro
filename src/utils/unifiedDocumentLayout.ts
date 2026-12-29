@@ -79,24 +79,24 @@ export function normalizeUnifiedPrintControl(
 
   return {
     enabled: raw?.enabled !== false,
-    marginTopMm: clampMm(raw?.marginTopMm, d.marginTopMm, 5, 40),
-    marginBottomMm: clampMm(raw?.marginBottomMm, d.marginBottomMm, 5, 40),
-    marginLeftMm: clampMm(raw?.marginLeftMm, d.marginLeftMm, 5, 35),
-    marginRightMm: clampMm(raw?.marginRightMm, d.marginRightMm, 5, 35),
-    headerHeightMm: clampMm(raw?.headerHeightMm, d.headerHeightMm, 10, 65),
-    footerHeightMm: clampMm(raw?.footerHeightMm, d.footerHeightMm, 8, 45),
-    safeEdgeFloorMm: clampMm(raw?.safeEdgeFloorMm, d.safeEdgeFloorMm, 4, 15),
+    marginTopMm: clampMm(raw?.marginTopMm, d.marginTopMm, 0, 80),
+    marginBottomMm: clampMm(raw?.marginBottomMm, d.marginBottomMm, 0, 80),
+    marginLeftMm: clampMm(raw?.marginLeftMm, d.marginLeftMm, 0, 35),
+    marginRightMm: clampMm(raw?.marginRightMm, d.marginRightMm, 0, 35),
+    headerHeightMm: clampMm(raw?.headerHeightMm, d.headerHeightMm, 0, 100),
+    footerHeightMm: clampMm(raw?.footerHeightMm, d.footerHeightMm, 0, 90),
+    safeEdgeFloorMm: clampMm(raw?.safeEdgeFloorMm, d.safeEdgeFloorMm, 0, 15),
     pdfOffset: {
-      topMm: clampMm(raw?.pdfOffset?.topMm, 0, -10, 10),
-      bottomMm: clampMm(raw?.pdfOffset?.bottomMm, 0, -10, 10),
-      leftMm: clampMm(raw?.pdfOffset?.leftMm, 0, -10, 10),
-      rightMm: clampMm(raw?.pdfOffset?.rightMm, 0, -10, 10),
+      topMm: clampMm(raw?.pdfOffset?.topMm, 0, -15, 15),
+      bottomMm: clampMm(raw?.pdfOffset?.bottomMm, 0, -15, 15),
+      leftMm: clampMm(raw?.pdfOffset?.leftMm, 0, -15, 15),
+      rightMm: clampMm(raw?.pdfOffset?.rightMm, 0, -15, 15),
     },
     wordOffset: {
-      topMm: clampMm(raw?.wordOffset?.topMm, 0, -10, 10),
-      bottomMm: clampMm(raw?.wordOffset?.bottomMm, 0, -10, 10),
-      leftMm: clampMm(raw?.wordOffset?.leftMm, 0, -10, 10),
-      rightMm: clampMm(raw?.wordOffset?.rightMm, 0, -10, 10),
+      topMm: clampMm(raw?.wordOffset?.topMm, 0, -15, 15),
+      bottomMm: clampMm(raw?.wordOffset?.bottomMm, 0, -15, 15),
+      leftMm: clampMm(raw?.wordOffset?.leftMm, 0, -15, 15),
+      rightMm: clampMm(raw?.wordOffset?.rightMm, 0, -15, 15),
     },
     color: {
       report: normColor(raw?.color?.report, d.color.report),
@@ -122,7 +122,7 @@ export interface ResolvedUnifiedLayoutMm {
 
 /**
  * Resolves exact synchronized margins & header/footer heights for Screen Print, PDF, or Word.
- * Always enforces the safe physical edge floor so nothing ever clips on real printers.
+ * Respects user-configured safeEdgeFloorMm (default 6mm; can be lowered to 0mm for pre-printed pads or edge disclaimers).
  */
 export function resolveUnifiedDocumentLayoutMm(params: {
   target: 'screen' | 'pdf' | 'word';
@@ -138,14 +138,14 @@ export function resolveUnifiedDocumentLayoutMm(params: {
 }): ResolvedUnifiedLayoutMm {
   const cfg = normalizeUnifiedPrintControl(params.unified);
   const pc = params.pageConfig;
-  const floor = Math.max(4, cfg.safeEdgeFloorMm);
+  const floor = Math.max(0, cfg.safeEdgeFloorMm);
 
-  const baseTop = cfg.enabled ? cfg.marginTopMm : clampMm(pc?.marginTopMm, 10, 5, 40);
-  const baseBottom = cfg.enabled ? cfg.marginBottomMm : clampMm(pc?.marginBottomMm, 10, 5, 40);
-  const baseLeft = cfg.enabled ? cfg.marginLeftMm : clampMm(pc?.marginLeftMm, 12, 5, 35);
-  const baseRight = cfg.enabled ? cfg.marginRightMm : clampMm(pc?.marginRightMm, 12, 5, 35);
-  const baseHeader = cfg.enabled ? cfg.headerHeightMm : clampMm(pc?.headerHeightMm, 20, 8, 65);
-  const baseFooter = cfg.enabled ? cfg.footerHeightMm : clampMm(pc?.footerHeightMm, 14, 8, 45);
+  const baseTop = cfg.enabled ? cfg.marginTopMm : clampMm(pc?.marginTopMm, 10, 0, 80);
+  const baseBottom = cfg.enabled ? cfg.marginBottomMm : clampMm(pc?.marginBottomMm, 10, 0, 80);
+  const baseLeft = cfg.enabled ? cfg.marginLeftMm : clampMm(pc?.marginLeftMm, 12, 0, 35);
+  const baseRight = cfg.enabled ? cfg.marginRightMm : clampMm(pc?.marginRightMm, 12, 0, 35);
+  const baseHeader = cfg.enabled ? cfg.headerHeightMm : clampMm(pc?.headerHeightMm, 20, 0, 100);
+  const baseFooter = cfg.enabled ? cfg.footerHeightMm : clampMm(pc?.footerHeightMm, 14, 0, 90);
 
   const off: UnifiedPrintOffsetMm =
     params.target === 'pdf'

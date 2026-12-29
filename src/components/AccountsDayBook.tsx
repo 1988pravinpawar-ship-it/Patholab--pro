@@ -725,7 +725,7 @@ export const AccountsDayBook: React.FC<AccountsDayBookProps> = ({
                     <option value="">
                       {isMr ? '-- सर्वसाधारण लॅब खर्च --' : '-- General Lab Expense (Unlinked) --'}
                     </option>
-                    {reports.slice(0, 60).map((r) => (
+                    {reports.map((r) => (
                       <option key={r.id} value={r.id}>
                         PID #{r.patient.patientId} • {r.patient.fullName} (₹{r.billing.grossAmount})
                       </option>

@@ -806,7 +806,7 @@ export async function generateVectorPdfReport(
     if (reportLh?.mode === 'preprinted') {
       y += headerHeightPx;
     } else if (reportLh?.mode === 'images' && lhHeaderImg) {
-      const targetH = Math.max(10, Math.min(65, reportLh.headerImageHeightMm || uLayout.headerHeightMm)) * 6;
+      const targetH = Math.max(0, Math.min(100, reportLh.headerImageHeightMm || uLayout.headerHeightMm)) * 6;
       const ratio = lhHeaderImg.naturalWidth / Math.max(1, lhHeaderImg.naturalHeight);
       const drawW = Math.min(contentW, targetH * ratio);
       const drawH = drawW / ratio;
@@ -1128,7 +1128,7 @@ export async function generateVectorPdfReport(
         ? 'HAEMATOLOGY REPORT'
         : 'CLINICAL PATHOLOGY REPORT';
 
-    const footerLimitY = pxH - (Math.max(8, uLayout.footerHeightMm) * 6 + 75);
+    const footerLimitY = pxH - (Math.max(0, uLayout.footerHeightMm) * 6 + Math.max(24, uLayout.marginBottomMm * 6 + 32));
 
     ctx.strokeStyle = pal.accentBorder;
     ctx.lineWidth = 1.5;
@@ -1450,7 +1450,7 @@ export async function generateVectorPdfReport(
       ctx.strokeRect(leftPx, boxStart, contentW, innerY - boxStart + 8);
     }
 
-    const footerHeightPx = Math.max(8, uLayout.footerHeightMm) * 6;
+    const footerHeightPx = Math.max(0, uLayout.footerHeightMm) * 6;
     const marginBottomPx = uLayout.marginBottomMm * 6;
 
     const showReportQrOnThisPage = Boolean(
@@ -1520,15 +1520,21 @@ export async function generateVectorPdfReport(
     const finalQrPx = willDrawQr ? Math.max(minQrPx, Math.round(rawDrawQrPx)) : 0;
     const qrCardH = willDrawQr ? Math.ceil(finalQrPx + extraTextPx) : 0;
 
-    // Anchor footer line naturally below the last test (matching Screen Report!), clamped safely inside page bottom
+    // Keep Footer Line, Page X of Y, and Signatures at their original position below tests
+    // (unless user explicitly picks Footer: Page Bottom in Page Setup).
     const totalBelowFooterLine =
       pageNumBlockH +
-      (willDrawQr ? Math.max(qrCardH + 16, sigBlockReservePx) : sigBlockReservePx) +
+      (willDrawQr && pageConfig.reportPaymentQrAnchor === 'below-tests'
+        ? Math.max(qrCardH + 16, sigBlockReservePx)
+        : sigBlockReservePx) +
       disclaimerReservePx +
       8;
     const naturalFooterLineY = y + 26;
     const maxFooterLineY = pxH - marginBottomPx - totalBelowFooterLine;
-    const footerLineY = Math.max(y + 10, Math.min(naturalFooterLineY, maxFooterLineY));
+    const anchorFooterBottom = pageConfig.footerAnchorPosition === 'bottom';
+    const footerLineY = anchorFooterBottom
+      ? Math.max(y + 10, maxFooterLineY)
+      : Math.max(y + 10, Math.min(naturalFooterLineY, maxFooterLineY));
 
     if (pageConfig.showFooterDivider !== false) {
       ctx.strokeStyle = pal.accentBorder;
@@ -1556,7 +1562,7 @@ export async function generateVectorPdfReport(
       ctx.textAlign = 'left';
     }
 
-    // Draw independent static Report Payment QR BELOW Page X of Y matching Screen layout exactly
+    // Draw independent static Report Payment QR (moves ONLY the QR — never shifts Page X of Y!)
     if (willDrawQr && staticReportQrImg) {
       let maxTextW = finalQrPx;
       if (showTitle) {
@@ -1584,7 +1590,13 @@ export async function generateVectorPdfReport(
           ? leftPx + contentW - cardW
           : leftPx;
       const cardX = baseCardX + (pageConfig.reportPaymentQrOffsetXmm || 0) * 6;
-      const cardY = footerLineY + 10 + pageNumBlockH + (pageConfig.reportPaymentQrOffsetYmm || 0) * 6;
+      const qrBottomAnchorY = pxH - marginBottomPx - disclaimerReservePx - qrCardH - 12;
+      const qrBelowTestsY = footerLineY + 10 + pageNumBlockH;
+      const baseCardY =
+        pageConfig.reportPaymentQrAnchor === 'below-tests'
+          ? qrBelowTestsY
+          : Math.max(qrBelowTestsY, qrBottomAnchorY);
+      const cardY = baseCardY + (pageConfig.reportPaymentQrOffsetYmm || 0) * 6;
 
       ctx.fillStyle = '#FFFFFF';
       ctx.fillRect(cardX, cardY, cardW, qrCardH);
@@ -1692,7 +1704,8 @@ export async function generateVectorPdfReport(
       ctx.fillStyle = '#1E293B';
       ctx.font = `400 11.5px ${mainFont}`;
       const dLines = wrapCanvasText(ctx, disc, contentW - 10).slice(0, 3);
-      const baseBottomY = pxH - uLayout.marginBottomMm * 6 - (dLines.length * 14 + 4);
+      const discOffPx = Math.round((pageConfig.disclaimerOffsetYmm || 0) * 6);
+      const baseBottomY = Math.max(12, pxH - uLayout.marginBottomMm * 6 - (dLines.length * 14 + 4) + discOffPx);
       ctx.textAlign = 'center';
       dLines.forEach((line, li) => {
         ctx.fillText(line, leftPx + contentW / 2, baseBottomY + li * 14);
@@ -1705,7 +1718,7 @@ export async function generateVectorPdfReport(
       const discReserve = pageConfig.showDisclaimer ? 48 : 8;
       let bottomCursorY = pxH - uLayout.marginBottomMm * 6 - discReserve;
       if (reportLh.mode === 'images' && lhFooterImg) {
-        const fh = Math.max(8, Math.min(45, reportLh.footerImageHeightMm || uLayout.footerHeightMm)) * 6;
+        const fh = Math.max(0, Math.min(90, reportLh.footerImageHeightMm || uLayout.footerHeightMm)) * 6;
         const ratio = lhFooterImg.naturalWidth / Math.max(1, lhFooterImg.naturalHeight);
         const drawW = Math.min(contentW, fh * ratio);
         const drawH = drawW / ratio;
@@ -1800,7 +1813,7 @@ export async function generateVectorPdfReport(
       octx.fillText('Interpretations & Notes (Continued)', leftPx, oy);
       oy += 26;
 
-      const ovFooterLimitY = pxH - (Math.max(8, uLayout.footerHeightMm) * 6 + 65);
+      const ovFooterLimitY = pxH - (Math.max(0, uLayout.footerHeightMm) * 6 + Math.max(24, uLayout.marginBottomMm * 6 + 32));
       while (ovIdx < overflowInterpretations.length) {
         const item = overflowInterpretations[ovIdx];
         octx.font = `400 ${Math.round(13 * fontScale)}px ${mainFont}`;

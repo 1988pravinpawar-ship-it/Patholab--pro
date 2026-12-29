@@ -453,7 +453,7 @@ export const ReportPaymentQrModal: React.FC<ReportPaymentQrModalProps> = ({
               </button>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
               <div>
                 <label className="block text-[11px] font-bold mb-1">{isMr ? 'कोणत्या पानावर' : 'Pages'}</label>
                 <select
@@ -482,6 +482,19 @@ export const ReportPaymentQrModal: React.FC<ReportPaymentQrModalProps> = ({
                 </select>
               </div>
               <div>
+                <label className="block text-[11px] font-bold mb-1">{isMr ? 'उभी जागा (Vertical)' : 'Vertical Anchor'}</label>
+                <select
+                  value={pageConfig.reportPaymentQrAnchor || 'above-footer'}
+                  onChange={(e) =>
+                    patch({ reportPaymentQrAnchor: e.target.value as 'above-footer' | 'below-tests' })
+                  }
+                  className="w-full min-h-[34px] px-2 border border-[#CBD5E1] rounded-lg bg-white font-bold text-xs"
+                >
+                  <option value="above-footer">{isMr ? 'फुटरच्या वर (पानाच्या खाली)' : 'Above Footer (Bottom)'}</option>
+                  <option value="below-tests">{isMr ? 'शेवटच्या टेस्टखाली' : 'Right Below Tests'}</option>
+                </select>
+              </div>
+              <div>
                 <label className="block text-[11px] font-bold mb-1">
                   {isMr ? `QR आकार: ${Math.max(qrSize, 16)} mm (किमान १६ mm)` : `QR Size: ${Math.max(qrSize, 16)} mm (min 16 mm)`}
                 </label>
@@ -499,15 +512,25 @@ export const ReportPaymentQrModal: React.FC<ReportPaymentQrModalProps> = ({
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block text-[11px] font-bold mb-1">
-                  {isMr
-                    ? `मॅन्युअल डावी/उजवी (X): ${pageConfig.reportPaymentQrOffsetXmm || 0} mm`
-                    : `Manual X Offset: ${pageConfig.reportPaymentQrOffsetXmm || 0} mm`}
-                </label>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="text-[11px] font-bold">
+                    {isMr ? 'मॅन्युअल डावी/उजवी (X mm)' : 'Manual X Offset (mm)'}
+                  </label>
+                  <input
+                    type="number"
+                    min={-60}
+                    max={60}
+                    value={pageConfig.reportPaymentQrOffsetXmm || 0}
+                    onChange={(e) =>
+                      patch({ reportPaymentQrOffsetXmm: Math.max(-60, Math.min(60, Number(e.target.value) || 0)) })
+                    }
+                    className="w-16 px-1.5 py-0.5 rounded border border-[#CBD5E1] text-xs font-bold tabular-nums text-right"
+                  />
+                </div>
                 <input
                   type="range"
-                  min={-25}
-                  max={25}
+                  min={-60}
+                  max={60}
                   step={1}
                   value={pageConfig.reportPaymentQrOffsetXmm || 0}
                   onChange={(e) => patch({ reportPaymentQrOffsetXmm: Number(e.target.value) })}
@@ -515,15 +538,25 @@ export const ReportPaymentQrModal: React.FC<ReportPaymentQrModalProps> = ({
                 />
               </div>
               <div>
-                <label className="block text-[11px] font-bold mb-1">
-                  {isMr
-                    ? `मॅन्युअल वर/खाली (Y): ${pageConfig.reportPaymentQrOffsetYmm || 0} mm`
-                    : `Manual Y Offset: ${pageConfig.reportPaymentQrOffsetYmm || 0} mm`}
-                </label>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="text-[11px] font-bold">
+                    {isMr ? 'मॅन्युअल वर/खाली (Y mm)' : 'Manual Y Offset (mm)'}
+                  </label>
+                  <input
+                    type="number"
+                    min={-80}
+                    max={80}
+                    value={pageConfig.reportPaymentQrOffsetYmm || 0}
+                    onChange={(e) =>
+                      patch({ reportPaymentQrOffsetYmm: Math.max(-80, Math.min(80, Number(e.target.value) || 0)) })
+                    }
+                    className="w-16 px-1.5 py-0.5 rounded border border-[#CBD5E1] text-xs font-bold tabular-nums text-right"
+                  />
+                </div>
                 <input
                   type="range"
-                  min={-25}
-                  max={25}
+                  min={-80}
+                  max={80}
                   step={1}
                   value={pageConfig.reportPaymentQrOffsetYmm || 0}
                   onChange={(e) => patch({ reportPaymentQrOffsetYmm: Number(e.target.value) })}

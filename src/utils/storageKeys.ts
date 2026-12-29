@@ -265,11 +265,16 @@ export async function putShadowKey(key: string, val: string): Promise<void> {
     };
     window.addEventListener('beforeunload', flushNow);
     window.addEventListener('pagehide', flushNow);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'hidden') flushNow();
+      });
+    }
   }
   if (shadowFlushTimer) return;
   shadowFlushTimer = setTimeout(() => {
     void flushPendingShadowWrites();
-  }, 250);
+  }, 800);
 }
 
 export async function getShadowKey(key: string): Promise<string | null> {
@@ -331,5 +336,17 @@ export async function syncAllToShadowVault(): Promise<void> {
     });
   } catch {
     // ignore
+  }
+}
+export async function requestPersistentBrowserStorage(): Promise<boolean> {
+  try {
+    if (typeof navigator === 'undefined' || !navigator.storage?.persist) return false;
+    if (typeof navigator.storage.persisted === 'function') {
+      const already = await navigator.storage.persisted();
+      if (already) return true;
+    }
+    return await navigator.storage.persist();
+  } catch {
+    return false;
   }
 }

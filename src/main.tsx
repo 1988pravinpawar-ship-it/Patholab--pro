@@ -10,6 +10,7 @@ import { installPermanentAutoCapitalizeRule } from './utils/autoCapitalize';
 import {
   PERMANENT_NO_AUTO_DELETE_RULE_KEY,
   PERMANENT_NO_AUTO_DELETE_VALUE,
+  requestPersistentBrowserStorage,
 } from './utils/storageKeys';
 import { runCoreSelfCheckAndRepair } from './core/coreSystemPolicy';
 import {
@@ -24,6 +25,7 @@ import { safeCopyText } from './utils/safeClipboard';
 // Hydrate 100% of settings, tests, profiles, shortcuts, doctors & reports BEFORE React reads localStorage
 hydrateLocalStorageFromDesktopVaultSync();
 installPersistentVaultAutoSync();
+void requestPersistentBrowserStorage();
 // Permanently enforce immutable core rule: NO report or bill is EVER auto-deleted
 try {
   if (typeof localStorage !== 'undefined' && localStorage.getItem(PERMANENT_NO_AUTO_DELETE_RULE_KEY) !== PERMANENT_NO_AUTO_DELETE_VALUE) {

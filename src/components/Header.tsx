@@ -92,7 +92,6 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenBarcodeStudio,
 }) => {
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [showSetupMenu, setShowSetupMenu] = useState(false);
   const [showDisplayMenu, setShowDisplayMenu] = useState(false);
   const [showInstallModal, setShowInstallModal] = useState(false);
   const [downloadingKey, setDownloadingKey] = useState<string | null>(null);
@@ -545,7 +544,7 @@ export const Header: React.FC<HeaderProps> = ({
     setDownloadBanner(null);
     const res = await triggerSafeDownload(url, filename, kind);
     setDownloadingKey(null);
-    setShowSetupMenu(false);
+    setShowDisplayMenu(false);
     if (res.ok) {
       setDownloadBanner({
         ok: true,
@@ -652,15 +651,6 @@ export const Header: React.FC<HeaderProps> = ({
             <h1 className="font-extrabold text-sm sm:text-base tracking-tight text-[#152230] leading-tight truncate">
               {(isMr && settings.labNameMarathi) || settings.labName}
             </h1>
-            <button
-              type="button"
-              onClick={() => setShowEditLabModal(true)}
-              className="pl-btn-tactile min-h-[30px] flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-white hover:bg-[#F1F5F9] text-[#152230] text-xs font-extrabold border border-[#64748B] cursor-pointer whitespace-nowrap shrink-0"
-              title={isMr ? 'लॅबचे नाव व माहिती त्वरित बदला' : 'Edit Lab Name & Info'}
-            >
-              <Edit3 className="w-3.5 h-3.5 text-[#0F766E]" />
-              <span className="hidden lg:inline">{isMr ? 'बदला' : 'Edit'}</span>
-            </button>
             <span className="hidden xl:inline text-xs font-bold text-[#334155] truncate max-w-[200px]">
               · {settings.phone}
             </span>
@@ -683,42 +673,27 @@ export const Header: React.FC<HeaderProps> = ({
               <span>{isMr ? 'बिल शोधा' : 'Search Bills'}</span>
             </button>
           )}
-          {onOpenBarcodeStudio && (
-            <button
-              type="button"
-              onClick={onOpenBarcodeStudio}
-              className="pl-btn-tactile min-h-[36px] flex items-center gap-1.5 px-3 py-1 bg-white hover:bg-[#F1F5F9] text-[#152230] text-xs sm:text-sm font-extrabold rounded-lg border border-[#64748B] cursor-pointer whitespace-nowrap"
-              title={
-                isMr
-                  ? 'बारकोड, स्टिकर प्रिंट आणि स्कॅनर स्टुडिओ उघडा'
-                  : 'Open Barcode, Sticker Print & Scanner Studio'
-              }
-            >
-              <ScanLine className="w-4 h-4 text-[#1D4ED8]" />
-              <span className="hidden md:inline">{isMr ? 'बारकोड' : 'Barcode'}</span>
-            </button>
-          )}
-          <UserGuideModal language={language} />
 
+          {/* Single Unified Tools, Display & Setup Dropdown (zero features deleted, much slimmer header) */}
           <div className="relative">
             <button
               type="button"
               onClick={() => setShowDisplayMenu((p) => !p)}
               className={`pl-btn-tactile min-h-[36px] flex items-center gap-1.5 px-3 py-1 text-xs sm:text-sm font-extrabold rounded-lg border cursor-pointer whitespace-nowrap ${
                 showDisplayMenu
-                  ? 'bg-[#0F766E] text-white border-[#0A4F49]'
+                  ? 'bg-[#17324D] text-white border-[#0F172A]'
                   : 'bg-white hover:bg-[#F1F5F9] text-[#152230] border-[#64748B]'
               }`}
               title={
                 isMr
-                  ? 'स्क्रीन साईज, अक्षर आकार, लाईन स्पेस व टूल्स'
-                  : 'Screen Size, Font, Line Spacing & Utilities'
+                  ? 'लॅब एडिट, बारकोड, झूम, बॅकअप, यूझर गाईड आणि Windows Setup'
+                  : 'Edit Lab, Barcode, Display Zoom, Backup, Guide & Setup'
               }
             >
-              <Type className={`w-4 h-4 ${showDisplayMenu ? 'text-teal-100' : 'text-[#0F766E]'}`} />
-              <span className="hidden sm:inline">{isMr ? 'डिस्प्ले व साईज' : 'Display'}</span>
+              <Type className={`w-4 h-4 ${showDisplayMenu ? 'text-teal-200' : 'text-[#0F766E]'}`} />
+              <span>{isMr ? 'टूल्स व सेटअप' : 'Tools'}</span>
               <span
-                className={`text-[11px] font-mono px-1.5 py-0.5 rounded font-extrabold ${
+                className={`hidden sm:inline text-[11px] font-mono px-1.5 py-0.5 rounded font-extrabold ${
                   showDisplayMenu
                     ? 'bg-[#0A4F49] text-teal-100'
                     : 'bg-[#E2E8F0] text-[#152230] border border-[#94A3B8]'
@@ -726,6 +701,7 @@ export const Header: React.FC<HeaderProps> = ({
               >
                 {zoomPct}%
               </span>
+              <ChevronDown className="w-3.5 h-3.5 opacity-80" />
             </button>
 
             {showDisplayMenu && (
@@ -733,11 +709,92 @@ export const Header: React.FC<HeaderProps> = ({
                 <div className="fixed inset-0 z-40" onClick={() => setShowDisplayMenu(false)} />
                 <div
                   onClick={(e) => e.stopPropagation()}
-                  className="absolute right-0 mt-2 w-80 sm:w-96 bg-[#17324D] border-2 border-[#0F766E] rounded-2xl shadow-2xl p-4 z-50 space-y-3.5 text-white text-sm"
+                  className="absolute right-0 mt-2 w-80 sm:w-96 max-h-[82vh] overflow-y-auto bg-[#17324D] border-2 border-[#0F766E] rounded-2xl shadow-2xl p-4 z-50 space-y-3.5 text-white text-sm"
                 >
-                  <div className="flex items-center justify-between border-b border-white/15 pb-2">
-                    <span className="font-extrabold text-teal-200 flex items-center gap-1.5">
-                      <Type className="w-4 h-4" />
+                  {/* Quick Secondary Tools Grid */}
+                  <div className="space-y-1.5 pb-3 border-b border-white/15">
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-teal-200">
+                      {isMr ? 'जलद टूल्स (एकत्रित)' : 'Quick Tools'}
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowDisplayMenu(false);
+                          setShowEditLabModal(true);
+                        }}
+                        className="min-h-[36px] flex items-center gap-1.5 px-2.5 py-1.5 bg-[#1E3F60] hover:bg-[#264F77] rounded-xl text-xs font-bold border border-[#35618C] cursor-pointer"
+                      >
+                        <Edit3 className="w-3.5 h-3.5 text-teal-300 shrink-0" />
+                        <span className="truncate">{isMr ? 'लॅब नाव बदला' : 'Edit Lab Info'}</span>
+                      </button>
+
+                      {onOpenBarcodeStudio && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowDisplayMenu(false);
+                            onOpenBarcodeStudio();
+                          }}
+                          className="min-h-[36px] flex items-center gap-1.5 px-2.5 py-1.5 bg-[#1E3F60] hover:bg-[#264F77] rounded-xl text-xs font-bold border border-[#35618C] cursor-pointer"
+                        >
+                          <ScanLine className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+                          <span className="truncate">{isMr ? 'बारकोड स्टुडिओ' : 'Barcode Studio'}</span>
+                        </button>
+                      )}
+
+                      <UserGuideModal
+                        language={language}
+                        triggerLabel={isMr ? 'यूझर गाईड' : 'User Guide'}
+                        triggerClassName="min-h-[36px] flex items-center gap-1.5 px-2.5 py-1.5 bg-[#1E3F60] hover:bg-[#264F77] rounded-xl text-xs font-bold border border-[#35618C] cursor-pointer text-white w-full"
+                      />
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowDisplayMenu(false);
+                          exportFullBackup();
+                        }}
+                        className="min-h-[36px] flex items-center gap-1.5 px-2.5 py-1.5 bg-[#1E3F60] hover:bg-[#264F77] rounded-xl text-xs font-bold border border-[#35618C] cursor-pointer"
+                      >
+                        <Save className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                        <span className="truncate">{isMr ? 'JSON बॅकअप' : 'JSON Backup'}</span>
+                      </button>
+
+                      {onToggleDesktopView && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onToggleDesktopView();
+                            setShowDisplayMenu(false);
+                          }}
+                          className={`min-h-[36px] flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-bold border cursor-pointer ${
+                            isDesktopView ? 'bg-[#0F766E] border-teal-300' : 'bg-[#1E3F60] border-[#35618C]'
+                          }`}
+                        >
+                          <MonitorDown className="w-3.5 h-3.5 shrink-0" />
+                          <span className="truncate">{isMr ? 'डेस्कटॉप व्ह्यू' : 'Desktop View'}</span>
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          toggleFullscreen();
+                          setShowDisplayMenu(false);
+                        }}
+                        className="min-h-[36px] flex items-center gap-1.5 px-2.5 py-1.5 bg-[#1E3F60] hover:bg-[#264F77] rounded-xl text-xs font-bold border border-[#35618C] cursor-pointer"
+                      >
+                        {isFullscreen ? <Minimize2 className="w-3.5 h-3.5 shrink-0" /> : <Maximize2 className="w-3.5 h-3.5 shrink-0" />}
+                        <span className="truncate">{isFullscreen ? 'Exit Full' : 'Fullscreen'}</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Screen Scale & Typography */}
+                  <div className="flex items-center justify-between border-b border-white/15 pb-1.5">
+                    <span className="font-extrabold text-teal-200 flex items-center gap-1.5 text-xs">
+                      <Type className="w-3.5 h-3.5" />
                       <span>{isMr ? 'स्क्रीन साईज व अक्षर नियंत्रण' : 'Screen Scale & Typography'}</span>
                     </span>
                     <button
@@ -750,7 +807,7 @@ export const Header: React.FC<HeaderProps> = ({
                           uiFontSize: 'normal',
                         })
                       }
-                      className="text-xs px-2 py-1 rounded bg-[#102438] hover:bg-white/15 text-teal-200 font-bold flex items-center gap-1 cursor-pointer"
+                      className="text-xs px-2 py-0.5 rounded bg-[#102438] hover:bg-white/15 text-teal-200 font-bold flex items-center gap-1 cursor-pointer"
                     >
                       <RotateCcw className="w-3 h-3" />
                       <span>Reset</span>
@@ -873,172 +930,70 @@ export const Header: React.FC<HeaderProps> = ({
                     />
                   </label>
 
-                  <div className="pt-2 border-t border-white/15 grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowDisplayMenu(false);
-                        exportFullBackup();
-                      }}
-                      className="min-h-[36px] flex items-center justify-center gap-1.5 px-2.5 py-1.5 bg-[#1E3F60] hover:bg-[#264F77] rounded-xl text-xs font-bold border border-[#35618C] cursor-pointer"
-                    >
-                      <Save className="w-3.5 h-3.5 text-teal-300" />
-                      <span>{isMr ? 'JSON बॅकअप' : 'JSON Backup'}</span>
-                    </button>
-
-                    {onToggleDesktopView && (
+                  {/* Windows Setup & Updates Section (merged here so header stays clean) */}
+                  <div className="pt-2.5 border-t border-white/15 space-y-2">
+                    <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-teal-200">
+                      <span>{isMr ? 'Windows Setup व अपडेट्स' : 'Windows Setup & Updates'}</span>
+                      <span className="font-mono text-white/80">v{APP_VERSION}</span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        disabled={downloadingKey !== null}
+                        onClick={(e) =>
+                          handleQuickDownload(
+                            e,
+                            'exe',
+                            `/PathoLab_Pro_Setup.exe?v=${encodeURIComponent(APP_VERSION)}`,
+                            'PathoLab_Pro_Setup.exe',
+                            'exe'
+                          )
+                        }
+                        className="min-h-[36px] flex items-center justify-center gap-1.5 px-2.5 py-1.5 bg-[#0F766E] hover:bg-[#115E59] disabled:opacity-60 rounded-xl text-xs font-bold cursor-pointer"
+                      >
+                        <MonitorDown className="w-3.5 h-3.5 shrink-0" />
+                        <span className="truncate">{isMr ? 'Setup.exe' : 'Setup.exe'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={downloadingKey !== null}
+                        onClick={(e) =>
+                          handleQuickDownload(
+                            e,
+                            'zip',
+                            `/PathoLab_Pro_Windows7_Setup.zip?v=${encodeURIComponent(APP_VERSION)}`,
+                            'PathoLab_Pro_Windows7_Setup.zip',
+                            'zip'
+                          )
+                        }
+                        className="min-h-[36px] flex items-center justify-center gap-1.5 px-2.5 py-1.5 bg-[#1E3F60] hover:bg-[#264F77] disabled:opacity-60 rounded-xl text-xs font-bold border border-[#35618C] cursor-pointer"
+                      >
+                        <Download className="w-3.5 h-3.5 text-teal-300 shrink-0" />
+                        <span className="truncate">{isMr ? 'Setup ZIP' : 'Setup ZIP'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isCheckingUpdate}
+                        onClick={() => {
+                          setShowDisplayMenu(false);
+                          checkForUpdate(true);
+                        }}
+                        className="min-h-[36px] flex items-center justify-center gap-1.5 px-2.5 py-1.5 bg-[#1E3F60] hover:bg-[#264F77] text-teal-200 rounded-xl text-xs font-bold border border-[#35618C] cursor-pointer"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${isCheckingUpdate ? 'animate-spin' : ''}`} />
+                        <span className="truncate">{isMr ? 'अपडेट तपासा' : 'Check Updates'}</span>
+                      </button>
                       <button
                         type="button"
                         onClick={() => {
-                          onToggleDesktopView();
                           setShowDisplayMenu(false);
+                          setShowInstallModal(true);
                         }}
-                        className={`min-h-[36px] flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-bold border cursor-pointer ${
-                          isDesktopView ? 'bg-[#0F766E] border-teal-300' : 'bg-[#1E3F60] border-[#35618C]'
-                        }`}
+                        className="min-h-[36px] flex items-center justify-center gap-1.5 px-2.5 py-1.5 bg-[#1D4ED8] hover:bg-blue-700 rounded-xl text-xs font-bold cursor-pointer"
                       >
-                        <MonitorDown className="w-3.5 h-3.5" />
-                        <span>{isMr ? 'डेस्कटॉप व्ह्यू' : 'Desktop View'}</span>
+                        <span className="truncate">{isMr ? 'इन्स्टॉल गाईड' : 'Install Guide'}</span>
                       </button>
-                    )}
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        toggleFullscreen();
-                        setShowDisplayMenu(false);
-                      }}
-                      className="min-h-[36px] flex items-center justify-center gap-1.5 px-2.5 py-1.5 bg-[#1E3F60] hover:bg-[#264F77] rounded-xl text-xs font-bold border border-[#35618C] cursor-pointer"
-                    >
-                      {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
-                      <span>{isFullscreen ? 'Exit Full' : 'Fullscreen'}</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowDisplayMenu(false);
-                        setActiveTab('settings');
-                      }}
-                      className="min-h-[36px] flex items-center justify-center gap-1.5 px-2.5 py-1.5 bg-[#1E3F60] hover:bg-[#264F77] rounded-xl text-xs font-bold border border-[#35618C] cursor-pointer"
-                    >
-                      <Settings className="w-3.5 h-3.5 text-amber-300" />
-                      <span>{isMr ? 'सर्व सेटिंग्ज' : 'All Settings'}</span>
-                    </button>
-                  </div>
-                </div>
-              </>
-            )}
-          </div>
-
-          <div className="relative">
-            <button
-              type="button"
-              onClick={() => setShowSetupMenu((p) => !p)}
-              className="pl-btn-tactile min-h-[36px] flex items-center gap-1 px-3 py-1 bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-xs sm:text-sm font-extrabold rounded-lg border border-[#1E3A8A] cursor-pointer"
-              title={isMr ? '१-क्लिक Windows Setup.exe डाऊनलोड करा' : 'Download 1-Click Windows Setup.exe'}
-            >
-              <Download className="w-4 h-4 text-white" />
-              <span className="hidden md:inline">Setup</span>
-              <ChevronDown className="w-3.5 h-3.5 text-blue-100" />
-            </button>
-
-            {showSetupMenu && (
-              <>
-                <div className="fixed inset-0 z-40" onClick={() => setShowSetupMenu(false)} />
-                <div
-                  onClick={(e) => e.stopPropagation()}
-                  className="absolute right-0 mt-2 w-80 bg-[#17324D] border-2 border-[#0F766E] rounded-2xl shadow-2xl p-2.5 z-50 space-y-2 text-sm text-white"
-                >
-                  <button
-                    type="button"
-                    disabled={downloadingKey !== null}
-                    onClick={(e) =>
-                      handleQuickDownload(
-                        e,
-                        'exe',
-                        `/PathoLab_Pro_Setup.exe?v=${encodeURIComponent(APP_VERSION)}`,
-                        'PathoLab_Pro_Setup.exe',
-                        'exe'
-                      )
-                    }
-                    className="w-full min-h-[50px] text-left flex items-center gap-2.5 p-2.5 rounded-xl bg-[#0F766E] hover:bg-[#115E59] disabled:opacity-60 text-white font-bold transition shadow-xs cursor-pointer"
-                  >
-                    <MonitorDown className="w-5 h-5 shrink-0 text-white" />
-                    <div>
-                      <div className="font-bold flex items-center gap-1.5 text-sm">
-                        <span>
-                          {downloadingKey === 'exe'
-                            ? isMr
-                              ? 'Setup.exe डाऊनलोड होत आहे...'
-                              : 'Downloading Setup.exe...'
-                            : isMr
-                            ? '१-क्लिक Windows Setup.exe'
-                            : '1-Click Windows Setup.exe'}
-                        </span>
-                        <span className="text-xs bg-white/20 text-white px-1.5 py-0.5 rounded font-mono">v{APP_VERSION}</span>
-                      </div>
-                      <div className="text-xs text-teal-100 font-normal">
-                        {isMr ? 'Win 7/8/10/11 • डबल-क्लिक इन्स्टॉल' : 'Win 7-11 • Double-click auto-install'}
-                      </div>
                     </div>
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={downloadingKey !== null}
-                    onClick={(e) =>
-                      handleQuickDownload(
-                        e,
-                        'zip',
-                        `/PathoLab_Pro_Windows7_Setup.zip?v=${encodeURIComponent(APP_VERSION)}`,
-                        'PathoLab_Pro_Windows7_Setup.zip',
-                        'zip'
-                      )
-                    }
-                    className="w-full min-h-[46px] text-left flex items-center gap-2.5 p-2.5 rounded-xl bg-[#1E3F60] hover:bg-[#264F77] disabled:opacity-60 text-white font-semibold transition border border-[#35618C] cursor-pointer"
-                  >
-                    <Download className="w-4 h-4 shrink-0 text-teal-300" />
-                    <div>
-                      <div className="font-bold text-sm">
-                        {downloadingKey === 'zip'
-                          ? isMr
-                            ? 'ZIP डाऊनलोड होत आहे...'
-                            : 'Downloading ZIP...'
-                          : isMr
-                          ? 'Setup.exe ZIP पॅकेज'
-                          : 'Setup.exe ZIP Package'}
-                      </div>
-                      <div className="text-xs text-slate-200 font-normal">
-                        {isMr ? 'Extract करून Setup.exe चालवा' : 'Extract & run PathoLab_Pro_Setup.exe'}
-                      </div>
-                    </div>
-                  </button>
-
-                  <div className="pt-1.5 border-t border-[#2B4C6F] space-y-2">
-                    <button
-                      type="button"
-                      disabled={isCheckingUpdate}
-                      onClick={() => {
-                        setShowSetupMenu(false);
-                        checkForUpdate(true);
-                      }}
-                      className="w-full min-h-[38px] flex items-center justify-center gap-2 px-3 py-1.5 bg-[#1E3F60] hover:bg-[#264F77] text-teal-200 text-xs font-bold rounded-xl border border-[#35618C] cursor-pointer"
-                    >
-                      <RefreshCw className={`w-3.5 h-3.5 ${isCheckingUpdate ? 'animate-spin' : ''}`} />
-                      <span>{isMr ? 'ऑनलाइन अपडेट तपासा' : 'Check for Online Updates'}</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowSetupMenu(false);
-                        setShowInstallModal(true);
-                      }}
-                      className="w-full min-h-[38px] flex items-center justify-center gap-2 px-3 py-1.5 bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-bold rounded-xl shadow-sm transition cursor-pointer"
-                    >
-                      <span>{isMr ? 'सेटअप विंडो व गाईड उघडा' : 'Open Setup Download Window'}</span>
-                    </button>
                   </div>
                 </div>
               </>

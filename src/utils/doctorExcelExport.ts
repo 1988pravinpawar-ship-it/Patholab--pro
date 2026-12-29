@@ -20,6 +20,14 @@ export interface DoctorLedgerEntryLike {
   doctorCollectedAmount?: number;
   overpaymentAmount?: number;
   isCancelled?: boolean;
+  commissionBase?: number;
+  commissionRate?: number;
+  labShare?: number;
+  doctorBalanceAmount?: number;
+  directCreditAmount?: number;
+  doctorAccountMode?: 'normal' | 'free-no-charge' | 'free-deduct-doctor' | 'lump-sum-lab' | 'lump-sum-doctor';
+  lossAmount?: number;
+  isFullyRefunded?: boolean;
 }
 
 export interface DoctorMonthlySheetRow {
@@ -29,11 +37,13 @@ export interface DoctorMonthlySheetRow {
   patientName: string;
   total: number;
   balance: number;
-  free: number;
   discount: number;
+  free: number;
+  directCredit?: number;
   billNumber: string;
   statusNote: string;
   validCharge: number;
+  lossAmount?: number;
 }
 
 export interface DoctorMonthlySheetSummary {
@@ -43,9 +53,14 @@ export interface DoctorMonthlySheetSummary {
   rows: DoctorMonthlySheetRow[];
   totalSum: number;
   balanceSum: number;
-  freeSum: number;
   discountSum: number;
-  netPayForDoctor: number; // totalSum - balanceSum
+  freeSum: number;
+  directCreditSum: number;
+  commissionRate: number;
+  doctorGrossCommission: number; // totalSum * (commissionRate / 100)
+  netPayForDoctor: number; // doctorGrossCommission + directCreditSum - balanceSum
+  labShareTotal: number; // totalSum - doctorGrossCommission - directCreditSum + balanceSum
+  totalLossSum: number;
   doctorCollectedSum: number;
   overpaymentSum: number;
   netCommissionSum: number;
@@ -102,36 +117,57 @@ export function getMonthDateRange(monthStr: string): {
 }
 
 /**
- * Builds the exact photo-matched monthly sheet rows & bottom summary:
- * DATE | PATIENT NAME | TOTAL | BALANCE | FREE | DISCOUNT
- * Bottom:
- *   TOTAL = totalSum - balanceSum = netPayForDoctor
- *   TOTAL = netPayForDoctor PAY FOR DOCTOR
- *   TOTAL BALANCE = balanceSum
- *   TOTAL FREE = freeSum
- *   TOTAL DISCOUNT = discountSum
+ * Keeps ONLY First Name + Last Name (removes middle name when 3+ words).
+ * Matches user confirmed Doctor Sheet rule: no middle name, no patient ID, no bill number.
+ */
+export function formatFirstLastName(fullName?: string): string {
+  const clean = String(fullName || '').replace(/\s+/g, ' ').trim();
+  if (!clean) return '';
+  const parts = clean.split(' ');
+  if (parts.length <= 2) return clean.toUpperCase();
+  return `${parts[0]} ${parts[parts.length - 1]}`.toUpperCase();
+}
+
+/**
+ * Builds the exact confirmed Doctor Sheet rows & bottom step-by-step summary:
+ * DATE | PATIENT NAME | TOTAL | BALANCE | DISCOUNT | FREE
  *
- * Math guarantee:
- * - Free-only (100% concession / zero payable): TOTAL is blank, FREE = concession (or gross).
- * - Normal / Partial / Unpaid bill: TOTAL = billAmount - concession - discount (= net payable),
- *   BALANCE = balanceDue, so TOTAL - BALANCE ALWAYS equals exact collected amount.
- * - Cancelled bills are excluded from monetary column sums.
+ * Confirmed Formula (100% locked with user):
+ * - TOTAL = Pure commission base (Gross - GST - Discount - Direct/Outsource/Extra Costs - Uncollected).
+ *           Blank (0) on Free / Lump-Sum / Staff rows.
+ * - BALANCE = Any amount to deduct from Doctor (Doctor collected directly, Lump-Sum paid to Doctor,
+ *             Free deducted from Doctor, Direct Deduction).
+ * - DISCOUNT = Information-only column (never deducted a second time).
+ * - FREE = Free test amount for Patient / Staff / Doctor.
+ * - Bottom step-by-step:
+ *     TOTAL (BASE) = sum(TOTAL)
+ *     DOCTOR SHARE (X%) = TOTAL * X%
+ *     MINUS BALANCE = - sum(BALANCE)
+ *     PAY FOR DOCTOR = DOCTOR SHARE - BALANCE
+ *   (Plus info-only lines: TOTAL BALANCE, TOTAL DISCOUNT PATIENT, TOTAL FREE)
  */
 export function buildDoctorMonthlySheetData(
   monthStr: string,
-  monthEntries: DoctorLedgerEntryLike[]
+  monthEntries: DoctorLedgerEntryLike[],
+  doctorCommissionRate?: number
 ): DoctorMonthlySheetSummary {
   const range = getMonthDateRange(monthStr);
   const patientEntries = monthEntries.filter(
     (e) =>
       (e.entryKind === 'patient' || (!e.entryKind && !e.patientName.startsWith('['))) &&
       !e.isCancelled &&
+      !e.isFullyRefunded &&
       e.statusNote !== 'Cancelled'
   );
 
   const sorted = [...patientEntries].sort((a, b) =>
     normalizeLedgerDate(a.date).localeCompare(normalizeLedgerDate(b.date))
   );
+
+  const detectedRate =
+    doctorCommissionRate !== undefined
+      ? Math.max(0, Math.min(100, Number(doctorCommissionRate) || 0))
+      : sorted.find((e) => (e.commissionRate ?? 0) > 0)?.commissionRate ?? 0;
 
   const rows: DoctorMonthlySheetRow[] = sorted.map((e) => {
     const iso = normalizeLedgerDate(e.date);
@@ -140,36 +176,58 @@ export function buildDoctorMonthlySheetData(
     const gross = Math.max(0, Number(e.billAmount) || 0);
     const discount = Math.max(0, Number(e.discountAmount) || 0);
     const free = Math.max(0, Number(e.freeAmount) || 0);
-    const balance = Math.max(0, Number(e.balanceDue) || 0);
-    const computedNetPayable =
-      e.netPayable !== undefined && e.netPayable !== null
-        ? Math.max(0, Number(e.netPayable) || 0)
-        : Math.max(0, gross - discount - free);
+    const mode = e.doctorAccountMode || 'normal';
 
-    // Free-only patient (100% waived): TOTAL stays blank and full waived amount appears in FREE
-    const isFreeOnly = free > 0 && computedNetPayable === 0 && balance === 0;
-    const total = isFreeOnly ? 0 : round2(computedNetPayable);
+    const isNonCommissionMode =
+      mode === 'free-no-charge' ||
+      mode === 'free-deduct-doctor' ||
+      mode === 'lump-sum-lab' ||
+      mode === 'lump-sum-doctor';
+
+    const baseVal = isNonCommissionMode
+      ? 0
+      : e.commissionBase !== undefined && e.commissionBase !== null
+      ? Math.max(0, Number(e.commissionBase) || 0)
+      : (() => {
+          const fallbackNet =
+            e.netPayable !== undefined && e.netPayable !== null
+              ? Math.max(0, Number(e.netPayable) || 0)
+              : Math.max(0, gross - discount - free);
+          const isFreeOnly = free > 0 && fallbackNet === 0;
+          return isFreeOnly ? 0 : fallbackNet;
+        })();
+
+    const balance =
+      e.doctorBalanceAmount !== undefined && e.doctorBalanceAmount !== null
+        ? Math.max(0, Number(e.doctorBalanceAmount) || 0)
+        : Math.max(0, Number(e.doctorCollectedAmount) || 0);
 
     return {
       day: dayNum,
       isoDate: iso,
       dmyDate: formatLedgerDateDMY(iso),
-      patientName: (e.patientName || '').trim().toUpperCase(),
-      total,
+      patientName: formatFirstLastName(e.patientName),
+      total: round2(baseVal),
       balance: round2(balance),
-      free: round2(free),
       discount: round2(discount),
+      free: round2(free),
+      directCredit: round2(Math.max(0, Number(e.directCreditAmount) || 0)),
       billNumber: e.billNumber || '',
       statusNote: e.statusNote || '',
       validCharge: round2(e.validCharge),
+      lossAmount: round2(e.lossAmount || 0),
     };
   });
 
   const totalSum = round2(rows.reduce((s, r) => s + r.total, 0));
   const balanceSum = round2(rows.reduce((s, r) => s + r.balance, 0));
-  const freeSum = round2(rows.reduce((s, r) => s + r.free, 0));
   const discountSum = round2(rows.reduce((s, r) => s + r.discount, 0));
-  const netPayForDoctor = round2(totalSum - balanceSum);
+  const freeSum = round2(rows.reduce((s, r) => s + r.free, 0));
+  const directCreditSum = round2(rows.reduce((s, r) => s + (r.directCredit || 0), 0));
+  const totalLossSum = round2(rows.reduce((s, r) => s + (r.lossAmount || 0), 0));
+  const doctorGrossCommission = round2((totalSum * detectedRate) / 100);
+  const netPayForDoctor = round2(doctorGrossCommission + directCreditSum - balanceSum);
+  const labShareTotal = round2(totalSum - doctorGrossCommission - directCreditSum + balanceSum);
   const doctorCollectedSum = round2(
     sorted.reduce((s, e) => s + Math.max(0, Number(e.doctorCollectedAmount) || 0), 0)
   );
@@ -187,9 +245,14 @@ export function buildDoctorMonthlySheetData(
     rows,
     totalSum,
     balanceSum,
-    freeSum,
     discountSum,
+    freeSum,
+    directCreditSum,
+    commissionRate: detectedRate,
+    doctorGrossCommission,
     netPayForDoctor,
+    labShareTotal,
+    totalLossSum,
     doctorCollectedSum,
     overpaymentSum,
     netCommissionSum,
@@ -215,8 +278,8 @@ function buildPhotoMatchedWorksheet(
     setCell(0, 5, { t: 's', v: labName });
   }
 
-  // Row 2 (r=1): Exact column headers from user photo
-  const headers = ['DATE', 'PATIENT NAME', 'TOTAL', 'BALANCE', 'FREE', 'DISCOUNT'];
+  // Row 2 (r=1): EXACT 6 confirmed columns ONLY — NO Bill No, NO Patient ID, NO extra columns!
+  const headers = ['DATE', 'PATIENT NAME', 'TOTAL', 'BALANCE', 'DISCOUNT', 'FREE'];
   headers.forEach((h, c) => {
     setCell(1, c, { t: 's', v: h });
   });
@@ -231,8 +294,8 @@ function buildPhotoMatchedWorksheet(
     setCell(r, 1, { t: 's', v: row.patientName });
     if (row.total > 0) setCell(r, 2, { t: 'n', v: row.total });
     if (row.balance > 0) setCell(r, 3, { t: 'n', v: row.balance });
-    if (row.free > 0) setCell(r, 4, { t: 'n', v: row.free });
-    if (row.discount > 0) setCell(r, 5, { t: 'n', v: row.discount });
+    if (row.discount > 0) setCell(r, 4, { t: 'n', v: row.discount });
+    if (row.free > 0) setCell(r, 5, { t: 'n', v: row.free });
   });
 
   const lastDataRowIdx = Math.max(firstDataRowIdx, firstDataRowIdx + sheet.rows.length - 1);
@@ -240,11 +303,10 @@ function buildPhotoMatchedWorksheet(
   const lastDataExcelRow = lastDataRowIdx + 1;
   const hasData = sheet.rows.length > 0;
 
-  // Separator blank row + Totals row with live Excel =SUM() formulas
+  // Separator blank row + Totals row with live Excel =SUM() formulas (100% unlocked & editable!)
   const totRowIdx = firstDataRowIdx + Math.max(sheet.rows.length, 1) + 1;
   const totExcelRow = totRowIdx + 1;
 
-  // Visual underscore divider row immediately above totals (visible in Excel/LibreOffice/SheetJS CE)
   const sepRowIdx = totRowIdx - 1;
   [2, 3, 4, 5].forEach((c) => {
     setCell(sepRowIdx, c, { t: 's', v: '________' });
@@ -258,86 +320,70 @@ function buildPhotoMatchedWorksheet(
     ? { t: 'n', f: `SUM(D${firstDataExcelRow}:D${lastDataExcelRow})`, v: sheet.balanceSum }
     : { t: 'n', v: 0 });
   setCell(totRowIdx, 4, hasData
-    ? { t: 'n', f: `SUM(E${firstDataExcelRow}:E${lastDataExcelRow})`, v: sheet.freeSum }
+    ? { t: 'n', f: `SUM(E${firstDataExcelRow}:E${lastDataExcelRow})`, v: sheet.discountSum }
     : { t: 'n', v: 0 });
   setCell(totRowIdx, 5, hasData
-    ? { t: 'n', f: `SUM(F${firstDataExcelRow}:F${lastDataExcelRow})`, v: sheet.discountSum }
+    ? { t: 'n', f: `SUM(F${firstDataExcelRow}:F${lastDataExcelRow})`, v: sheet.freeSum }
     : { t: 'n', v: 0 });
 
-  // Bottom Calculation Block matching user photo exactly (with live Excel formulas!)
-  const calcRow1 = totRowIdx + 2;
-  const calcRow2 = totRowIdx + 3;
-  const calcRow3 = totRowIdx + 5;
-  const calcRow4 = totRowIdx + 6;
-  const calcRow5 = totRowIdx + 7;
+  // Confirmed Step-by-Step Plus/Minus Calculation Block (live editable Excel formulas!)
+  const hasCredit = sheet.directCreditSum > 0;
+  const rShare = totRowIdx + 2;
+  const rCredit = hasCredit ? rShare + 1 : -1;
+  const rMinus = hasCredit ? rShare + 2 : rShare + 1;
+  const rPay = rMinus + 1;
+  const rInfoBal = rPay + 2;
+  const rInfoDisc = rInfoBal + 1;
+  const rInfoFree = rInfoDisc + 1;
 
-  // Row: "TOTAL = 9800 - 300 = 9500"
-  setCell(calcRow1, 1, {
-    t: 's',
-    f: `"TOTAL = "&C${totExcelRow}&" - "&D${totExcelRow}&" = "&(C${totExcelRow}-D${totExcelRow})`,
-    v: `TOTAL = ${sheet.totalSum} - ${sheet.balanceSum} = ${sheet.netPayForDoctor}`,
-  });
-
-  // Row: "TOTAL = 9500 PAY FOR DOCTOR"
-  setCell(calcRow2, 1, {
-    t: 's',
-    f: `"TOTAL = "&(C${totExcelRow}-D${totExcelRow})&" PAY FOR DOCTOR"`,
-    v: `TOTAL = ${sheet.netPayForDoctor} PAY FOR DOCTOR`,
-  });
-  setCell(calcRow2, 2, {
+  const rate = sheet.commissionRate || 0;
+  setCell(rShare, 1, { t: 's', v: `DOCTOR SHARE (${rate}%)` });
+  setCell(rShare, 2, {
     t: 'n',
-    f: `C${totExcelRow}-D${totExcelRow}`,
+    f: `ROUND(C${totExcelRow}*${rate}/100,2)`,
+    v: sheet.doctorGrossCommission,
+  });
+
+  if (hasCredit) {
+    setCell(rCredit, 1, { t: 's', v: 'PLUS DIRECT CREDIT / BONUS' });
+    setCell(rCredit, 2, {
+      t: 'n',
+      v: sheet.directCreditSum,
+    });
+  }
+
+  setCell(rMinus, 1, { t: 's', v: 'MINUS BALANCE (FROM DOCTOR)' });
+  setCell(rMinus, 2, {
+    t: 'n',
+    f: `-D${totExcelRow}`,
+    v: sheet.balanceSum > 0 ? -sheet.balanceSum : 0,
+  });
+
+  setCell(rPay, 1, { t: 's', v: 'PAY FOR DOCTOR' });
+  setCell(rPay, 2, {
+    t: 'n',
+    f: hasCredit ? `C${rShare + 1}+C${rCredit + 1}+C${rMinus + 1}` : `C${rShare + 1}+C${rMinus + 1}`,
     v: sheet.netPayForDoctor,
   });
 
-  // Row: "TOTAL BALANCE = 300"
-  setCell(calcRow3, 1, {
-    t: 's',
-    f: `"TOTAL BALANCE = "&D${totExcelRow}`,
-    v: `TOTAL BALANCE = ${sheet.balanceSum}`,
-  });
-  setCell(calcRow3, 2, { t: 'n', f: `D${totExcelRow}`, v: sheet.balanceSum });
+  // Info-only summary lines (never deducted twice!)
+  setCell(rInfoBal, 1, { t: 's', v: 'TOTAL BALANCE' });
+  setCell(rInfoBal, 2, { t: 'n', f: `D${totExcelRow}`, v: sheet.balanceSum });
 
-  // Row: "TOTAL FREE = 2200"
-  setCell(calcRow4, 1, {
-    t: 's',
-    f: `"TOTAL FREE = "&E${totExcelRow}`,
-    v: `TOTAL FREE = ${sheet.freeSum}`,
-  });
-  setCell(calcRow4, 2, { t: 'n', f: `E${totExcelRow}`, v: sheet.freeSum });
+  setCell(rInfoDisc, 1, { t: 's', v: 'TOTAL DISCOUNT PATIENT' });
+  setCell(rInfoDisc, 2, { t: 'n', f: `E${totExcelRow}`, v: sheet.discountSum });
 
-  // Row: "TOTAL DISCOUNT = 200"
-  setCell(calcRow5, 1, {
-    t: 's',
-    f: `"TOTAL DISCOUNT = "&F${totExcelRow}`,
-    v: `TOTAL DISCOUNT = ${sheet.discountSum}`,
-  });
-  setCell(calcRow5, 2, { t: 'n', f: `F${totExcelRow}`, v: sheet.discountSum });
+  setCell(rInfoFree, 1, { t: 's', v: 'TOTAL FREE' });
+  setCell(rInfoFree, 2, { t: 'n', f: `F${totExcelRow}`, v: sheet.freeSum });
 
-  // Clean reconciliation note rows below the exact photo block
-  let lastRowIdx = calcRow5;
-  if (sheet.doctorCollectedSum > 0) {
-    lastRowIdx += 2;
-    setCell(lastRowIdx, 1, { t: 's', v: `DOCTOR COLLECTED DIRECTLY = ${sheet.doctorCollectedSum}` });
-    setCell(lastRowIdx, 2, { t: 'n', v: sheet.doctorCollectedSum });
-  }
-  if (sheet.overpaymentSum > 0) {
-    lastRowIdx += 1;
-    setCell(lastRowIdx, 1, { t: 's', v: `OVERPAYMENT (EXTRA / REFUND) = ${sheet.overpaymentSum}` });
-    setCell(lastRowIdx, 2, { t: 'n', v: sheet.overpaymentSum });
-  }
-  lastRowIdx += 1;
-  setCell(lastRowIdx, 1, { t: 's', v: `NET COMMISSION PAYABLE = ${sheet.netCommissionSum}` });
-  setCell(lastRowIdx, 2, { t: 'n', v: sheet.netCommissionSum });
-
-  ws['!ref'] = XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: lastRowIdx, c: 5 } });
+  ws['!ref'] = XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: rInfoFree, c: 5 } });
   ws['!cols'] = [
     { wch: 10 }, // DATE
-    { wch: 34 }, // PATIENT NAME
+    { wch: 30 }, // PATIENT NAME (First Last)
     { wch: 14 }, // TOTAL
     { wch: 14 }, // BALANCE
-    { wch: 14 }, // FREE
     { wch: 14 }, // DISCOUNT
+    { wch: 14 }, // FREE
   ];
   ws['!merges'] = [
     { s: { r: 0, c: 0 }, e: { r: 0, c: 2 } },
@@ -349,6 +395,7 @@ function buildPhotoMatchedWorksheet(
     fitToWidth: 1,
     fitToHeight: 0,
   };
+  // Explicitly NO !protect so the entire sheet stays 100% unlocked, editable & copy-pasteable!
   return ws;
 }
 
@@ -409,8 +456,8 @@ export function buildDoctorMonthlyWorkbook(params: {
     return wb;
   }
 
-  // Sheet 1: Exact Photo-Matched Monthly Sheet ("01.MM.YYYY")
-  const sheetData = buildDoctorMonthlySheetData(monthStr, ledger.monthEntries);
+  // Sheet 1: Exact Confirmed 6-Column Monthly Sheet ("01.MM.YYYY")
+  const sheetData = buildDoctorMonthlySheetData(monthStr, ledger.monthEntries, doctor?.commissionPercentage);
   const photoWs = buildPhotoMatchedWorksheet(sheetData, doctor?.name || 'Doctor', settings.labName);
   XLSX.utils.book_append_sheet(wb, photoWs, sheetData.sheetTabName);
 
@@ -486,6 +533,58 @@ export function exportDoctorExcelFile(params: {
   return fileName;
 }
 
+/**
+ * Builds an Annual Unlocked Excel Workbook (12 monthly sheet tabs: 01.01.YYYY .. 01.12.YYYY)
+ * Matching the user's confirmed clean 6-column format:
+ *   DATE | PATIENT NAME (First Last) | TOTAL | BALANCE | DISCOUNT | FREE
+ */
+export function buildDoctorAnnualWorkbook(params: {
+  doctor: DoctorProfile;
+  year: number;
+  monthlyEntriesByMonth: Record<string, DoctorLedgerEntryLike[]>;
+  settings: LabSettings;
+  onlyNonEmptyMonths?: boolean;
+}): XLSX.WorkBook {
+  const { doctor, year, monthlyEntriesByMonth, settings, onlyNonEmptyMonths } = params;
+  const wb = XLSX.utils.book_new();
+  let added = 0;
+
+  for (let m = 1; m <= 12; m++) {
+    const mm = String(m).padStart(2, '0');
+    const monthStr = `${year}-${mm}`;
+    const entries = monthlyEntriesByMonth[monthStr] || [];
+    const sheetData = buildDoctorMonthlySheetData(monthStr, entries, doctor.commissionPercentage);
+    if (onlyNonEmptyMonths && sheetData.rows.length === 0) continue;
+    const ws = buildPhotoMatchedWorksheet(sheetData, doctor.name, settings.labName);
+    XLSX.utils.book_append_sheet(wb, ws, sheetData.sheetTabName);
+    added++;
+  }
+
+  if (added === 0) {
+    const fallbackMonth = `${year}-01`;
+    const sheetData = buildDoctorMonthlySheetData(fallbackMonth, [], doctor.commissionPercentage);
+    const ws = buildPhotoMatchedWorksheet(sheetData, doctor.name, settings.labName);
+    XLSX.utils.book_append_sheet(wb, ws, sheetData.sheetTabName);
+  }
+
+  return wb;
+}
+
+export function exportDoctorAnnualExcelFile(params: {
+  doctor: DoctorProfile;
+  year: number;
+  monthlyEntriesByMonth: Record<string, DoctorLedgerEntryLike[]>;
+  settings: LabSettings;
+  customFilePrefix?: string;
+}): string {
+  const wb = buildDoctorAnnualWorkbook(params);
+  const safePrefix = (params.customFilePrefix || params.settings.labName || 'PathoLab').replace(/[^a-zA-Z0-9]/g, '_');
+  const safeDoc = (params.doctor.name || 'Doctor').replace(/[^a-zA-Z0-9]/g, '_');
+  const fileName = `${safePrefix}_${safeDoc}_${params.year}.xlsx`;
+  XLSX.writeFile(wb, fileName);
+  return fileName;
+}
+
 export function buildDoctorMonthlyCSV(params: {
   doctor?: DoctorProfile;
   monthStr: string;
@@ -518,40 +617,33 @@ export function buildDoctorMonthlyCSV(params: {
     return BOM + lines.join('\r\n');
   }
 
-  const sheet = buildDoctorMonthlySheetData(monthStr, ledger.monthEntries);
+  const sheet = buildDoctorMonthlySheetData(monthStr, ledger.monthEntries, doctor?.commissionPercentage);
   const lines: string[] = [
     [esc(sheet.rangeLabel), esc(''), esc(''), esc(doctor?.name || ''), esc(''), esc(settings.labName)].join(','),
-    ['DATE', 'PATIENT NAME', 'TOTAL', 'BALANCE', 'FREE', 'DISCOUNT'].map(esc).join(','),
+    ['DATE', 'PATIENT NAME', 'TOTAL', 'BALANCE', 'DISCOUNT', 'FREE'].map(esc).join(','),
     ...sheet.rows.map((r) =>
       [
         r.day,
         esc(r.patientName),
         r.total > 0 ? r.total : '',
         r.balance > 0 ? r.balance : '',
-        r.free > 0 ? r.free : '',
         r.discount > 0 ? r.discount : '',
+        r.free > 0 ? r.free : '',
       ].join(',')
     ),
     '',
-    ['', esc('TOTAL'), sheet.totalSum, sheet.balanceSum, sheet.freeSum, sheet.discountSum].join(','),
+    ['', esc('TOTAL'), sheet.totalSum, sheet.balanceSum, sheet.discountSum, sheet.freeSum].join(','),
     '',
-    ['', esc(`TOTAL = ${sheet.totalSum} - ${sheet.balanceSum} = ${sheet.netPayForDoctor}`)].join(','),
-    ['', esc(`TOTAL = ${sheet.netPayForDoctor} PAY FOR DOCTOR`)].join(','),
-    '',
-    ['', esc(`TOTAL BALANCE = ${sheet.balanceSum}`)].join(','),
-    ['', esc(`TOTAL FREE = ${sheet.freeSum}`)].join(','),
-    ['', esc(`TOTAL DISCOUNT = ${sheet.discountSum}`)].join(','),
-    ...(sheet.doctorCollectedSum > 0
-      ? [['', esc(`DOCTOR COLLECTED DIRECTLY = ${sheet.doctorCollectedSum}`)].join(',')]
+    ['', esc(`DOCTOR SHARE (${sheet.commissionRate}%)`), sheet.doctorGrossCommission].join(','),
+    ...(sheet.directCreditSum > 0
+      ? [['', esc('PLUS DIRECT CREDIT / BONUS'), sheet.directCreditSum].join(',')]
       : []),
-    ...(sheet.overpaymentSum > 0
-      ? [['', esc(`OVERPAYMENT (EXTRA / REFUND) = ${sheet.overpaymentSum}`)].join(',')]
-      : []),
-    ['', esc(`NET COMMISSION PAYABLE = ${sheet.netCommissionSum}`)].join(','),
+    ['', esc('MINUS BALANCE (FROM DOCTOR)'), sheet.balanceSum > 0 ? -sheet.balanceSum : 0].join(','),
+    ['', esc('PAY FOR DOCTOR'), sheet.netPayForDoctor].join(','),
     '',
-    esc('--- COMMISSION & PAYMENT LEDGER ---'),
-    ['Opening Balance', 'Valid Charges', 'Payments Made', 'Closing Balance'].map(esc).join(','),
-    [ledger.openingBalance, ledger.totalValidCharges, ledger.totalPaymentsMade, ledger.closingBalance].join(','),
+    ['', esc('TOTAL BALANCE'), sheet.balanceSum].join(','),
+    ['', esc('TOTAL DISCOUNT PATIENT'), sheet.discountSum].join(','),
+    ['', esc('TOTAL FREE'), sheet.freeSum].join(','),
   ];
 
   return BOM + lines.join('\r\n');

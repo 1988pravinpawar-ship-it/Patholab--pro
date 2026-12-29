@@ -906,6 +906,7 @@ export function computeBilling(
     concessionAmount,
     otherCharges,
     paidAmount,
+    gstAmount,
     overpaymentAmount,
     overpaymentAction: overpaymentAmount > 0 ? (currentBilling.overpaymentAction || 'Refund') : 'None',
     netPatientPayable,
@@ -1088,6 +1089,12 @@ export function calculateDoctorCommissionBase(
   labReceivableFromDoctor: number;
   labReceivableBreakdown: string;
   isSelf: boolean;
+  doctorAccountMode?: 'normal' | 'free-no-charge' | 'free-deduct-doctor' | 'lump-sum-lab' | 'lump-sum-doctor';
+  rawCommissionBase?: number;
+  lossAmount?: number;
+  isFullyRefunded?: boolean;
+  refundedAmount?: number;
+  doctorBalanceAmount?: number;
 } {
   const docClean = (report.patient.referringDoctor || '').toLowerCase().trim();
   const hasRealDoctorName = Boolean(docClean) && !docClean.includes('self') && !docClean.includes('स्वतः');
@@ -1103,6 +1110,7 @@ export function calculateDoctorCommissionBase(
   );
   const extraExpense = Math.max(0, report.billing.expenseAmount || 0);
   const directDeduction = Math.max(0, report.billing.directDeduction || 0);
+  const doctorBalanceDeduction = Math.max(0, report.billing.doctorBalanceDeduction || 0);
   const directCredit = Math.max(0, report.billing.directCredit || 0);
   const doctorCollectedFromPatient = Math.max(0, report.billing.doctorCollectedAmount || 0);
   const retainedExtraExcluded =
@@ -1114,8 +1122,61 @@ export function calculateDoctorCommissionBase(
   const outsourceCost = rawOutsourceCost > 0 ? rawOutsourceCost : Math.max(0, report.billing.outsourceCost || 0);
   const netPayable = report.billing.netPatientPayable ?? Math.max(0, gross - discount - concession);
   const badDebtExcluded = Math.min(netPayable, Math.max(0, report.billing.badDebtWrittenOff || 0));
+  const totalRefunded = (report.billing.refundHistory || []).reduce(
+    (s, rf) => s + Math.max(0, Number(rf.amount) || 0),
+    0
+  );
+  const isFullyRefunded =
+    report.reportStatus === 'Cancelled' ||
+    (netPayable > 0 && totalRefunded >= netPayable);
+  const partialRefund =
+    !isFullyRefunded && totalRefunded > 0
+      ? Math.min(netPayable > 0 ? netPayable : gross, totalRefunded)
+      : 0;
+  const mode = report.billing.doctorAccountMode || 'normal';
 
-  if (isSelf) {
+  if (isSelf || isFullyRefunded) {
+    return {
+      gross,
+      discount,
+      concession,
+      directCost,
+      otherDirectExpenses,
+      outsourceCost,
+      extraExpense,
+      uncollectedExcluded: 0,
+      retainedExtraExcluded,
+      badDebtExcluded,
+      commissionBase: 0,
+      commissionPercentage: 0,
+      labPercentage: isFullyRefunded ? 0 : 100,
+      grossCommissionAmount: 0,
+      directDeduction: 0,
+      directCredit: 0,
+      commissionAmount: 0,
+      labShare: isFullyRefunded
+        ? 0
+        : Math.max(0, Math.round((gross - discount - concession - partialRefund - directCost - otherDirectExpenses - outsourceCost - extraExpense + retainedExtraExcluded) * 100) / 100),
+      doctorCollectedFromPatient: 0,
+      labReceivableFromDoctor: 0,
+      labReceivableBreakdown: isFullyRefunded
+        ? 'Cancelled / Full Refund (Lab ₹0, Doctor ₹0)'
+        : 'Self Patient (0% Doctor Commission)',
+      isSelf,
+      doctorAccountMode: mode,
+      rawCommissionBase: 0,
+      lossAmount: 0,
+      isFullyRefunded,
+      refundedAmount: isFullyRefunded ? totalRefunded : partialRefund,
+      doctorBalanceAmount: 0,
+    };
+  }
+
+  // Confirmed Free / Staff / Lump-Sum modes (no commission earned on these)
+  if (mode === 'free-no-charge' || mode === 'lump-sum-lab') {
+    const labKept = mode === 'lump-sum-lab'
+      ? Math.max(0, Math.round(((report.billing.paidAmount || 0) - directCost - otherDirectExpenses - outsourceCost - extraExpense) * 100) / 100)
+      : 0;
     return {
       gross,
       discount,
@@ -1134,44 +1195,126 @@ export function calculateDoctorCommissionBase(
       directDeduction: 0,
       directCredit: 0,
       commissionAmount: 0,
-      labShare: Math.max(0, Math.round((gross - discount - concession - directCost - otherDirectExpenses - outsourceCost - extraExpense + retainedExtraExcluded) * 100) / 100),
-      doctorCollectedFromPatient: 0,
+      labShare: labKept,
+      doctorCollectedFromPatient,
       labReceivableFromDoctor: 0,
-      labReceivableBreakdown: 'Self Patient (0% Doctor Commission)',
-      isSelf: true,
+      labReceivableBreakdown:
+        mode === 'free-no-charge'
+          ? 'Full Free (No deduction from Doctor or Lab Balance)'
+          : 'Lump-Sum Paid to Lab (100% Lab, 0% Doctor Cut)',
+      isSelf: false,
+      doctorAccountMode: mode,
+      rawCommissionBase: 0,
+      lossAmount: 0,
+      isFullyRefunded: false,
+      doctorBalanceAmount: 0,
+    };
+  }
+
+  if (mode === 'free-deduct-doctor' || mode === 'lump-sum-doctor') {
+    const deductAmt = Math.max(
+      0,
+      Math.round(
+        (
+          mode === 'lump-sum-doctor'
+            ? (doctorCollectedFromPatient > 0
+                ? doctorCollectedFromPatient
+                : doctorBalanceDeduction > 0
+                ? doctorBalanceDeduction
+                : netPayable)
+            : (doctorBalanceDeduction > 0
+                ? doctorBalanceDeduction
+                : concession > 0
+                ? concession
+                : gross)
+        ) * 100
+      ) / 100
+    );
+    const totalBal = Math.round((deductAmt + directDeduction) * 100) / 100;
+    return {
+      gross,
+      discount,
+      concession,
+      directCost,
+      otherDirectExpenses,
+      outsourceCost,
+      extraExpense,
+      uncollectedExcluded: 0,
+      retainedExtraExcluded,
+      badDebtExcluded,
+      commissionBase: 0,
+      commissionPercentage: 0,
+      labPercentage: 100,
+      grossCommissionAmount: 0,
+      directDeduction,
+      directCredit,
+      commissionAmount: Math.max(0, Math.round(directCredit * 100) / 100),
+      labShare: deductAmt,
+      doctorCollectedFromPatient,
+      // Fix #3: Include directDeduction alongside deductAmt so ledger and 6-column sheet BALANCE match 100%
+      labReceivableFromDoctor: totalBal,
+      labReceivableBreakdown:
+        mode === 'lump-sum-doctor'
+          ? `Lump-Sum / Staff Paid to Doctor ₹${deductAmt}${directDeduction > 0 ? ` + Direct Ded ₹${directDeduction}` : ''} = ₹${totalBal} deducted from Doctor`
+          : `Free Deducted from Doctor ₹${deductAmt}${directDeduction > 0 ? ` + Direct Ded ₹${directDeduction}` : ''} = ₹${totalBal} (0% Commission)`,
+      isSelf: false,
+      doctorAccountMode: mode,
+      rawCommissionBase: 0,
+      lossAmount: 0,
+      isFullyRefunded: false,
+      refundedAmount: partialRefund,
+      doctorBalanceAmount: totalBal,
     };
   }
 
   const excludeUncollected = options?.excludeUncollected ?? false;
   const effectiveCollected = (report.billing.paidAmount || 0) + doctorCollectedFromPatient;
+  // Fix #1: Adjust net & collected by partialRefund before computing pending due so partial refunds never double-subtract
+  const effectiveNetAfterRefund = Math.max(0, netPayable - partialRefund);
+  const keptCollected = Math.max(0, effectiveCollected - partialRefund);
   const uncollectedFromPending =
-    excludeUncollected && netPayable > 0 && effectiveCollected < netPayable
-      ? Math.max(0, netPayable - effectiveCollected)
+    excludeUncollected && effectiveNetAfterRefund > 0 && keptCollected < effectiveNetAfterRefund
+      ? Math.max(0, effectiveNetAfterRefund - keptCollected)
       : 0;
   const uncollectedExcluded = Math.max(badDebtExcluded, uncollectedFromPending);
   const preDeductedExpense = options?.expenseAbsorbedByLabOnly ? 0 : extraExpense;
 
-  const commissionBase = Math.max(
-    0,
-    Math.round(
-      (gross - discount - concession - directCost - otherDirectExpenses - preDeductedExpense - outsourceCost - uncollectedExcluded) * 100
-    ) / 100
-  );
+  const rawCommissionBase = Math.round(
+    (gross - discount - concession - partialRefund - directCost - otherDirectExpenses - preDeductedExpense - outsourceCost - uncollectedExcluded) * 100
+  ) / 100;
+  const lossAmount = rawCommissionBase < 0 ? Math.abs(rawCommissionBase) : 0;
+  const commissionBase = Math.max(0, rawCommissionBase);
 
   const commissionPercentage = Math.max(0, Math.min(100, doctor?.commissionPercentage ?? 0));
   const labPercentage = Math.round((100 - commissionPercentage) * 100) / 100;
   const grossCommissionAmount = Math.round(((commissionBase * commissionPercentage) / 100) * 100) / 100;
-  const commissionAmount = Math.max(0, Math.round((grossCommissionAmount - directDeduction + directCredit) * 100) / 100);
+  // Fix #2: Carry any Direct Deduction overflow beyond (grossComm + directCredit) into labReceivableFromDoctor so nothing is lost
+  const rawNetCommission = Math.round((grossCommissionAmount - directDeduction + directCredit) * 100) / 100;
+  const commissionAmount = Math.max(0, rawNetCommission);
+  const deductionOverflow = rawNetCommission < 0 ? Math.abs(rawNetCommission) : 0;
   const labShare = Math.max(0, Math.round((commissionBase - grossCommissionAmount) * 100) / 100);
 
-  const labReceivableFromDoctor =
+  // FIXED DOUBLE-COST BUG: Only add back expenses that were NOT already deducted from commissionBase!
+  // Standard confirmed rule (expenseAbsorbedByLabOnly=false): Doctor owes (Collected - Doctor Share) because costs are already deducted in commissionBase.
+  // Legacy SRD Test 5 (expenseAbsorbedByLabOnly=true): extraExpense was NOT deducted from commissionBase, so Lab collects extraExpense separately.
+  const nonDeductedExpense = options?.expenseAbsorbedByLabOnly ? extraExpense : 0;
+  const baseLabReceivableFromDoctor =
     doctorCollectedFromPatient > 0
-      ? Math.max(0, Math.round((doctorCollectedFromPatient - grossCommissionAmount + directCost + otherDirectExpenses + extraExpense) * 100) / 100)
+      ? Math.max(0, Math.round((doctorCollectedFromPatient - grossCommissionAmount + nonDeductedExpense) * 100) / 100)
       : 0;
+  const labReceivableFromDoctor = Math.round((baseLabReceivableFromDoctor + deductionOverflow) * 100) / 100;
+  const doctorBalanceAmount = Math.round((baseLabReceivableFromDoctor + directDeduction + doctorBalanceDeduction) * 100) / 100;
 
   const labReceivableBreakdown =
-    doctorCollectedFromPatient > 0
-      ? `Doc Collected ₹${doctorCollectedFromPatient} - Doc Share ₹${grossCommissionAmount} = Lab Share ₹${Math.max(0, doctorCollectedFromPatient - grossCommissionAmount)}${extraExpense + directCost + otherDirectExpenses > 0 ? ` + Lab Cost/Exp ₹${directCost + otherDirectExpenses + extraExpense}` : ''} => Lab Receivable ₹${labReceivableFromDoctor}`
+    doctorCollectedFromPatient > 0 || deductionOverflow > 0
+      ? [
+          doctorCollectedFromPatient > 0
+            ? `Doc Collected ₹${doctorCollectedFromPatient} - Doc Share ₹${grossCommissionAmount} = Lab Share ₹${Math.max(0, doctorCollectedFromPatient - grossCommissionAmount)}${nonDeductedExpense > 0 ? ` + Lab Exp ₹${nonDeductedExpense}` : ''}`
+            : '',
+          deductionOverflow > 0 ? `Deduction Overflow ₹${deductionOverflow}` : '',
+        ]
+          .filter(Boolean)
+          .join(' + ') + ` => Lab Receivable ₹${labReceivableFromDoctor}`
       : 'Patient paid directly to Lab';
 
   return {
@@ -1197,6 +1340,12 @@ export function calculateDoctorCommissionBase(
     labReceivableFromDoctor,
     labReceivableBreakdown,
     isSelf: false,
+    doctorAccountMode: mode,
+    rawCommissionBase,
+    lossAmount,
+    isFullyRefunded: false,
+    refundedAmount: partialRefund,
+    doctorBalanceAmount,
   };
 }
 
@@ -1214,15 +1363,15 @@ export function calculateDoctorNetSettlement(
   labPaysDoctor: number;
   doctorReceivableRemaining: number;
 } {
-  const netCommissionAfterAdjustments = Math.max(
-    0,
-    Math.round((totalCommissionEarned - directDeductions + directCredits) * 100) / 100
-  );
-  const netDiff = netCommissionAfterAdjustments - totalLabReceivableFromDoctor;
+  // Fix #4: Do NOT clamp net commission to 0 before computing remaining receivable from doctor
+  const rawNetCommissionAfterAdjustments =
+    Math.round((totalCommissionEarned - directDeductions + directCredits) * 100) / 100;
+  const netCommissionAfterAdjustments = Math.max(0, rawNetCommissionAfterAdjustments);
+  const netDiff = Math.round((rawNetCommissionAfterAdjustments - totalLabReceivableFromDoctor) * 100) / 100;
   return {
     netCommissionAfterAdjustments,
-    labPaysDoctor: netDiff > 0 ? Math.round(netDiff * 100) / 100 : 0,
-    doctorReceivableRemaining: netDiff < 0 ? Math.round(Math.abs(netDiff) * 100) / 100 : 0,
+    labPaysDoctor: netDiff > 0 ? netDiff : 0,
+    doctorReceivableRemaining: netDiff < 0 ? Math.abs(netDiff) : 0,
   };
 }
 
