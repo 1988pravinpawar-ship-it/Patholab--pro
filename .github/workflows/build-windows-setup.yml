@@ -25,78 +25,107 @@ jobs:
       - name: Auto-Configure Version & GitHub Auto-Update Feed
         shell: pwsh
         env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN || github.token }}
           RELEASES_REPO: ${{ vars.RELEASES_REPO }}
           HAS_RELEASES_TOKEN: ${{ secrets.RELEASES_TOKEN != '' }}
         run: |
           @'
           const fs = require('fs');
-          const sourceRepo = String(process.env.GITHUB_REPOSITORY || '').trim();
-          const configuredReleasesRepo = String(process.env.RELEASES_REPO || '').trim().replace(/^https?:\/\/github\.com\//i, '').replace(/\.git$/i, '').replace(/^\/+|\/+$/g, '');
-          const targetRepo = configuredReleasesRepo || sourceRepo;
-          if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(targetRepo)) {
-            throw new Error(`Invalid RELEASES_REPO format: "${targetRepo}". Expected "owner/repo".`);
-          }
-          const isCrossRepo = targetRepo.toLowerCase() !== sourceRepo.toLowerCase();
-          if (isCrossRepo && process.env.HAS_RELEASES_TOKEN !== 'true') {
-            throw new Error(`RELEASES_REPO is set to "${targetRepo}", which differs from "${sourceRepo}". Please add repository secret RELEASES_TOKEN (fine-grained token with Contents: Read and write on ${targetRepo}).`);
-          }
-          const epkgPath = 'electron/package.json';
-          const epkg = JSON.parse(fs.readFileSync(epkgPath, 'utf8'));
-          const appVerPath = 'src/utils/appVersion.ts';
-          let canonicalVersion = String(epkg.version || '4.1.9').replace(/^v/i, '').trim();
-          if (fs.existsSync(appVerPath)) {
-            const appVerSrc = fs.readFileSync(appVerPath, 'utf8');
-            const m = appVerSrc.match(/export const APP_VERSION = '([^']+)';/);
-            if (m && m[1]) canonicalVersion = m[1].replace(/^v/i, '').trim();
-          }
+          const { execFileSync } = require('child_process');
 
-          const parseVer = (v) => String(v || '').replace(/^v/i, '').split('-')[0].split('.').map((n) => parseInt(n, 10) || 0);
-          const cmpVer = (a, b) => {
-            const pa = parseVer(a);
-            const pb = parseVer(b);
-            for (let i = 0; i < 3; i++) {
-              if ((pa[i] || 0) > (pb[i] || 0)) return 1;
-              if ((pa[i] || 0) < (pb[i] || 0)) return -1;
+          (async () => {
+            const sourceRepo = String(process.env.GITHUB_REPOSITORY || '').trim();
+            const configuredReleasesRepo = String(process.env.RELEASES_REPO || '').trim().replace(/^https?:\/\/github\.com\//i, '').replace(/\.git$/i, '').replace(/^\/+|\/+$/g, '');
+            const targetRepo = configuredReleasesRepo || sourceRepo;
+            if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(targetRepo)) {
+              throw new Error(`Invalid RELEASES_REPO format: "${targetRepo}". Expected "owner/repo".`);
             }
-            return 0;
-          };
+            const isCrossRepo = targetRepo.toLowerCase() !== sourceRepo.toLowerCase();
+            if (isCrossRepo && process.env.HAS_RELEASES_TOKEN !== 'true') {
+              throw new Error(`RELEASES_REPO is set to "${targetRepo}", which differs from "${sourceRepo}". Please add repository secret RELEASES_TOKEN (fine-grained token with Contents: Read and write on ${targetRepo}).`);
+            }
+            const epkgPath = 'electron/package.json';
+            const epkg = JSON.parse(fs.readFileSync(epkgPath, 'utf8'));
+            const appVerPath = 'src/utils/appVersion.ts';
+            let canonicalVersion = String(epkg.version || '4.1.9').replace(/^v/i, '').trim();
+            if (fs.existsSync(appVerPath)) {
+              const appVerSrc = fs.readFileSync(appVerPath, 'utf8');
+              const m = appVerSrc.match(/export const APP_VERSION = '([^']+)';/);
+              if (m && m[1]) canonicalVersion = m[1].replace(/^v/i, '').trim();
+            }
 
-          const parts = parseVer(canonicalVersion);
-          const major = parts[0] || 4;
-          const minor = parts[1] || 1;
-          const appPatch = parts[2] || 0;
+            const parseVer = (v) => String(v || '').replace(/^v/i, '').split('-')[0].split('.').map((n) => parseInt(n, 10) || 0);
+            const cmpVer = (a, b) => {
+              const pa = parseVer(a);
+              const pb = parseVer(b);
+              for (let i = 0; i < 3; i++) {
+                if ((pa[i] || 0) > (pb[i] || 0)) return 1;
+                if ((pa[i] || 0) < (pb[i] || 0)) return -1;
+              }
+              return 0;
+            };
 
-          let latestReleaseVersion = '';
-          let latestReleasePatch = -1;
-          try {
-            const { execFileSync } = require('child_process');
-            const tagOut = execFileSync(
-              'gh',
-              ['release', 'list', '--repo', targetRepo, '--limit', '20', '--json', 'tagName'],
-              { encoding: 'utf8', env: process.env, stdio: ['ignore', 'pipe', 'ignore'] }
-            );
-            const list = JSON.parse(tagOut || '[]');
-            for (const item of list) {
-              const t = String(item.tagName || '').replace(/^v/i, '').trim();
-              if (!t) continue;
+            const parts = parseVer(canonicalVersion);
+            const major = parts[0] || 4;
+            const minor = parts[1] || 1;
+            const appPatch = parts[2] || 0;
+
+            let latestReleaseVersion = '';
+            const considerVersion = (rawTag) => {
+              const t = String(rawTag || '').replace(/^v/i, '').trim();
+              if (!t || !/^\d+\.\d+\.\d+/.test(t)) return;
               if (!latestReleaseVersion || cmpVer(t, latestReleaseVersion) > 0) {
                 latestReleaseVersion = t;
               }
-              const m = parseVer(t);
-              if (m[0] === major && m[1] === minor && m[2] > latestReleasePatch) {
-                latestReleasePatch = m[2];
-              }
-            }
-          } catch {
-            // No prior releases yet or offline check — use canonicalVersion
-          }
+            };
 
-          let buildVersion = `${major}.${minor}.${appPatch}`;
-          if (latestReleaseVersion && cmpVer(latestReleaseVersion, buildVersion) >= 0) {
-            const lp = parseVer(latestReleaseVersion);
-            buildVersion = `${lp[0]}.${lp[1]}.${lp[2] + 1}`;
-          }
-          const feedUrl = `https://github.com/${targetRepo}/releases/latest/download/`;
+            // 1. Primary: GitHub CLI (uses GH_TOKEN passed in env)
+            try {
+              const tagOut = execFileSync(
+                'gh',
+                ['release', 'list', '--repo', targetRepo, '--limit', '50', '--json', 'tagName'],
+                { encoding: 'utf8', env: process.env, stdio: ['ignore', 'pipe', 'pipe'] }
+              );
+              const list = JSON.parse(tagOut || '[]');
+              for (const item of list) considerVersion(item.tagName);
+              console.log(`gh release list found ${list.length} release(s), highest: ${latestReleaseVersion || 'none'}`);
+            } catch (ghErr) {
+              console.warn('gh release list unavailable, falling back to GitHub REST API:', String(ghErr?.message || ghErr).slice(0, 160));
+            }
+
+            // 2. Fallback: GitHub REST API (releases + tags) so auto-increment always works
+            if (!latestReleaseVersion) {
+              const headers = {
+                Accept: 'application/vnd.github+json',
+                'User-Agent': 'PathoLab-Pro-CI',
+              };
+              if (process.env.GH_TOKEN) {
+                headers.Authorization = `Bearer ${process.env.GH_TOKEN}`;
+              }
+              for (const endpoint of [
+                `https://api.github.com/repos/${targetRepo}/releases?per_page=50`,
+                `https://api.github.com/repos/${targetRepo}/tags?per_page=50`,
+              ]) {
+                try {
+                  const res = await fetch(endpoint, { headers });
+                  if (!res.ok) continue;
+                  const items = await res.json();
+                  if (Array.isArray(items)) {
+                    for (const item of items) considerVersion(item.tag_name || item.name);
+                  }
+                } catch (apiErr) {
+                  console.warn(`API check failed for ${endpoint}:`, String(apiErr?.message || apiErr).slice(0, 120));
+                }
+              }
+              console.log(`GitHub REST API fallback highest version: ${latestReleaseVersion || 'none'}`);
+            }
+
+            let buildVersion = `${major}.${minor}.${appPatch}`;
+            if (latestReleaseVersion && cmpVer(latestReleaseVersion, buildVersion) >= 0) {
+              const lp = parseVer(latestReleaseVersion);
+              buildVersion = `${lp[0]}.${lp[1]}.${lp[2] + 1}`;
+            }
+            const feedUrl = `https://github.com/${targetRepo}/releases/latest/download/`;
 
           epkg.version = buildVersion;
           epkg.build = epkg.build || {};
@@ -146,14 +175,18 @@ jobs:
           fs.appendFileSync(process.env.GITHUB_ENV, `RELEASE_REPO=${targetRepo}\n`);
           fs.appendFileSync(process.env.GITHUB_ENV, `UPDATE_FEED_URL=${feedUrl}\n`);
           fs.appendFileSync(process.env.GITHUB_ENV, `IS_CROSS_REPO=${isCrossRepo}\n`);
-          console.log('Configured PathoLab Pro Auto-Update build:', {
-            canonicalVersion,
-            latestReleaseVersion,
-            buildVersion,
-            sourceRepo,
-            targetRepo,
-            isCrossRepo,
-            feedUrl,
+            console.log('Configured PathoLab Pro Auto-Update build:', {
+              canonicalVersion,
+              latestReleaseVersion,
+              buildVersion,
+              sourceRepo,
+              targetRepo,
+              isCrossRepo,
+              feedUrl,
+            });
+          })().catch((err) => {
+            console.error('Auto-Configure Version failed:', err);
+            process.exit(1);
           });
           '@ | node
 
