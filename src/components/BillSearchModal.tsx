@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { handleRowArrowNav } from '../utils/keyboardNav';
 import { Calendar, Edit, FileText, IndianRupee, Receipt, Search, X } from 'lucide-react';
 import { LabInvoice, PatientLabReport } from '../types/pathology';
 import { getStoredBillPrintOverrides, getStoredInvoices, getStoredReports } from '../utils/storage';
@@ -64,6 +65,18 @@ export const BillSearchModal: React.FC<BillSearchModalProps> = ({
       setRefreshTick((t) => t + 1);
     }
   }, [isOpen, currentReportId]);
+
+  useEffect(() => {
+    if (!isOpen || variant !== 'modal' || !onClose || quickPayReport) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, variant, onClose, quickPayReport]);
 
   const rows = useMemo<BillSearchRow[]>(() => {
     void refreshTick;
@@ -448,6 +461,7 @@ export const BillSearchModal: React.FC<BillSearchModalProps> = ({
     >
       <div
         onClick={(e) => e.stopPropagation()}
+        onKeyDown={handleRowArrowNav}
         className="bg-white rounded-2xl max-w-5xl w-full max-h-[90vh] flex flex-col overflow-hidden text-[#263746] border border-[#D4DEE6] shadow-2xl"
       >
         <div className="bg-[#17324D] text-white p-4 flex items-center justify-between gap-3">
@@ -692,11 +706,12 @@ export const BillSearchModal: React.FC<BillSearchModalProps> = ({
                   {onEditRecord && (
                     <button
                       type="button"
+                      data-kbd-row-action="true"
                       onClick={() => {
                         onEditRecord(row.report);
                         onClose?.();
                       }}
-                      className="min-h-[40px] px-3.5 py-1.5 bg-[#FEF3C7] hover:bg-amber-200 text-[#92400E] border border-[#F59E0B]/70 rounded-xl text-sm font-extrabold flex items-center gap-1.5 cursor-pointer shadow-xs"
+                      className="min-h-[40px] px-3.5 py-1.5 bg-[#FEF3C7] hover:bg-amber-200 text-[#92400E] border border-[#F59E0B]/70 rounded-xl text-sm font-extrabold flex items-center gap-1.5 cursor-pointer shadow-xs focus:ring-2 focus:ring-[#0F766E] focus:outline-none"
                     >
                       <Edit className="w-4 h-4" />
                       <span>{isMr ? 'एडिट' : 'Edit'}</span>

@@ -74,6 +74,7 @@ import {
 import { GovernanceTabId } from './SystemGovernanceModal';
 import { ScreenLayoutSettingsSection } from './ScreenLayoutSettingsSection';
 import { UnifiedPrintLetterheadPanel } from './UnifiedPrintLetterheadPanel';
+import { handleFormKeyboardNav } from '../utils/keyboardNav';
 
 interface SettingsModalProps {
   settings: LabSettings;
@@ -402,7 +403,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   return (
-    <div className="max-w-5xl mx-auto space-y-6">
+    <div onKeyDown={handleFormKeyboardNav} className="max-w-5xl mx-auto space-y-6">
       <div className="bg-white p-5 rounded-2xl shadow-sm border border-[#D4DEE6] flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
           <div className="p-2.5 bg-[#E6F4F1] text-[#0F766E] rounded-xl border border-[#0F766E]/20">
@@ -983,11 +984,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
 
             <div className="space-y-1.5">
-              <label className="font-bold text-[#263746] text-sm sm:text-base">{isMr ? 'जीएसटी नंबर (GSTIN)' : 'GSTIN'}</label>
+              <label className="font-bold text-[#263746] text-sm sm:text-base">
+                {isMr ? 'जीएसटी नंबर (GSTIN — ऐच्छिक)' : 'GSTIN (Optional)'}
+              </label>
               <input
                 type="text"
                 value={formData.gstin || ''}
                 onChange={(e) => handleChange('gstin', e.target.value)}
+                placeholder={isMr ? 'लागू असल्यासच भरा (रिकामे ठेवता येते)' : 'Leave blank if GST is not applicable'}
                 className="w-full px-3.5 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl focus:bg-white text-[#263746] font-mono"
               />
             </div>

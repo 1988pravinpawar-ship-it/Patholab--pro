@@ -26,6 +26,19 @@ export function buildDirectWhatsAppUrl(mobileRaw: string, message: string): stri
 
 export function openDirectWhatsApp(url: string): void {
   if (!url || typeof document === 'undefined') return;
+  try {
+    const desktop = (
+      window as unknown as {
+        patholabDesktop?: { isElectron?: boolean; openExternalUrl?: (u: string) => Promise<{ ok?: boolean }> };
+      }
+    )?.patholabDesktop;
+    if (desktop?.isElectron && typeof desktop.openExternalUrl === 'function') {
+      void desktop.openExternalUrl(url);
+      return;
+    }
+  } catch {
+    // fall back to standard anchor
+  }
   const a = document.createElement('a');
   a.href = url;
   a.target = '_blank';
@@ -33,4 +46,50 @@ export function openDirectWhatsApp(url: string): void {
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
+}
+
+/**
+ * Inside the Electron desktop app, writes the blob atomically to the archive folder
+ * and highlights that exact file in Windows Explorer for 1-second drag-and-drop into WhatsApp.
+ * Returns true if handled natively, false so caller falls back to browser download.
+ */
+export async function saveAndRevealBlobInDesktop(
+  blob: Blob,
+  filename: string,
+  categoryFolder: 'Reports' | 'Bills',
+  dateStr?: string
+): Promise<boolean> {
+  try {
+    const desktop = (
+      window as unknown as {
+        patholabDesktop?: {
+          isElectron?: boolean;
+          saveDocumentAtomic?: (payload: {
+            bytes: number[];
+            filename: string;
+            categoryFolder: string;
+            dateStr?: string;
+          }) => Promise<{ ok?: boolean; filePath?: string }>;
+          showFileInFolder?: (filePath: string) => Promise<{ ok?: boolean }>;
+        };
+      }
+    )?.patholabDesktop;
+    if (!desktop?.isElectron || typeof desktop.saveDocumentAtomic !== 'function') {
+      return false;
+    }
+    const buf = new Uint8Array(await blob.arrayBuffer());
+    const res = await desktop.saveDocumentAtomic({
+      bytes: Array.from(buf),
+      filename,
+      categoryFolder,
+      dateStr: dateStr || new Date().toISOString().slice(0, 10),
+    });
+    if (res?.ok && res.filePath && typeof desktop.showFileInFolder === 'function') {
+      await desktop.showFileInFolder(res.filePath);
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
 }

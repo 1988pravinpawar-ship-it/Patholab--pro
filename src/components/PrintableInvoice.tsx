@@ -34,6 +34,7 @@ import {
   buildDirectWhatsAppUrl,
   normalizeWhatsAppPhone,
   openDirectWhatsApp,
+  saveAndRevealBlobInDesktop,
 } from '../utils/whatsappHelper';
 import { PdfPreviewModal } from './PdfPreviewModal';
 import {
@@ -737,12 +738,24 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
         }
       }
 
-      triggerBillDownload(blob, filename);
+      const revealedOnDesktop = await saveAndRevealBlobInDesktop(
+        blob,
+        filename,
+        'Bills',
+        effectiveInvoiceForExport.billDate || effectiveReportForExport.patient?.reportDate
+      );
+      if (!revealedOnDesktop) {
+        triggerBillDownload(blob, filename);
+      }
       void safeCopyText(waSummaryText);
       setBillArchiveToast(
-        isMr
-          ? `✅ ${waMobile} ची WhatsApp चॅट थेट उघडली व "${filename}" सेव्ह केले! चॅटमध्ये ही PDF फाईल जोडून पाठवा.`
-          : `✅ Direct WhatsApp chat opened for ${waMobile} and "${filename}" saved! Attach the PDF and send.`
+        revealedOnDesktop
+          ? isMr
+            ? `✅ ${waMobile} ची WhatsApp चॅट उघडली व "${filename}" फोल्डरमध्ये निवडलेली आहे — चॅटमध्ये ड्रॅग करून Send दाबा!`
+            : `✅ WhatsApp chat opened for ${waMobile} and "${filename}" is highlighted in Explorer — drag into chat and Send!`
+          : isMr
+            ? `✅ ${waMobile} ची WhatsApp चॅट थेट उघडली व "${filename}" सेव्ह केले! चॅटमध्ये ही PDF फाईल जोडून पाठवा.`
+            : `✅ Direct WhatsApp chat opened for ${waMobile} and "${filename}" saved! Attach the PDF and send.`
       );
       if (waHref) {
         openBillWhatsAppAnchor(waHref);
@@ -792,12 +805,24 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
         }
       }
 
-      triggerBillDownload(blob, filename);
+      const revealedOnDesktop = await saveAndRevealBlobInDesktop(
+        blob,
+        filename,
+        'Bills',
+        effectiveInvoiceForExport.billDate || effectiveReportForExport.patient?.reportDate
+      );
+      if (!revealedOnDesktop) {
+        triggerBillDownload(blob, filename);
+      }
       void safeCopyText(waSummaryText);
       setBillArchiveToast(
-        isMr
-          ? `✅ ${waMobile} ची WhatsApp चॅट थेट उघडली व "${filename}" सेव्ह केले! चॅटमध्ये ही Word फाईल जोडून पाठवा.`
-          : `✅ Direct WhatsApp chat opened for ${waMobile} and "${filename}" saved! Attach the Word file and send.`
+        revealedOnDesktop
+          ? isMr
+            ? `✅ ${waMobile} ची WhatsApp चॅट उघडली व "${filename}" फोल्डरमध्ये निवडलेली आहे — चॅटमध्ये ड्रॅग करून Send दाबा!`
+            : `✅ WhatsApp chat opened for ${waMobile} and "${filename}" is highlighted in Explorer — drag into chat and Send!`
+          : isMr
+            ? `✅ ${waMobile} ची WhatsApp चॅट थेट उघडली व "${filename}" सेव्ह केले! चॅटमध्ये ही Word फाईल जोडून पाठवा.`
+            : `✅ Direct WhatsApp chat opened for ${waMobile} and "${filename}" saved! Attach the Word file and send.`
       );
       if (waHref) {
         openBillWhatsAppAnchor(waHref);
@@ -2907,6 +2932,10 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
                     href={waHref}
                     target="_blank"
                     rel="noopener noreferrer"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      openDirectWhatsApp(waHref);
+                    }}
                     className="min-h-[40px] inline-flex items-center justify-center px-3 py-2 bg-[#166534] hover:bg-emerald-800 text-white rounded-xl text-xs sm:text-sm font-bold text-center"
                   >
                     {isMr ? 'फक्त मेसेज ↗' : 'Text Only ↗'}

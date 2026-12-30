@@ -171,6 +171,46 @@ html {
     outline-offset: 2px;
   }
 
+  /* Blinking indicator light when Self 0% (No Commission) override is turned ON */
+  @keyframes selfCommLightPulse {
+    0%, 100% {
+      background-color: #dc2626;
+      border-color: #991b1b;
+      color: #ffffff;
+      box-shadow: 0 0 0 0 rgba(220, 38, 38, 0.72), 0 0 12px rgba(220, 38, 38, 0.55);
+    }
+    50% {
+      background-color: #d97706;
+      border-color: #92400e;
+      color: #ffffff;
+      box-shadow: 0 0 0 5px rgba(217, 119, 6, 0.25), 0 0 16px rgba(245, 158, 11, 0.75);
+    }
+  }
+
+  @keyframes selfCommDotBlink {
+    0%, 100% {
+      opacity: 1;
+      transform: scale(1.15);
+      background-color: #fef08a;
+      box-shadow: 0 0 8px #fef08a;
+    }
+    50% {
+      opacity: 0.3;
+      transform: scale(0.8);
+      background-color: #ffffff;
+      box-shadow: none;
+    }
+  }
+
+  .self-comm-light-active {
+    animation: selfCommLightPulse 1.05s ease-in-out infinite;
+    color: #ffffff !important;
+  }
+
+  .self-comm-dot-blink {
+    animation: selfCommDotBlink 0.9s ease-in-out infinite;
+  }
+
   .pl-chrome-bar {
     background-color: #dce2e9;
     border-color: #94a3b8;
@@ -208,6 +248,18 @@ html {
     white-space: nowrap;
     cursor: pointer;
     flex-shrink: 0;
+  }
+
+  @media (max-width: 768px) {
+    .pl-toolbar-btn {
+      white-space: normal;
+      flex-shrink: 1;
+      max-width: 100%;
+      font-size: 0.75rem;
+      padding: 0.3rem 0.55rem;
+      min-height: 34px;
+      text-align: center;
+    }
   }
 
   @media (max-width: 640px) {

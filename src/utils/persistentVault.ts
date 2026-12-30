@@ -93,6 +93,7 @@ function shouldRestoreFromVault(key: string, localVal: string | null, vaultVal: 
 let autoSyncInstalled = false;
 let syncTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingDirtyKeys = new Set<string>();
+const lastSyncedValues = new Map<string, string>();
 let suppressHook = false;
 
 /**
@@ -114,6 +115,7 @@ export function hydrateLocalStorageFromDesktopVaultSync(): { restoredCount: numb
     suppressHook = true;
     for (const [key, vaultVal] of Object.entries(res.entries)) {
       if (!isPersistablePatholabKey(key) || typeof vaultVal !== 'string') continue;
+      lastSyncedValues.set(key, vaultVal);
       const localVal = localStorage.getItem(key);
       if (shouldRestoreFromVault(key, localVal, vaultVal)) {
         try {
@@ -126,16 +128,40 @@ export function hydrateLocalStorageFromDesktopVaultSync(): { restoredCount: numb
     }
     suppressHook = false;
 
-    // Seed the disk vault with existing localStorage data (important on first upgrade from older version!)
+    // Seed the disk vault with existing localStorage data only for keys that actually differ
     const currentEntries = collectAllPersistableEntries();
-    if (Object.keys(currentEntries).length > 0 && typeof bridge.savePersistentVault === 'function') {
-      void bridge.savePersistentVault(currentEntries, { allowOverwriteEmpty: false });
+    const diffEntries: Record<string, string> = {};
+    for (const [k, v] of Object.entries(currentEntries)) {
+      if (lastSyncedValues.get(k) !== v) {
+        diffEntries[k] = v;
+        lastSyncedValues.set(k, v);
+      }
+    }
+    if (Object.keys(diffEntries).length > 0 && typeof bridge.savePersistentVault === 'function') {
+      void bridge.savePersistentVault(diffEntries, { allowOverwriteEmpty: false });
     }
     return { restoredCount, vaultPath: res.vaultPath };
   } catch {
     suppressHook = false;
     return { restoredCount };
   }
+}
+
+function collectDirtyBatch(): Record<string, string> {
+  const batch: Record<string, string> = {};
+  pendingDirtyKeys.forEach((k) => {
+    try {
+      const val = localStorage.getItem(k);
+      if (typeof val === 'string' && lastSyncedValues.get(k) !== val) {
+        batch[k] = val;
+        lastSyncedValues.set(k, val);
+      }
+    } catch {
+      // ignore
+    }
+  });
+  pendingDirtyKeys.clear();
+  return batch;
 }
 
 export function flushAllSettingsToPersistentVault(options?: {
@@ -151,6 +177,9 @@ export function flushAllSettingsToPersistentVault(options?: {
   pendingDirtyKeys.clear();
   const entries = collectAllPersistableEntries();
   if (Object.keys(entries).length === 0) return false;
+  for (const [k, v] of Object.entries(entries)) {
+    lastSyncedValues.set(k, v);
+  }
 
   if (typeof bridge.flushPersistentVaultSync === 'function') {
     try {
@@ -175,6 +204,20 @@ export function flushAllSettingsToPersistentVault(options?: {
   return false;
 }
 
+function flushDirtyAsync(): void {
+  const bridge = getVaultBridge();
+  if (!bridge || typeof bridge.savePersistentVault !== 'function') return;
+  if (syncTimer) {
+    clearTimeout(syncTimer);
+    syncTimer = null;
+  }
+  if (pendingDirtyKeys.size === 0) return;
+  const batch = collectDirtyBatch();
+  if (Object.keys(batch).length > 0) {
+    void bridge.savePersistentVault(batch, { allowOverwriteEmpty: true });
+  }
+}
+
 function scheduleDirtyVaultSync(key: string): void {
   const bridge = getVaultBridge();
   if (!bridge) return;
@@ -183,20 +226,11 @@ function scheduleDirtyVaultSync(key: string): void {
   syncTimer = setTimeout(() => {
     syncTimer = null;
     if (pendingDirtyKeys.size === 0) return;
-    const batch: Record<string, string> = {};
-    pendingDirtyKeys.forEach((k) => {
-      try {
-        const val = localStorage.getItem(k);
-        if (typeof val === 'string') batch[k] = val;
-      } catch {
-        // ignore
-      }
-    });
-    pendingDirtyKeys.clear();
+    const batch = collectDirtyBatch();
     if (Object.keys(batch).length > 0 && typeof bridge.savePersistentVault === 'function') {
       void bridge.savePersistentVault(batch, { allowOverwriteEmpty: true });
     }
-  }, 350);
+  }, 1800);
 }
 
 /**
@@ -211,19 +245,36 @@ export function installPersistentVaultAutoSync(): void {
   Storage.prototype.setItem = function patchedSetItem(this: Storage, key: string, value: string): void {
     originalSetItem.call(this, key, value);
     if (!suppressHook && this === window.localStorage && isPersistablePatholabKey(key)) {
-      scheduleDirtyVaultSync(key);
+      if (lastSyncedValues.get(key) !== value) {
+        scheduleDirtyVaultSync(key);
+      }
     }
   };
 
-  // Flush synchronously before closing, refreshing, or switching windows
-  const safeFlush = () => {
-    if (pendingDirtyKeys.size > 0) {
-      flushAllSettingsToPersistentVault();
+  // Use NON-BLOCKING async flush when switching windows/tabs so UI/mouse/keyboard never freeze
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') {
+      flushDirtyAsync();
+    }
+  });
+
+  // Only flush changed keys synchronously when the window is actually closing
+  const safeCloseFlush = () => {
+    if (pendingDirtyKeys.size === 0) return;
+    const bridge = getVaultBridge();
+    if (!bridge) return;
+    const batch = collectDirtyBatch();
+    if (Object.keys(batch).length === 0) return;
+    if (typeof bridge.flushPersistentVaultSync === 'function') {
+      try {
+        bridge.flushPersistentVaultSync(batch, { allowOverwriteEmpty: false });
+      } catch {
+        // non-fatal
+      }
+    } else if (typeof bridge.savePersistentVault === 'function') {
+      void bridge.savePersistentVault(batch, { allowOverwriteEmpty: false });
     }
   };
-  window.addEventListener('beforeunload', safeFlush);
-  window.addEventListener('pagehide', safeFlush);
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden') safeFlush();
-  });
+  window.addEventListener('beforeunload', safeCloseFlush);
+  window.addEventListener('pagehide', safeCloseFlush);
 }

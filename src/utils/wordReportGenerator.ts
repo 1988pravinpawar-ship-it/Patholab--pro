@@ -484,7 +484,7 @@ export async function generateWordReportDocx(
               : { bottom: { style: BorderStyle.SINGLE, size: 12, color: hColor(pal.accentBorder) } },
           children: [
             makeRun(
-              `Reg: ${settings.regNumber || '-'} ${settings.gstin ? `| GSTIN: ${settings.gstin}` : ''} | Email: ${settings.email || '-'}`,
+              `Reg: ${settings.regNumber || '-'}${settings.enableGst && settings.gstin?.trim() ? ` | GSTIN: ${settings.gstin.trim()}` : ''} | Email: ${settings.email || '-'}`,
               { size: halfPt - 3, color: hColor(pal.headerSub) }
             ),
           ],

@@ -901,8 +901,8 @@ export async function generateVectorPdfReport(
       y += Math.round(24 * headerScale);
 
       ctx.font = `500 ${Math.round(17 * headerScale)}px ${monoFont}`;
-      const regLine = `Reg: ${settings.regNumber || '-'} ${
-        settings.gstin ? `| GSTIN: ${settings.gstin}` : ''
+      const regLine = `Reg: ${settings.regNumber || '-'}${
+        settings.enableGst && settings.gstin?.trim() ? ` | GSTIN: ${settings.gstin.trim()}` : ''
       } | Email: ${settings.email || '-'}`;
       ctx.fillText(regLine, textX, y);
       y += Math.round(24 * headerScale);
@@ -1048,8 +1048,8 @@ export async function generateVectorPdfReport(
       if (repUhidDisplay) {
         const pidValW = ctx.measureText(pidTxt).width;
         let ux = colLeft + pidW + pidValW;
-        ctx.font = `400 19px ${mainFont}`;
-        ctx.fillStyle = '#64748B';
+        ctx.font = `600 19px ${mainFont}`;
+        ctx.fillStyle = '#000000';
         const sepTxt = '  |  ';
         ctx.fillText(sepTxt, ux, yRow);
         ux += ctx.measureText(sepTxt).width;
@@ -1222,14 +1222,14 @@ export async function generateVectorPdfReport(
         const resDisplay = `${formattedRes}${flag ? `  ${flag}` : ''}`;
         drawTrackedText(ctx, resDisplay, xRes, y, trackingPx);
 
-        ctx.fillStyle = '#334155';
-        ctx.font = `400 ${unitFontPx}px ${mainFont}`;
+        ctx.fillStyle = '#000000';
+        ctx.font = `600 ${unitFontPx}px ${mainFont}`;
         const unitDisplay =
           item.unit && item.unit !== '-' ? item.unit : item.testId.startsWith('cbc-pbs') ? '' : '-';
         ctx.fillText(unitDisplay, xUnit, y);
 
-        ctx.fillStyle = '#334155';
-        ctx.font = `400 ${unitFontPx}px ${mainFont}`;
+        ctx.fillStyle = '#000000';
+        ctx.font = `600 ${unitFontPx}px ${mainFont}`;
         const finalRangeText =
           item.normalRangeBlank || master?.normalRangeBlank ? '' : rangeStr || '-';
         const rangeLines = finalRangeText
@@ -1246,8 +1246,8 @@ export async function generateVectorPdfReport(
           item.customNote?.trim() &&
           !item.customNote.includes('ऑटो-कॅल्क्युलेटेड')
         ) {
-          ctx.fillStyle = '#475569';
-          ctx.font = `400 ${Math.round(14 * fontScale)}px ${mainFont}`;
+          ctx.fillStyle = '#111827';
+          ctx.font = `500 ${Math.round(14 * fontScale)}px ${mainFont}`;
           const noteLines = wrapCanvasText(
             ctx,
             `Note: ${capitalizeProperly(item.customNote.trim())}`,
@@ -1546,9 +1546,14 @@ export async function generateVectorPdfReport(
     const naturalFooterLineY = y + 26;
     const maxFooterLineY = pxH - marginBottomPx - totalBelowFooterLine;
     const anchorFooterBottom = pageConfig.footerAnchorPosition === 'bottom';
-    const footerLineY = anchorFooterBottom
+    const baseFooterLineY = anchorFooterBottom
       ? Math.max(y + 10, maxFooterLineY)
       : Math.max(y + 10, Math.min(naturalFooterLineY, maxFooterLineY));
+    const footerOffsetYPx = (Number(pageConfig.footerOffsetYmm) || 0) * 6;
+    const footerLineY = Math.max(
+      y + 6,
+      Math.min(pxH - marginBottomPx - 12, baseFooterLineY + footerOffsetYPx)
+    );
 
     if (pageConfig.showFooterDivider !== false) {
       ctx.strokeStyle = pal.accentBorder;

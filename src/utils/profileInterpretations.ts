@@ -394,6 +394,128 @@ export const DEFAULT_PROFILE_INTERPRETATIONS: Record<string, DefaultProfileInter
       'ESR is a non-specific marker of inflammation that rises with age, pregnancy, anemia, infection, and autoimmune disorders. ' +
       'A normal ESR does not exclude active disease; correlate with CRP and clinical findings.',
   },
+  sodium: {
+    key: 'sodium',
+    title: 'Interpretation (Serum Sodium)',
+    method: 'Ion-Selective Electrode (ISE)',
+    defaultEnabled: true,
+    text:
+      'Hyponatremia (<135 mEq/L) may occur with SIADH, diuretics, heart/liver/renal failure, vomiting, or excess water intake. ' +
+      'Hypernatremia (>145 mEq/L) typically reflects free water loss or dehydration. Critical values (<120 or >160 mEq/L) require urgent clinical attention.',
+  },
+  potassium: {
+    key: 'potassium',
+    title: 'Interpretation (Serum Potassium)',
+    method: 'Ion-Selective Electrode (ISE)',
+    defaultEnabled: true,
+    text:
+      'Hypokalemia (<3.5 mEq/L) may result from diuretics, vomiting, diarrhea, or alkalosis. Hyperkalemia (>5.1 mEq/L) is seen in renal impairment, acidosis, or medications (ACEi/ARB, K-sparing diuretics); exclude in-vitro hemolysis. ' +
+      'Critical values (<2.8 or >6.0 mEq/L) require immediate ECG/clinical review.',
+  },
+  chloride: {
+    key: 'chloride',
+    title: 'Interpretation (Serum Chloride)',
+    method: 'Ion-Selective Electrode (ISE)',
+    defaultEnabled: true,
+    text:
+      'Low chloride accompanies vomiting, metabolic alkalosis, or loop/thiazide diuretic use. Elevated chloride is seen in dehydration, diarrhea, or hyperchloremic metabolic acidosis. Interpret alongside sodium, potassium, and bicarbonate (anion gap).',
+  },
+  calcium: {
+    key: 'calcium',
+    title: 'Interpretation (Serum Calcium)',
+    method: 'Arsenazo III / O-Cresolphthalein Complexone',
+    defaultEnabled: true,
+    text:
+      'Total calcium varies with serum albumin; calculate corrected calcium when albumin is abnormal. Hypercalcemia suggests hyperparathyroidism or malignancy; hypocalcemia may indicate vitamin D deficiency, hypoparathyroidism, or CKD.',
+  },
+  phosphorus: {
+    key: 'phosphorus',
+    title: 'Interpretation (Serum Phosphorus)',
+    method: 'Ammonium Molybdate UV',
+    defaultEnabled: true,
+    text:
+      'Hyperphosphatemia occurs commonly in chronic kidney disease, hypoparathyroidism, or tumor lysis. Hypophosphatemia may result from vitamin D deficiency, hyperparathyroidism, malnutrition, or refeeding syndrome. Interpret alongside serum calcium and PTH.',
+  },
+  microalbumin: {
+    key: 'microalbumin',
+    title: 'Interpretation (Urine Microalbumin)',
+    method: 'Immunoturbidimetry',
+    defaultEnabled: true,
+    text:
+      'Urine microalbumin detects early glomerular injury in diabetes and hypertension. Persistent elevation (30–300 mg/g creatinine as uACR on ≥2 of 3 samples over 3–6 months) indicates moderately increased albuminuria. Fever, exercise, and UTI may cause transient elevation.',
+  },
+  upt: {
+    key: 'upt',
+    title: 'Interpretation (Urine Pregnancy Test / hCG)',
+    method: 'Lateral Flow Immunochromatography (hCG)',
+    defaultEnabled: true,
+    text:
+      'A positive result indicates detectable urinary hCG (usually ≥25 mIU/mL), most commonly consistent with early pregnancy. Very early gestation or diluted urine can cause false-negative results; repeat on an early-morning sample after 48–72 hours or correlate with quantitative serum Beta-hCG and ultrasound.',
+  },
+  ra_factor: {
+    key: 'ra_factor',
+    title: 'Interpretation (Rheumatoid Factor)',
+    method: 'Latex Agglutination / Immunoturbidimetry',
+    defaultEnabled: true,
+    text:
+      'RA Factor is positive in ~70–80% of rheumatoid arthritis patients but may also be elevated in chronic infections, liver disease, autoimmune conditions, and healthy elderly adults. A negative result does not rule out seronegative RA; correlate with Anti-CCP, CRP, ESR, and joint symptoms.',
+  },
+  aso: {
+    key: 'aso',
+    title: 'Interpretation (ASO Titre)',
+    method: 'Latex Agglutination / Immunoturbidimetry',
+    defaultEnabled: true,
+    text:
+      'Elevated ASO titre supports recent Group A Streptococcus infection (e.g., pharyngitis, rheumatic fever, or post-streptococcal glomerulonephritis). A rising titre in paired sera drawn 2–4 weeks apart is more diagnostic than a single result.',
+  },
+  stool: {
+    key: 'stool',
+    title: 'Interpretation (Stool Routine & Microscopy)',
+    method: 'Gross Examination & Wet Mount Microscopy',
+    defaultEnabled: true,
+    text:
+      'Evaluates consistency, mucus/blood, occult cells (RBCs/pus cells), and ova/cysts/trophozoites of intestinal parasites. Absence of parasites in a single specimen does not exclude infection; examine 3 specimens on alternate days if clinical suspicion persists.',
+  },
+  sputum_afb: {
+    key: 'sputum_afb',
+    title: 'Interpretation (Sputum for AFB)',
+    method: 'Ziehl-Neelsen (ZN) Acid-Fast Stain',
+    defaultEnabled: true,
+    text:
+      'A negative AFB smear does NOT rule out pulmonary tuberculosis because smear microscopy requires ~5,000–10,000 bacilli/mL. For higher sensitivity and rifampicin resistance testing, correlate with chest X-ray and CBNAAT/GeneXpert or MGIT culture per NTEP guidelines.',
+  },
+  pap_smear: {
+    key: 'pap_smear',
+    title: 'Interpretation (PAP Smear / Cervical Cytology)',
+    method: 'Liquid-Based / Conventional Papanicolaou Stain',
+    defaultEnabled: true,
+    text:
+      'Reported per The Bethesda System (TBS) for cervical cytology. Screening results are not definitive diagnoses; abnormal epithelial findings (ASC-US, LSIL, HSIL, or suspicious cells) require gynecologic follow-up, HPV co-testing, or colposcopy as indicated.',
+  },
+  fnac: {
+    key: 'fnac',
+    title: 'Interpretation (FNAC Cytology)',
+    method: 'Fine Needle Aspiration / Giemsa & Pap Stain',
+    defaultEnabled: true,
+    text:
+      'Cytologic impressions must be correlated with clinical examination, imaging, and microbiology. A benign or non-diagnostic aspirate does not exclude focal malignancy when strong clinical suspicion exists; repeat aspiration or biopsy may be advised.',
+  },
+  body_fluid: {
+    key: 'body_fluid',
+    title: 'Interpretation (Body Fluid Analysis)',
+    method: 'Automated / Manual Cell Count & Biochemical Assay',
+    defaultEnabled: true,
+    text:
+      'Evaluates cell count/differential, protein, glucose, LDH, and ADA to differentiate transudates from exudates and detect infection, tuberculosis, or malignancy. Interpret alongside paired serum protein/LDH (Light’s criteria for pleural fluid, SAAG for ascitic fluid) and culture.',
+  },
+  culture_ast: {
+    key: 'culture_ast',
+    title: 'Interpretation (Culture & Antibiotic Sensitivity)',
+    method: 'Aerobic Culture & Kirby-Bauer / Automated AST (CLSI)',
+    defaultEnabled: true,
+    text:
+      'S = Susceptible (standard dosing likely effective) | I = Intermediate/Susceptible Increased Exposure | R = Resistant (avoid therapy). Final antibiotic choice should consider infection site, patient age, pregnancy, renal/hepatic function, and local antibiogram.',
+  },
 };
 
 function matchesAnyToken(text: string, tokens: string[]): boolean {
@@ -445,6 +567,13 @@ function resolveSpecificSubsetKey(
     if (allMatch(creatTokens)) return 'creatinine';
     if (allMatch(ureaTokens)) return 'urea';
     if (allMatch(uricTokens)) return 'uric_acid';
+    if (allMatch(['sodium', 'na+'])) return 'sodium';
+    if (allMatch(['potassium', 'k+'])) return 'potassium';
+    if (allMatch(['chloride', 'cl-'])) return 'chloride';
+    if (allMatch(['calcium', 'corr-ca'])) return 'calcium';
+    if (allMatch(['phosphorus', 'phosphate'])) return 'phosphorus';
+    if (allMatch(['microalbumin', 'uacr'])) return 'microalbumin';
+    if (allMatch(['sodium', 'potassium', 'chloride', 'na+', 'k+', 'cl-'])) return 'electrolytes';
     return 'kft';
   }
 
@@ -462,6 +591,8 @@ function resolveSpecificSubsetKey(
 
   if (baseKey === 'serology') {
     if (allMatch(['crp', 'c-reactive', 'hs-crp'])) return 'crp';
+    if (allMatch(['ra factor', 'rheumatoid', 'sero-ra'])) return 'ra_factor';
+    if (allMatch(['aso', 'streptolysin', 'sero-aso'])) return 'aso';
     return 'serology';
   }
 
@@ -492,6 +623,29 @@ function resolveSpecificSubsetKey(
     return 'cbc';
   }
 
+  if (baseKey === 'stool_sputum') {
+    if (allMatch(['afb', 'sputum', 'zn stain', 'tuberculosis'])) return 'sputum_afb';
+    return 'stool';
+  }
+
+  if (baseKey === 'cytology') {
+    if (allMatch(['pap smear', 'cervical', 'histo-pap'])) return 'pap_smear';
+    if (allMatch(['fnac', 'aspiration'])) return 'fnac';
+    return 'pap_smear';
+  }
+
+  if (baseKey === 'special') {
+    if (allMatch(['upt', 'pregnancy', 'hcg'])) return 'upt';
+    if (allMatch(['ferritin'])) return 'ferritin';
+    if (allMatch(['iron', 'tibc', 'ferritin', 'transferrin'])) return 'iron';
+    return null;
+  }
+
+  if (baseKey === 'general') {
+    if (allMatch(['blood group', 'rh type', 'abo'])) return 'bloodgroup';
+    return null;
+  }
+
   return null;
 }
 
@@ -519,6 +673,12 @@ export function resolveProfileInterpretationKey(
   else if (c.includes('cardiac') || c.includes('troponin') || c.includes('ck-mb')) baseKey = 'cardiac';
   else if (c.includes('pancrea') || c.includes('amylase') || c.includes('lipase') || c.includes('enzyme')) baseKey = 'pancreas';
   else if (c.includes('urine') || c.includes('upt') || c.includes('pregnancy')) baseKey = 'urine';
+  else if (c.includes('stool') || c.includes('sputum') || c.includes('afb')) baseKey = 'stool_sputum';
+  else if (c.includes('histo') || c.includes('cytolog') || c.includes('pap smear') || c.includes('fnac')) baseKey = 'cytology';
+  else if (c.includes('microbiolog') || c.includes('culture') || c.includes('sensitivity')) baseKey = 'culture_ast';
+  else if (c.includes('clinical pathology') || c.includes('body fluid') || c.includes('pleural') || c.includes('ascitic') || c.includes('csf')) baseKey = 'body_fluid';
+  else if (c.includes('special test')) baseKey = 'special';
+  else if (c.includes('general investigation')) baseKey = 'general';
   else if (c.includes('crp') && !c.includes('serolog')) baseKey = 'crp';
   else if (c.includes('serolog') || c.includes('hiv') || c.includes('hbsag') || c.includes('hcv') || c.includes('vdrl') || c.includes('crp') || c.includes('rheumatoid') || c.includes('infectious')) baseKey = 'serology';
   else if (c.includes('esr')) baseKey = 'esr';

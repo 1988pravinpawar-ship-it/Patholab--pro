@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef, Suspense, lazy } from 'react';
 import { APP_VERSION } from './utils/appVersion';
+import { StorageHealthBanner } from './components/StorageHealthBanner';
 import {
   PatientInfo,
   TestResultValue,
@@ -306,7 +307,7 @@ export default function App() {
       const rect = container.getBoundingClientRect();
       if (rect.width <= 0) return;
       const pct = ((getClientX(ev) - rect.left) / rect.width) * 100;
-      const clamped = Math.min(58, Math.max(26, Math.round(pct * 10) / 10));
+      const clamped = Math.min(70, Math.max(18, Math.round(pct * 10) / 10));
       latestPct = clamped;
       setSplitLeftPct(clamped);
     };
@@ -730,6 +731,7 @@ export default function App() {
     patientId: getNextSequentialPatientId(reports),
     uhid: getNextSequentialUhid(reports),
     isSelfPatient: true,
+    skipDoctorCommission: false,
     fullName: '',
     age: '',
     ageUnit: 'years',
@@ -1281,9 +1283,15 @@ export default function App() {
   const outsourceCostCalculated = reportTotals.outsourceCost;
 
   const matchedDoctorProfile = useMemo(() => {
-    if (patient.isSelfPatient || isDoctorNameSelf(patient.referringDoctor)) return undefined;
+    if (
+      patient.isSelfPatient ||
+      patient.skipDoctorCommission ||
+      isDoctorNameSelf(patient.referringDoctor)
+    ) {
+      return undefined;
+    }
     return doctorProfiles.find((d) => doesDoctorNameMatch(d.name, patient.referringDoctor));
-  }, [patient.referringDoctor, patient.isSelfPatient, doctorProfiles]);
+  }, [patient.referringDoctor, patient.isSelfPatient, patient.skipDoctorCommission, doctorProfiles]);
 
   const activeDoctorNames = useMemo(() => {
     const activeFromProfiles = doctorProfiles
@@ -1567,6 +1575,11 @@ export default function App() {
           resultEditHistory: snap.resultEditHistory,
         };
         const updated = saveSingleReport(reportToPersist);
+        try {
+          syncInvoiceFromReport(reportToPersist);
+        } catch (invErr) {
+          console.warn('Auto-save invoice sync warning:', invErr);
+        }
         if (!opts?.skipReactReportsUpdate) {
           setReports(updated);
         }
@@ -2165,6 +2178,7 @@ export default function App() {
       patientId: nextSeq,
       uhid: nextUhid,
       isSelfPatient: true,
+      skipDoctorCommission: false,
       fullName: '',
       age: '',
       ageUnit: 'years',
@@ -2517,9 +2531,19 @@ export default function App() {
   };
 
   const handleGoToEntryBillingFromPrint = () => {
-    setAutoPrintPending(false);
-    setPrintView(null);
-    setActiveTab('new-report');
+    const previewTarget = reportToPrint
+      ? getStoredReports().find((r) => r.id === reportToPrint.id) ||
+        reports.find((r) => r.id === reportToPrint.id) ||
+        reportToPrint
+      : null;
+    if (previewTarget && previewTarget.id !== activeReportId) {
+      // Load the exact previewed report into the editor so Patient ID, UHID & Bill No. never change on edit/reprint
+      handleEditReportFromHistory(previewTarget);
+    } else {
+      setAutoPrintPending(false);
+      setPrintView(null);
+      setActiveTab('new-report');
+    }
     setWorkflowStage(1);
     setCurrentStep(1);
   };
@@ -2709,6 +2733,7 @@ export default function App() {
       patientId: finalPid,
       uhid: finalUhid,
       isSelfPatient: isDoctorNameSelf(currentReportObject.patient.referringDoctor),
+      skipDoctorCommission: Boolean(currentReportObject.patient.skipDoctorCommission),
     };
     const reportToSave: PatientLabReport = {
       ...currentReportObject,
@@ -2839,6 +2864,7 @@ export default function App() {
     setPatient({
       ...rep.patient,
       isSelfPatient: isSelf,
+      skipDoctorCommission: false,
       id: `pid-${Date.now()}`,
       patientId: generateNewId(),
       uhid: formatNumericUhid(rep.patient.uhid) || getNextSequentialUhid(getStoredReports(), dupReservedUhids),
@@ -2924,6 +2950,7 @@ export default function App() {
           patientId: nextPid,
           uhid: nextUhid,
           isSelfPatient: true,
+          skipDoctorCommission: false,
           fullName: '',
           age: '',
           ageUnit: 'years',
@@ -3395,7 +3422,7 @@ export default function App() {
               {/* Left Column: Patient Details + Today's Quick Recall (Resizable width on desktop, full width on small screens) */}
               <div
                 style={isLgScreen ? { width: `${splitLeftPct}%` } : undefined}
-                className="w-full lg:shrink-0 space-y-2 min-w-0 lg:min-w-[270px] lg:pr-1"
+                className="w-full lg:shrink-0 space-y-2 min-w-0 lg:min-w-[200px] lg:pr-1"
               >
                 <PatientForm
                   patient={patient}
@@ -3493,6 +3520,28 @@ export default function App() {
                     </div>
                   </div>
                 )}
+                {cardsLayout.billingPayment?.column === 'left' && (
+                  <BillingCalculator
+                    billing={billing}
+                    setBilling={setBilling}
+                    grossCalculated={grossCalculated}
+                    totalTestCostCalculated={totalTestCostCalculated}
+                    outsourceCostCalculated={outsourceCostCalculated}
+                    results={results}
+                    onUpdateResult={handleUpdateResult}
+                    patient={patient}
+                    doctorProfile={matchedDoctorProfile}
+                    language={language}
+                    useShortTestNames={settings.useShortTestNames !== false}
+                    compactLayout={true}
+                    gstRate={activeGstRate}
+                    layoutEditMode={layoutEditMode}
+                    cardsLayout={cardsLayout}
+                    onAdjustCard={handleAdjustCard}
+                    onMoveCardOrder={handleMoveCardOrder}
+                    onToggleCardEditMode={handleToggleLayoutEditMode}
+                  />
+                )}
               </div>
 
               {/* Draggable Vertical Resize Handle (Desktop only; double-click resets width to 34%) */}
@@ -3555,26 +3604,28 @@ export default function App() {
                   />
                 </div>
 
-                <BillingCalculator
-                  billing={billing}
-                  setBilling={setBilling}
-                  grossCalculated={grossCalculated}
-                  totalTestCostCalculated={totalTestCostCalculated}
-                  outsourceCostCalculated={outsourceCostCalculated}
-                  results={results}
-                  onUpdateResult={handleUpdateResult}
-                  patient={patient}
-                  doctorProfile={matchedDoctorProfile}
-                  language={language}
-                  useShortTestNames={settings.useShortTestNames !== false}
-                  compactLayout={true}
-                  gstRate={activeGstRate}
-                  layoutEditMode={layoutEditMode}
-                  cardsLayout={cardsLayout}
-                  onAdjustCard={handleAdjustCard}
-                  onMoveCardOrder={handleMoveCardOrder}
-                  onToggleCardEditMode={handleToggleLayoutEditMode}
-                />
+                {cardsLayout.billingPayment?.column !== 'left' && (
+                  <BillingCalculator
+                    billing={billing}
+                    setBilling={setBilling}
+                    grossCalculated={grossCalculated}
+                    totalTestCostCalculated={totalTestCostCalculated}
+                    outsourceCostCalculated={outsourceCostCalculated}
+                    results={results}
+                    onUpdateResult={handleUpdateResult}
+                    patient={patient}
+                    doctorProfile={matchedDoctorProfile}
+                    language={language}
+                    useShortTestNames={settings.useShortTestNames !== false}
+                    compactLayout={true}
+                    gstRate={activeGstRate}
+                    layoutEditMode={layoutEditMode}
+                    cardsLayout={cardsLayout}
+                    onAdjustCard={handleAdjustCard}
+                    onMoveCardOrder={handleMoveCardOrder}
+                    onToggleCardEditMode={handleToggleLayoutEditMode}
+                  />
+                )}
               </div>
             </div>
           ) : (
@@ -5193,6 +5244,10 @@ export default function App() {
               handleSelectReportFromHistory(selectedRep, 'report');
               setActiveSubWindow(null);
             }}
+            onEditPatient={(selectedRep) => {
+              handleEditReportFromHistory(selectedRep);
+              setActiveSubWindow(null);
+            }}
           />
         </Suspense>
       )}
@@ -5363,6 +5418,7 @@ export default function App() {
           />
         </Suspense>
       )}
+      <StorageHealthBanner language={language} />
     </div>
   );
 }

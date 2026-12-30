@@ -1098,7 +1098,7 @@ export function calculateDoctorCommissionBase(
 } {
   const docClean = (report.patient.referringDoctor || '').toLowerCase().trim();
   const hasRealDoctorName = Boolean(docClean) && !docClean.includes('self') && !docClean.includes('स्वतः');
-  const isSelf = hasRealDoctorName ? false : true;
+  const isSelf = report.patient.skipDoctorCommission === true || !hasRealDoctorName;
 
   const gross = Math.max(0, report.billing.grossAmount || 0);
   const discount = Math.max(0, report.billing.discountAmount || 0);

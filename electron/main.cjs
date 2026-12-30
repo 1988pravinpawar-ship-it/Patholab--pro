@@ -180,11 +180,76 @@ function readVaultFileSafe(filePath) {
   }
 }
 
+function sendStorageAlertToWindow(payload) {
+  try {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('patholab:storage-alert', {
+        ...payload,
+        timestamp: new Date().toISOString(),
+      });
+    }
+  } catch {
+    // ignore IPC send error during shutdown
+  }
+}
+
+function getFallbackPointerFile() {
+  return path.join(app.getPath('userData'), 'fallback-vault-path.txt');
+}
+
+function readRememberedFallbackVaultFile() {
+  try {
+    const ptr = getFallbackPointerFile();
+    if (!fs.existsSync(ptr)) return '';
+    return String(fs.readFileSync(ptr, 'utf8')).trim();
+  } catch {
+    return '';
+  }
+}
+
+function rememberFallbackVaultFile(filePath) {
+  try {
+    fs.writeFileSync(getFallbackPointerFile(), String(filePath || ''), 'utf8');
+  } catch {
+    // best-effort pointer persistence
+  }
+}
+
+function findAlternateWritableVaultDrive(primaryRoot, payloadBytes) {
+  if (process.platform !== 'win32') return null;
+  const primaryDrive = String(primaryRoot || '').slice(0, 2).toUpperCase();
+  const minProbeSize = Math.max(payloadBytes || 0, 1024);
+  for (let code = 68; code <= 90; code++) {
+    // D: through Z:
+    const letter = `${String.fromCharCode(code)}:`;
+    if (letter === primaryDrive) continue;
+    const root = `${letter}\\`;
+    try {
+      if (!fs.existsSync(root)) continue;
+      const candidateDir = path.join(root, 'PathoLabProVault');
+      fs.mkdirSync(candidateDir, { recursive: true });
+      const probePath = path.join(candidateDir, '.space-probe.tmp');
+      fs.writeFileSync(probePath, Buffer.alloc(Math.min(minProbeSize, 65536)));
+      fs.unlinkSync(probePath);
+      return { drive: letter, dir: candidateDir, file: path.join(candidateDir, 'patholab-vault.json') };
+    } catch {
+      // skip read-only, full, optical, or disconnected drives
+    }
+  }
+  return null;
+}
+
 function loadVaultFromDisk() {
   const { primaryFile, mirrorFile, backupDir } = getVaultPaths();
   let vault = readVaultFileSafe(primaryFile);
   if (!vault) {
     vault = readVaultFileSafe(mirrorFile);
+  }
+  if (!vault) {
+    const remembered = readRememberedFallbackVaultFile();
+    if (remembered) {
+      vault = readVaultFileSafe(remembered);
+    }
   }
   if (!vault && fs.existsSync(backupDir)) {
     try {
@@ -263,9 +328,14 @@ function isPersistableVaultKey(key) {
   return key.startsWith('patholab_') || key.includes('__patholab_');
 }
 
+let cachedVaultState = null;
+
 function saveVaultToDisk(incomingEntries, options = {}) {
   const { primaryFile, mirrorFile } = getVaultPaths();
-  const current = loadVaultFromDisk();
+  const current =
+    cachedVaultState && cachedVaultState.vaultPath === primaryFile
+      ? cachedVaultState
+      : loadVaultFromDisk();
   const merged = { ...current.entries };
   const allowOverwriteEmpty = Boolean(options?.allowOverwriteEmpty);
   let changed = false;
@@ -319,6 +389,9 @@ function saveVaultToDisk(incomingEntries, options = {}) {
     createVaultBackupSnapshot(options?.backupLabel || `pre-update-v${curVer}`);
   }
 
+  let activeVaultPath = primaryFile;
+  let usedFallbackDrive = '';
+
   if (changed || versionChanged || !fs.existsSync(primaryFile)) {
     const nextPayload = {
       schemaVersion: 1,
@@ -331,20 +404,69 @@ function saveVaultToDisk(incomingEntries, options = {}) {
       entries: merged,
     };
     const buf = Buffer.from(JSON.stringify(nextPayload), 'utf8');
-    writeFileAtomicSafe(primaryFile, buf);
     try {
-      writeFileAtomicSafe(mirrorFile, buf);
-    } catch {
-      // mirror is secondary best-effort
+      writeFileAtomicSafe(primaryFile, buf);
+      try {
+        writeFileAtomicSafe(mirrorFile, buf);
+      } catch {
+        // mirror is secondary best-effort
+      }
+    } catch (primaryErr) {
+      // Primary drive failed (e.g. C: full / permission error) — automatically try another drive (D:, E:, etc.)
+      const alt = findAlternateWritableVaultDrive(primaryFile, buf.length);
+      if (alt) {
+        try {
+          writeFileAtomicSafe(alt.file, buf);
+          rememberFallbackVaultFile(alt.file);
+          activeVaultPath = alt.file;
+          usedFallbackDrive = alt.drive;
+          sendStorageAlertToWindow({
+            severity: 'warning',
+            code: 'VAULT_SAVED_TO_ALT_DRIVE',
+            fallbackDrive: alt.drive,
+            fallbackPath: alt.file,
+            messageMr: `मुख्य ड्राईव्हवर जागा कमी पडली किंवा सेव्ह फेल झाले — तुमचा सर्व डेटा सुरक्षितपणे ${alt.drive} ड्राईव्हवर सेव्ह करण्यात आला आहे.`,
+            messageEn: `Primary drive save failed or low disk space — all data was safely saved to drive ${alt.drive}.`,
+          });
+        } catch (altErr) {
+          sendStorageAlertToWindow({
+            severity: 'error',
+            code: 'VAULT_ALL_DRIVES_FAILED',
+            messageMr: `मुख्य व इतर ड्राईव्हवर डेटा सेव्ह करता आला नाही (${String(altErr?.message || primaryErr?.message || 'Disk error').slice(0, 80)}). कृपया तात्काळ बॅकअप डाउनलोड करा.`,
+            messageEn: `Failed to save vault on primary and alternate drives: ${String(altErr?.message || primaryErr?.message || 'Disk error').slice(0, 80)}`,
+          });
+          throw altErr;
+        }
+      } else {
+        sendStorageAlertToWindow({
+          severity: 'error',
+          code: 'VAULT_PRIMARY_SAVE_FAILED',
+          messageMr: `डेटा सेव्ह फेल झाले आणि इतर रिकामा ड्राईव्ह सापडला नाही (${String(primaryErr?.message || 'Disk full').slice(0, 80)}). कृपया ड्राईव्हमध्ये जागा मोकळी करा व बॅकअप घ्या.`,
+          messageEn: `Vault save failed and no writable alternate drive was found: ${String(primaryErr?.message || 'Disk full').slice(0, 80)}`,
+        });
+        throw primaryErr;
+      }
     }
     if (options?.createBackup && !changed) {
       createVaultBackupSnapshot(options?.backupLabel || `pre-update-v${curVer}`);
     }
   }
 
+  cachedVaultState = {
+    entries: merged,
+    meta: {
+      ...current.meta,
+      lastAppVersion: curVer,
+      updatedAt: new Date().toISOString(),
+      keyCount: Object.keys(merged).length,
+    },
+    vaultPath: activeVaultPath,
+  };
+
   return {
     ok: true,
-    vaultPath: primaryFile,
+    vaultPath: activeVaultPath,
+    usedFallbackDrive: usedFallbackDrive || undefined,
     keyCount: Object.keys(merged).length,
     changed,
   };
@@ -480,12 +602,60 @@ function createWindow() {
     mainWindow.loadURL(activeOrigin);
   }
 
-  // Open safe print dialogs cleanly via Chromium native desktop print pipeline
-  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  // Allow safe external WhatsApp links to launch WhatsApp Desktop / Browser cleanly while blocking unsafe popups
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (isAllowedExternalUrl(url)) {
+      shell.openExternal(url).catch(() => {});
+    }
+    return { action: 'deny' };
+  });
+
+  // Safe recovery if renderer ever stalls offline (prevents endless hang while preserving all disk-vault data)
+  mainWindow.on('unresponsive', () => {
+    try {
+      sendStorageAlertToWindow({
+        severity: 'warning',
+        code: 'RENDERER_UNRESPONSIVE_RECOVERED',
+        messageMr: 'ॲप काही क्षण अडकले होते — सर्व सेव्ह डेटा सुरक्षित आहे. कृपया थोडा वेळ थांबा किंवा ॲप रीलोड करा.',
+        messageEn: 'The app briefly stopped responding — all saved data is safe.',
+      });
+    } catch {
+      // non-fatal
+    }
+  });
+
+  mainWindow.webContents.on('render-process-gone', (_event, details) => {
+    if (details && details.reason !== 'clean-exit' && mainWindow && !mainWindow.isDestroyed()) {
+      setTimeout(() => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.loadURL(activeOrigin);
+        }
+      }, 600);
+    }
+  });
 
   mainWindow.on('closed', () => {
     mainWindow = null;
   });
+}
+
+function isAllowedExternalUrl(rawUrl) {
+  try {
+    const u = new URL(String(rawUrl || '').trim());
+    if (u.protocol === 'whatsapp:') return true;
+    if (u.protocol === 'https:') {
+      const h = u.hostname.toLowerCase();
+      return (
+        h === 'api.whatsapp.com' ||
+        h === 'wa.me' ||
+        h === 'web.whatsapp.com' ||
+        h === 'github.com'
+      );
+    }
+    return false;
+  } catch {
+    return false;
+  }
 }
 
 function getEffectiveRepoSlug() {
@@ -975,6 +1145,8 @@ async function checkGithubReleaseApiFallback(manual = false) {
     const downloadUrl = exeAsset?.browser_download_url || undefined;
 
     if (remoteVer && compareSemverSimple(remoteVer, app.getVersion()) > 0) {
+      // Data-saver mode: NEVER auto-download the large .exe in the background.
+      // Emit 'available' so the UI popup asks the user first.
       sendUpdateStatus({
         status: 'available',
         version: remoteVer,
@@ -984,9 +1156,6 @@ async function checkGithubReleaseApiFallback(manual = false) {
         releasePageUrl,
         error: undefined,
       });
-      if (downloadUrl) {
-        downloadFallbackExeWithProgress(downloadUrl, exeAsset?.name, remoteVer, manual).catch(() => {});
-      }
       return {
         status: 'available',
         version: remoteVer,
@@ -1029,8 +1198,41 @@ async function checkGithubReleaseApiFallback(manual = false) {
   }
 }
 
+function getTodayIsoDate() {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function getLastAutoUpdateCheckFile() {
+  return path.join(app.getPath('userData'), 'last-update-check.txt');
+}
+
+function hasCheckedUpdateToday() {
+  try {
+    const file = getLastAutoUpdateCheckFile();
+    if (!fs.existsSync(file)) return false;
+    return String(fs.readFileSync(file, 'utf8')).trim() === getTodayIsoDate();
+  } catch {
+    return false;
+  }
+}
+
+function markUpdateCheckedToday() {
+  try {
+    fs.writeFileSync(getLastAutoUpdateCheckFile(), getTodayIsoDate(), 'utf8');
+  } catch {
+    // ignore non-fatal marker write failure
+  }
+}
+
 function runSilentUpdateCheck() {
   if (!app.isPackaged || isUpdateDownloaded || isFallbackDownloading) return;
+  if (config.autoCheckUpdates === false) return;
+  if (hasCheckedUpdateToday()) return;
+  markUpdateCheckedToday();
   if (autoUpdater) {
     autoUpdater.checkForUpdates().catch(() => {
       checkGithubReleaseApiFallback(false).catch(() => {});
@@ -1053,7 +1255,7 @@ function initAutoUpdater() {
       }
     }
 
-    autoUpdater.autoDownload = true;
+    autoUpdater.autoDownload = false; // Ask user before downloading large installer to save internet data
     autoUpdater.autoInstallOnAppQuit = false; // Ask user first so mid-work patient entries are never interrupted
     autoUpdater.allowDowngrade = false;
 
@@ -1121,11 +1323,13 @@ function initAutoUpdater() {
     });
   }
 
+  if (updateCheckTimer) {
+    clearInterval(updateCheckTimer);
+    updateCheckTimer = null;
+  }
   if (config.autoCheckUpdates !== false) {
+    // Low-data mode: check AT MOST once per day on morning startup (no 30-min background polling)
     setTimeout(runSilentUpdateCheck, 8000);
-    if (updateCheckTimer) clearInterval(updateCheckTimer);
-    // Automatically poll every 30 minutes so all running PCs receive GitHub pushes automatically
-    updateCheckTimer = setInterval(runSilentUpdateCheck, 30 * 60 * 1000);
   }
 }
 
@@ -1199,6 +1403,32 @@ ipcMain.handle('patholab:check-updates', async () => {
   return checkGithubReleaseApiFallback(true);
 });
 
+ipcMain.handle('patholab:download-update', async () => {
+  if (!app.isPackaged) return { ok: false, error: 'Unpackaged mode' };
+  if (isUpdateDownloaded) return { ok: true, status: 'downloaded' };
+  if (isFallbackDownloading) return { ok: false, inProgress: true };
+  if (autoUpdater && !latestUpdateState.downloadUrl) {
+    try {
+      sendUpdateStatus({ status: 'downloading', version: latestUpdateState.version, percent: 0, manual: true });
+      await autoUpdater.downloadUpdate();
+      return { ok: true, status: 'downloading' };
+    } catch {
+      // Fall back to direct GitHub Release asset download
+    }
+  }
+  if (latestUpdateState.downloadUrl) {
+    const ver = latestUpdateState.version || 'latest';
+    downloadFallbackExeWithProgress(latestUpdateState.downloadUrl, `PathoLab_Pro_Setup_${ver}.exe`, ver, true).catch(() => {});
+    return { ok: true, status: 'downloading' };
+  }
+  const check = await checkGithubReleaseApiFallback(true);
+  if (check?.status === 'available' && check.downloadUrl) {
+    downloadFallbackExeWithProgress(check.downloadUrl, `PathoLab_Pro_Setup_${check.version || 'latest'}.exe`, check.version, true).catch(() => {});
+    return { ok: true, status: 'downloading' };
+  }
+  return { ok: false, error: check?.message || 'Download URL not found.' };
+});
+
 ipcMain.handle('patholab:install-update', () => {
   if (!app.isPackaged) return false;
   if (fallbackExePath && fs.existsSync(fallbackExePath)) {
@@ -1267,9 +1497,6 @@ ipcMain.handle('patholab:set-auto-check-updates', (_event, enabled) => {
   if (updateCheckTimer) {
     clearInterval(updateCheckTimer);
     updateCheckTimer = null;
-  }
-  if (next && autoUpdater && app.isPackaged) {
-    updateCheckTimer = setInterval(runSilentUpdateCheck, 30 * 60 * 1000);
   }
   return { ok: true, enabled: next };
 });
@@ -1373,6 +1600,32 @@ ipcMain.handle('patholab:open-archive-folder', async (_event, folderPath) => {
   }
   await shell.openPath(app.getPath('documents'));
   return { ok: true, opened: app.getPath('documents'), note: 'Archive folder not yet created (Option A lazy creation)' };
+});
+
+ipcMain.handle('patholab:open-external', async (_event, url) => {
+  try {
+    if (!isAllowedExternalUrl(url)) {
+      return { ok: false, error: 'URL_NOT_ALLOWED' };
+    }
+    await shell.openExternal(String(url));
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'OPEN_EXTERNAL_FAILED' };
+  }
+});
+
+ipcMain.handle('patholab:show-item-in-folder', async (_event, filePath) => {
+  try {
+    const target = String(filePath || '').trim();
+    if (!target) return { ok: false, error: 'EMPTY_PATH' };
+    if (fs.existsSync(target)) {
+      shell.showItemInFolder(target);
+      return { ok: true, shown: target };
+    }
+    return { ok: false, error: 'FILE_NOT_FOUND' };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'SHOW_ITEM_FAILED' };
+  }
 });
 
 app.whenReady().then(async () => {

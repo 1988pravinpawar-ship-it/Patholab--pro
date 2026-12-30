@@ -20,6 +20,7 @@ interface WindowManagerProps {
   doctorProfiles: DoctorProfile[];
   language: 'mr' | 'en';
   onSelectPatient?: (report: PatientLabReport) => void;
+  onEditPatient?: (report: PatientLabReport) => void;
 }
 
 export const WindowManager: React.FC<WindowManagerProps> = ({
@@ -28,6 +29,7 @@ export const WindowManager: React.FC<WindowManagerProps> = ({
   savedReports,
   language,
   onSelectPatient,
+  onEditPatient,
 }) => {
   const isMr = language === 'mr';
   const [isMinimized, setIsMinimized] = useState(false);
@@ -178,14 +180,29 @@ export const WindowManager: React.FC<WindowManagerProps> = ({
                         </div>
                       </div>
 
-                      {onSelectPatient && (
-                        <button
-                          type="button"
-                          onClick={() => onSelectPatient(r)}
-                          className="pl-btn-tactile min-h-[32px] px-3 py-1 bg-[#0F766E] hover:bg-[#0D625B] text-white border border-[#0A4F49] rounded-lg font-extrabold text-xs cursor-pointer shrink-0"
-                        >
-                          {isMr ? 'पहा' : 'View'}
-                        </button>
+                      {(onEditPatient || onSelectPatient) && (
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {onEditPatient && (
+                            <button
+                              type="button"
+                              onClick={() => onEditPatient(r)}
+                              title={isMr ? 'हाच ID ठेवून एडिट करा' : 'Edit keeping same Patient ID'}
+                              className="pl-btn-tactile min-h-[32px] px-2.5 py-1 bg-[#FEF3C7] hover:bg-amber-200 text-[#92400E] border border-[#F59E0B] rounded-lg font-extrabold text-xs cursor-pointer"
+                            >
+                              {isMr ? 'एडिट' : 'Edit'}
+                            </button>
+                          )}
+                          {onSelectPatient && (
+                            <button
+                              type="button"
+                              onClick={() => onSelectPatient(r)}
+                              title={isMr ? 'रिपोर्ट पहा व प्रिंट करा' : 'View and print report'}
+                              className="pl-btn-tactile min-h-[32px] px-3 py-1 bg-[#0F766E] hover:bg-[#0D625B] text-white border border-[#0A4F49] rounded-lg font-extrabold text-xs cursor-pointer"
+                            >
+                              {isMr ? 'पहा' : 'View'}
+                            </button>
+                          )}
+                        </div>
                       )}
                     </div>
                   ))

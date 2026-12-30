@@ -157,6 +157,13 @@ jobs:
             );
           }
 
+          const rootPkgPath = 'package.json';
+          if (fs.existsSync(rootPkgPath)) {
+            const rpkg = JSON.parse(fs.readFileSync(rootPkgPath, 'utf8'));
+            rpkg.version = buildVersion;
+            fs.writeFileSync(rootPkgPath, JSON.stringify(rpkg, null, 2) + '\n');
+          }
+
           const serverPath = 'server.ts';
           if (fs.existsSync(serverPath)) {
             const s = fs.readFileSync(serverPath, 'utf8');

@@ -61,6 +61,7 @@ import {
   syncAllToShadowVault,
   quarantineCorruptKey,
   getQuarantinedKeys,
+  emitStorageHealthAlert,
 } from './storageKeys';
 import {
   exportBackupV2,
@@ -894,11 +895,12 @@ export function saveSingleReport(
   const index = all.findIndex((r) => r.id === report.id);
   const nowIso = new Date().toISOString();
 
-  // Keep isSelfPatient consistent with referringDoctor so Doctor Ledger never hides a referred doctor
+  // Keep isSelfPatient consistent with referringDoctor while preserving explicit skipDoctorCommission (Self 0% override)
   const docName = report.patient?.referringDoctor || '';
   const normalizedPatient = {
     ...report.patient,
     isSelfPatient: isDoctorNameSelf(docName),
+    skipDoctorCommission: Boolean(report.patient?.skipDoctorCommission),
   };
   const savedReport: PatientLabReport =
     index >= 0
@@ -1111,6 +1113,22 @@ export function importFullBackup(jsonText: string): boolean {
     if (Array.isArray(parsed.doctors)) saveStoredDoctorProfiles(parsed.doctors);
     if (Array.isArray(parsed.doctorPayments)) saveStoredDoctorPayments(parsed.doctorPayments);
     if (Array.isArray(parsed.profiles)) saveStoredProfiles(parsed.profiles);
+    if (Array.isArray(parsed.expenses)) saveStoredExpenses(parsed.expenses);
+    if (Array.isArray(parsed.signatories)) saveStoredSignatories(parsed.signatories);
+    if (Array.isArray(parsed.users)) saveStoredUsers(parsed.users);
+    if (Array.isArray(parsed.statementHistory)) {
+      writeStorageAndShadow(STORAGE_KEYS.STATEMENT_HISTORY, JSON.stringify(parsed.statementHistory));
+    }
+    if (Array.isArray(parsed.recycleBin)) {
+      writeStorageAndShadow(STORAGE_KEYS.RECYCLE_BIN, JSON.stringify(parsed.recycleBin));
+    }
+    if (parsed.printPageSettings && typeof parsed.printPageSettings === 'object' && !Array.isArray(parsed.printPageSettings)) {
+      saveStoredPrintPageSettings(parsed.printPageSettings);
+    }
+    if (parsed.billPageSettings && typeof parsed.billPageSettings === 'object' && !Array.isArray(parsed.billPageSettings)) {
+      saveStoredBillPageSettings(parsed.billPageSettings);
+    }
+    if (Array.isArray(parsed.backupHistory)) saveStoredBackupHistory(parsed.backupHistory);
     localStorage.setItem(STORE_INITIALIZED_KEY, '1');
     return true;
   } catch (e) {
@@ -4074,7 +4092,14 @@ export function reprintStatementRecord(statementId: string, reprintedBy: string)
   );
   try {
     writeStorageAndShadow(STORAGE_KEYS.STATEMENT_HISTORY, JSON.stringify(updated));
-  } catch (e) {}
+  } catch (e) {
+    emitStorageHealthAlert({
+      severity: 'error',
+      code: 'SAVE_STATEMENT_REPRINT_FAILED',
+      messageMr: 'डॉक्टर स्टेटमेंट रीप्रिंट नोंद सेव्ह होऊ शकली नाही — कृपया जागा तपासा किंवा बॅकअप घ्या.',
+      messageEn: `Failed to save statement reprint record: ${String(e instanceof Error ? e.message : e).slice(0, 80)}`,
+    });
+  }
   return updated;
 }
 
@@ -4186,6 +4211,7 @@ export function computeDoctorMonthlyLedger(
 
   // Prior months reports
   sortedReports.forEach((r) => {
+    if (r.patient?.skipDoctorCommission) return;
     if (doesDoctorNameMatch(doctorName, r.patient.referringDoctor)) {
       const rDate = normalizeLedgerDate(r.patient.reportDate || r.createdAt);
       const rMonth = rDate.slice(0, 7);
@@ -4216,6 +4242,7 @@ export function computeDoctorMonthlyLedger(
 
   // Entries within selected month
   sortedReports.forEach((r, idx) => {
+    if (r.patient?.skipDoctorCommission) return;
     if (doesDoctorNameMatch(doctorName, r.patient.referringDoctor)) {
       const rDate = normalizeLedgerDate(r.patient.reportDate || r.createdAt);
       const rMonth = rDate.slice(0, 7);
@@ -4421,7 +4448,14 @@ export function getStoredSignatories(): SignatoryMasterItem[] {
 export function saveStoredSignatories(list: SignatoryMasterItem[]): void {
   try {
     writeStorageAndShadow(STORAGE_KEYS.SIGNATORY_MASTER, JSON.stringify(list));
-  } catch (e) {}
+  } catch (e) {
+    emitStorageHealthAlert({
+      severity: 'error',
+      code: 'SAVE_SIGNATORIES_FAILED',
+      messageMr: 'सही/डॉक्टर माहिती (Signatories) सेव्ह होऊ शकली नाही — कृपया ड्राईव्हची जागा तपासा किंवा बॅकअप घ्या.',
+      messageEn: `Failed to save signatories: ${String(e instanceof Error ? e.message : e).slice(0, 80)}`,
+    });
+  }
 }
 
 /**
@@ -4503,7 +4537,14 @@ export function saveStoredUsers(users: UserAccount[]): void {
       return copy;
     });
     writeStorageAndShadow(STORAGE_KEYS.USER_ACCOUNTS, JSON.stringify(sanitized));
-  } catch (e) {}
+  } catch (e) {
+    emitStorageHealthAlert({
+      severity: 'error',
+      code: 'SAVE_USERS_FAILED',
+      messageMr: 'स्टाफ लॉगिन/युजर खाते माहिती सेव्ह होऊ शकली नाही — कृपया जागा तपासा किंवा बॅकअप घ्या.',
+      messageEn: `Failed to save user accounts: ${String(e instanceof Error ? e.message : e).slice(0, 80)}`,
+    });
+  }
 }
 
 /**
@@ -4534,7 +4575,14 @@ export function moveRecordToRecycleBin(item: Omit<DeletedRecordItem, 'id' | 'del
   const updated = [entry, ...existing];
   try {
     writeStorageAndShadow(STORAGE_KEYS.RECYCLE_BIN, JSON.stringify(updated));
-  } catch (e) {}
+  } catch (e) {
+    emitStorageHealthAlert({
+      severity: 'error',
+      code: 'SAVE_RECYCLE_BIN_FAILED',
+      messageMr: 'Recycle Bin नोंद सेव्ह होऊ शकली नाही — कृपया बॅकअप घेऊन जागा तपासा.',
+      messageEn: `Failed to save Recycle Bin entry: ${String(e instanceof Error ? e.message : e).slice(0, 80)}`,
+    });
+  }
   return updated;
 }
 
@@ -4573,7 +4621,14 @@ export function restoreFromRecycleBin(deletedId: string): { restored: DeletedRec
   const remaining = existing.filter((x) => x.id !== deletedId);
   try {
     writeStorageAndShadow(STORAGE_KEYS.RECYCLE_BIN, JSON.stringify(remaining));
-  } catch (e) {}
+  } catch (e) {
+    emitStorageHealthAlert({
+      severity: 'error',
+      code: 'UPDATE_RECYCLE_BIN_FAILED',
+      messageMr: 'Recycle Bin अपडेट सेव्ह होऊ शकला नाही — कृपया जागा तपासा.',
+      messageEn: `Failed to update Recycle Bin: ${String(e instanceof Error ? e.message : e).slice(0, 80)}`,
+    });
+  }
   return { restored: target, remaining };
 }
 
@@ -4582,7 +4637,14 @@ export function permanentDeleteFromRecycleBin(deletedId: string): DeletedRecordI
   const remaining = existing.filter((x) => x.id !== deletedId);
   try {
     writeStorageAndShadow(STORAGE_KEYS.RECYCLE_BIN, JSON.stringify(remaining));
-  } catch (e) {}
+  } catch (e) {
+    emitStorageHealthAlert({
+      severity: 'error',
+      code: 'DELETE_RECYCLE_BIN_FAILED',
+      messageMr: 'Recycle Bin मधील बदल सेव्ह होऊ शकला नाही — कृपया जागा तपासा.',
+      messageEn: `Failed to save Recycle Bin change: ${String(e instanceof Error ? e.message : e).slice(0, 80)}`,
+    });
+  }
   return remaining;
 }
 

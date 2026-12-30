@@ -40,6 +40,7 @@ import {
   buildDirectWhatsAppUrl,
   normalizeWhatsAppPhone,
   openDirectWhatsApp,
+  saveAndRevealBlobInDesktop,
 } from '../utils/whatsappHelper';
 import { PdfPreviewModal } from './PdfPreviewModal';
 import { getDisplayTestName } from '../utils/testDisplay';
@@ -1199,7 +1200,15 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
         } catch {}
       }
 
-      triggerBlobDownload(blob, filename);
+      const revealedOnDesktop = await saveAndRevealBlobInDesktop(
+        blob,
+        filename,
+        'Reports',
+        patient.reportDate || patient.sampleCollectionDate
+      );
+      if (!revealedOnDesktop) {
+        triggerBlobDownload(blob, filename);
+      }
       void safeCopyText(msgText);
 
       const waUrl = buildReportWaHref(targetMobile, msgText);
@@ -1215,9 +1224,13 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
         reason: 'PDF report prepared for direct WhatsApp number chat',
       });
       openWhatsAppAnchor(waUrl);
-      const hint = isMr
-        ? `✅ ${targetMobile} ची WhatsApp चॅट थेट उघडली व "${filename}" सेव्ह केले! चॅटमध्ये ही PDF फाईल जोडून Send दाबा.`
-        : `✅ Direct WhatsApp chat opened for ${targetMobile} and "${filename}" saved! Attach the PDF and tap Send.`;
+      const hint = revealedOnDesktop
+        ? isMr
+          ? `✅ ${targetMobile} ची WhatsApp चॅट उघडली व "${filename}" फोल्डरमध्ये निवडलेली (highlight) आहे — थेट चॅटमध्ये ड्रॅग करून Send दाबा!`
+          : `✅ WhatsApp chat opened for ${targetMobile} and "${filename}" is highlighted in Explorer — drag it into chat and press Send!`
+        : isMr
+          ? `✅ ${targetMobile} ची WhatsApp चॅट थेट उघडली व "${filename}" सेव्ह केले! चॅटमध्ये ही PDF फाईल जोडून Send दाबा.`
+          : `✅ Direct WhatsApp chat opened for ${targetMobile} and "${filename}" saved! Attach the PDF and tap Send.`;
       setWaReportStatus(hint);
       setDeliveryToast(hint);
     } catch (err) {
@@ -1283,7 +1296,15 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
         } catch {}
       }
 
-      triggerBlobDownload(blob, filename);
+      const revealedOnDesktop = await saveAndRevealBlobInDesktop(
+        blob,
+        filename,
+        'Reports',
+        patient.reportDate || patient.sampleCollectionDate
+      );
+      if (!revealedOnDesktop) {
+        triggerBlobDownload(blob, filename);
+      }
       void safeCopyText(msgText);
 
       const waUrl = buildReportWaHref(targetMobile, msgText);
@@ -1299,9 +1320,13 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
         reason: 'Word report prepared for direct WhatsApp number chat',
       });
       openWhatsAppAnchor(waUrl);
-      const hint = isMr
-        ? `✅ ${targetMobile} ची WhatsApp चॅट थेट उघडली व "${filename}" सेव्ह केले! चॅटमध्ये ही Word फाईल जोडून Send दाबा.`
-        : `✅ Direct WhatsApp chat opened for ${targetMobile} and "${filename}" saved! Attach the Word file and tap Send.`;
+      const hint = revealedOnDesktop
+        ? isMr
+          ? `✅ ${targetMobile} ची WhatsApp चॅट उघडली व "${filename}" फोल्डरमध्ये निवडलेली आहे — थेट चॅटमध्ये ड्रॅग करून Send दाबा!`
+          : `✅ WhatsApp chat opened for ${targetMobile} and "${filename}" is highlighted in Explorer — drag it into chat and press Send!`
+        : isMr
+          ? `✅ ${targetMobile} ची WhatsApp चॅट थेट उघडली व "${filename}" सेव्ह केले! चॅटमध्ये ही Word फाईल जोडून Send दाबा.`
+          : `✅ Direct WhatsApp chat opened for ${targetMobile} and "${filename}" saved! Attach the Word file and tap Send.`;
       setWaReportStatus(hint);
       setDeliveryToast(hint);
     } catch (err) {
@@ -1467,6 +1492,16 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
           .report-page-sheet {
             min-height: ${printableInnerMinHmm}mm !important;
           }
+          .report-page-sheet table td,
+          .report-page-sheet table th,
+          .report-page-sheet p,
+          .report-page-sheet span,
+          .report-page-sheet div {
+            -webkit-font-smoothing: antialiased;
+          }
+          .report-page-sheet table td {
+            color: #000000 !important;
+          }
           ${
             printTarget === 'current'
               ? `
@@ -1579,9 +1614,9 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
       )}
 
       {/* Top Print Control Bar */}
-      <div className="no-print pl-chrome-bar p-3 sm:p-3.5 rounded-2xl shadow-sm border-2 space-y-2.5">
-        <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-[#94A3B8] pb-2.5">
-          <div className="flex items-center flex-wrap gap-2">
+      <div className="no-print pl-chrome-bar w-full min-w-0 max-w-full p-2.5 sm:p-3.5 rounded-2xl shadow-sm border-2 space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#94A3B8] pb-2.5 w-full min-w-0">
+          <div className="flex items-center flex-wrap gap-1.5 sm:gap-2 min-w-0 max-w-full">
             <button
               type="button"
               onClick={onBack}
@@ -1668,7 +1703,7 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
             )}
           </div>
 
-          <div className="flex items-center flex-wrap gap-2">
+          <div className="flex items-center flex-wrap gap-1.5 sm:gap-2 min-w-0 max-w-full">
             {/* Primary Action Sequence: Print -> PDF -> Word -> WhatsApp */}
             <button
               type="button"
@@ -1919,8 +1954,8 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
         )}
 
         {/* Page Selector & Print Metadata */}
-        <div className="flex flex-wrap items-center justify-between gap-2.5 text-sm">
-          <div className="flex items-center gap-2 overflow-x-auto py-0.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-sm w-full min-w-0">
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 min-w-0 py-0.5">
             <span className="text-[#334155] font-extrabold whitespace-nowrap">{isMr ? 'पेज निवडा:' : 'Select Page:'}</span>
             {pages.map((p) => (
               <button
@@ -2422,6 +2457,72 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                 <span className="font-mono font-bold text-[#17324D] text-sm w-12 text-right">
                   {unifiedLayout.footerHeightMm}mm
                 </span>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-[15px] font-bold text-[#263746] block">
+                {isMr ? 'फुटर जागा व वर/खाली (Footer Position):' : 'Footer Position (Up / Down):'}
+              </label>
+              <div className="space-y-1.5">
+                <select
+                  value={pageConfig.footerAnchorPosition || 'below-tests'}
+                  onChange={(e) =>
+                    updatePageConfig({
+                      ...pageConfig,
+                      footerAnchorPosition: e.target.value as 'bottom' | 'below-tests',
+                    })
+                  }
+                  className="w-full min-h-[36px] px-2.5 py-1 bg-white border border-[#94A3B8] rounded-xl text-xs font-bold text-[#17324D] cursor-pointer"
+                >
+                  <option value="below-tests">{isMr ? 'फुटर: टेस्टखाली (मूळ जागा)' : 'Footer: Below Tests (Default)'}</option>
+                  <option value="bottom">{isMr ? 'फुटर: पानाच्या तळाशी' : 'Footer: Page Bottom'}</option>
+                </select>
+                <div className="min-h-[40px] flex items-center gap-2 px-2 bg-[#F3F6F8] rounded-xl border border-[#D4DEE6]">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updatePageConfig({
+                        ...pageConfig,
+                        footerOffsetYmm: Math.max(-40, (pageConfig.footerOffsetYmm || 0) - 2),
+                      })
+                    }
+                    className="w-7 h-7 rounded-lg bg-white border border-[#CBD5E1] font-bold text-sm cursor-pointer"
+                    title={isMr ? 'फुटर वर घ्या' : 'Move footer up'}
+                  >
+                    ↑
+                  </button>
+                  <input
+                    type="range"
+                    min={-40}
+                    max={60}
+                    step={1}
+                    value={pageConfig.footerOffsetYmm || 0}
+                    onChange={(e) =>
+                      updatePageConfig({
+                        ...pageConfig,
+                        footerOffsetYmm: Math.max(-40, Math.min(60, Number(e.target.value) || 0)),
+                      })
+                    }
+                    className="flex-1 cursor-pointer accent-[#0F766E]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updatePageConfig({
+                        ...pageConfig,
+                        footerOffsetYmm: Math.min(60, (pageConfig.footerOffsetYmm || 0) + 2),
+                      })
+                    }
+                    className="w-7 h-7 rounded-lg bg-white border border-[#CBD5E1] font-bold text-sm cursor-pointer"
+                    title={isMr ? 'फुटर खाली घ्या' : 'Move footer down'}
+                  >
+                    ↓
+                  </button>
+                  <span className="font-mono font-bold text-[#17324D] text-xs w-12 text-right tabular-nums">
+                    {(pageConfig.footerOffsetYmm || 0) > 0 ? `+${pageConfig.footerOffsetYmm}` : pageConfig.footerOffsetYmm || 0}mm
+                  </span>
+                </div>
               </div>
             </div>
 
@@ -3333,7 +3434,8 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                         {settings.address} • Contact: {settings.phone}
                       </p>
                       <p className="text-[8.5pt] mt-0.5" style={{ color: headerIsBw ? '#000000' : pal.headerSub }}>
-                        Reg: {settings.regNumber} {settings.gstin ? `| GSTIN: ${settings.gstin}` : ''} | Email:{' '}
+                        Reg: {settings.regNumber}
+                        {settings.enableGst && settings.gstin?.trim() ? ` | GSTIN: ${settings.gstin.trim()}` : ''} | Email:{' '}
                         {settings.email}
                       </p>
                     </div>
@@ -3626,7 +3728,7 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                                         className={`${
                                           page.isTightened ? 'py-[1.5px]' : 'py-[3px]'
                                         } pl-1 pr-3 align-top text-[#1E293B] break-words ${
-                                          isAddedMark ? 'font-bold text-black' : 'font-normal'
+                                          isAddedMark ? 'font-bold text-black' : 'font-semibold text-black'
                                         }`}
                                       >
                                         <span>
@@ -3636,12 +3738,12 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                                         </span>
                                         {isAddedMark && <span className="ml-1 font-bold text-black">*</span>}
                                         {test.isOutsourced && (
-                                          <span className="ml-1.5 text-[8pt] font-medium uppercase text-[#475569]">
+                                          <span className="ml-1.5 text-[8pt] font-semibold uppercase text-[#111827]">
                                             (Outsourced)
                                           </span>
                                         )}
                                         {cleanNote && (
-                                          <div className="text-[8.5pt] font-normal text-[#475569] leading-tight mt-0.5">
+                                          <div className="text-[8.5pt] font-medium text-[#111827] leading-tight mt-0.5">
                                             Note: {cleanNote}
                                           </div>
                                         )}
@@ -3827,7 +3929,7 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                                   return interp.method ? (
                                     <tr className="break-inside-avoid">
                                       <td colSpan={4} className="pt-0 pb-1 px-1">
-                                        <span className="text-[6.2pt] italic font-normal text-[#94A3B8]">
+                                        <span className="text-[7.2pt] italic font-medium text-[#111827]">
                                           Method: {interp.method}
                                         </span>
                                       </td>
@@ -3976,7 +4078,7 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                                       <td colSpan={4} className="pt-0.5 pb-1 px-1">
                                         <div className="flex flex-wrap items-center justify-between gap-2">
                                           {interp.method ? (
-                                            <span className="text-[6.2pt] italic font-normal text-[#94A3B8]">
+                                            <span className="text-[7.2pt] italic font-medium text-[#111827]">
                                               Method: {interp.method}
                                             </span>
                                           ) : (
@@ -4030,7 +4132,7 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                                               {interp.title}
                                             </span>
                                             {interp.method && (
-                                              <span className="text-[6.3pt] italic font-normal text-[#94A3B8]">
+                                              <span className="text-[7.2pt] italic font-medium text-[#111827]">
                                                 Method: {interp.method}
                                               </span>
                                             )}
@@ -4124,7 +4226,7 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                                             {interp.title.replace(/^(Clinical\s+)?Interpretation\s*/i, '')}
                                           </span>
                                           {interp.method && (
-                                            <span className="text-[6.2pt] italic font-normal text-[#94A3B8]">
+                                            <span className="text-[7.2pt] italic font-medium text-[#111827]">
                                               Method: {interp.method}
                                             </span>
                                           )}
@@ -4210,6 +4312,9 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                 style={{
                   minHeight: unifiedLayout.footerHeightMm > 0 ? `${unifiedLayout.footerHeightMm}mm` : undefined,
                   borderTop: pageConfig.showFooterDivider === false ? 'none' : `2px solid ${pal.accentBorder}`,
+                  transform: pageConfig.footerOffsetYmm
+                    ? `translateY(${pageConfig.footerOffsetYmm}mm)`
+                    : undefined,
                 }}
               >
                 <div className="flex items-end justify-between gap-4 mb-2 pt-1">
@@ -4316,7 +4421,7 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
 
                 {pageConfig.showDisclaimer && (
                   <div
-                    className="text-[7.2pt] text-[#1E293B] text-center leading-[1.28] pt-1 border-t border-slate-300/70"
+                    className="text-[7.4pt] font-medium text-[#000000] text-center leading-[1.3] pt-1.5 border-t border-slate-500"
                     style={{
                       transform: pageConfig.disclaimerOffsetYmm
                         ? `translateY(${pageConfig.disclaimerOffsetYmm}mm)`
@@ -4332,7 +4437,7 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                 {/* Digital Letterhead Footer Banner / Manual Footer Lines / Uniform Machine & Badge Photos */}
                 {reportLetterhead && reportLetterhead.mode !== 'default' && reportLetterhead.mode !== 'preprinted' && (
                   <div
-                    className="pt-1.5 space-y-1.5"
+                    className="mt-4 pt-2 space-y-1.5 relative z-10 bg-white/95"
                     style={{ filter: lhEffectiveFilter(footerIsBw) }}
                   >
                     {reportLetterhead.mode === 'images' && reportLetterhead.footerImageDataUrl && (
@@ -4702,6 +4807,12 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                     href={buildReportWaHref(waReportMobile || patient.contact || '', waReportMessage)}
                     target="_blank"
                     rel="noopener noreferrer"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      openDirectWhatsApp(
+                        buildReportWaHref(waReportMobile || patient.contact || '', waReportMessage)
+                      );
+                    }}
                     className="min-h-[36px] inline-flex items-center px-3 py-1.5 bg-[#0F766E] hover:bg-[#115E59] text-white rounded-lg text-xs font-bold"
                   >
                     {isMr ? 'थेट चॅट उघडा ↗' : 'Direct Chat ↗'}

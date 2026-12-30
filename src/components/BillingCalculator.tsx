@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { handleFormKeyboardNav } from '../utils/keyboardNav';
 import {
   BillingDetails,
   DoctorProfile,
@@ -237,6 +238,7 @@ export const BillingCalculator: React.FC<BillingCalculatorProps> = ({
 
   return (
     <div
+      onKeyDown={handleFormKeyboardNav}
       style={{
         ...getCardStyleFromLayout(cardsLayout?.billingPayment),
         order: cardsLayout?.billingPayment?.order ?? 3,
@@ -278,7 +280,7 @@ export const BillingCalculator: React.FC<BillingCalculatorProps> = ({
             config={cardsLayout?.billingPayment}
             editMode={layoutEditMode}
             language={language}
-            allowMoveColumn={false}
+            allowMoveColumn={true}
             allowReorder={true}
             onAdjust={onAdjustCard}
             onMoveOrder={onMoveCardOrder}

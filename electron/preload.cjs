@@ -23,6 +23,7 @@ contextBridge.exposeInMainWorld('patholabDesktop', {
   getAppVersion: () => ipcRenderer.invoke('patholab:get-version'),
   getUpdateStatus: () => ipcRenderer.invoke('patholab:get-update-status'),
   checkForUpdates: () => ipcRenderer.invoke('patholab:check-updates'),
+  downloadUpdateNow: () => ipcRenderer.invoke('patholab:download-update'),
   installUpdateNow: () => ipcRenderer.invoke('patholab:install-update'),
   setAutoCheckUpdates: (enabled) => ipcRenderer.invoke('patholab:set-auto-check-updates', enabled),
   printToPdf: (options) => ipcRenderer.invoke('patholab:print-to-pdf', options),
@@ -30,6 +31,8 @@ contextBridge.exposeInMainWorld('patholabDesktop', {
   listDrives: () => ipcRenderer.invoke('patholab:list-drives'),
   saveDocumentAtomic: (payload) => ipcRenderer.invoke('patholab:save-document-atomic', payload),
   openArchiveFolder: (folderPath) => ipcRenderer.invoke('patholab:open-archive-folder', folderPath),
+  openExternalUrl: (url) => ipcRenderer.invoke('patholab:open-external', url),
+  showFileInFolder: (filePath) => ipcRenderer.invoke('patholab:show-item-in-folder', filePath),
   loadPersistentVaultSync: () => {
     try {
       return ipcRenderer.sendSync('patholab:load-vault-sync');
@@ -51,5 +54,11 @@ contextBridge.exposeInMainWorld('patholabDesktop', {
     const listener = (_event, data) => callback(data);
     ipcRenderer.on('patholab:update-status', listener);
     return () => ipcRenderer.removeListener('patholab:update-status', listener);
+  },
+  onStorageAlert: (callback) => {
+    if (typeof callback !== 'function') return () => {};
+    const listener = (_event, data) => callback(data);
+    ipcRenderer.on('patholab:storage-alert', listener);
+    return () => ipcRenderer.removeListener('patholab:storage-alert', listener);
   },
 });

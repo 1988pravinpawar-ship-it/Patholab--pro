@@ -231,6 +231,37 @@ export function openShadowDb(): Promise<IDBDatabase | null> {
   return cachedShadowDbPromise;
 }
 
+export interface StorageHealthAlert {
+  severity: 'error' | 'warning';
+  code: string;
+  messageMr: string;
+  messageEn: string;
+  fallbackDrive?: string;
+  fallbackPath?: string;
+  timestamp: string;
+}
+
+export function emitStorageHealthAlert(
+  alert: Omit<StorageHealthAlert, 'timestamp'>
+): void {
+  const payload: StorageHealthAlert = {
+    ...alert,
+    timestamp: new Date().toISOString(),
+  };
+  try {
+    console.error(`[PathoLab Storage ${payload.severity.toUpperCase()}] ${payload.code}: ${payload.messageEn}`);
+  } catch {
+    // ignore console errors
+  }
+  if (typeof window !== 'undefined') {
+    try {
+      window.dispatchEvent(new CustomEvent<StorageHealthAlert>('patholab:storage-alert', { detail: payload }));
+    } catch {
+      // ignore event dispatch errors
+    }
+  }
+}
+
 async function flushPendingShadowWrites(): Promise<void> {
   if (shadowFlushTimer) {
     clearTimeout(shadowFlushTimer);
@@ -249,10 +280,23 @@ async function flushPendingShadowWrites(): Promise<void> {
         store.put(v, k);
       }
       tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
+      tx.onerror = () => {
+        emitStorageHealthAlert({
+          severity: 'error',
+          code: 'IDB_SHADOW_WRITE_ERROR',
+          messageMr: 'ब्राउझर बॅकअप (IndexedDB) मध्ये डेटा सेव्ह करताना अडचण आली — कृपया तात्काळ बॅकअप डाउनलोड करा.',
+          messageEn: 'Failed to write backup snapshot to IndexedDB. Please export a backup file to stay safe.',
+        });
+        resolve();
+      };
     });
-  } catch {
-    // ignore IndexedDB errors cleanly
+  } catch (err) {
+    emitStorageHealthAlert({
+      severity: 'error',
+      code: 'IDB_SHADOW_EXCEPTION',
+      messageMr: `मोठ्या बॅकअप स्टोरेजमध्ये सेव्ह एरर आला (${String(err instanceof Error ? err.message : err).slice(0, 80)}). कृपया बॅकअप डाउनलोड करा.`,
+      messageEn: `IndexedDB backup error (${String(err instanceof Error ? err.message : err).slice(0, 80)}). Please export a backup.`,
+    });
   }
 }
 
@@ -332,10 +376,23 @@ export async function syncAllToShadowVault(): Promise<void> {
         if (val !== null) store.put(val, k);
       });
       tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
+      tx.onerror = () => {
+        emitStorageHealthAlert({
+          severity: 'error',
+          code: 'IDB_FULL_SYNC_ERROR',
+          messageMr: 'पूर्ण डेटा बॅकअप सिंक करताना एरर आला — कृपया बॅकअप फाईल डाउनलोड करून ठेवा.',
+          messageEn: 'Full shadow vault sync failed in IndexedDB. Please download a backup file.',
+        });
+        resolve();
+      };
     });
-  } catch {
-    // ignore
+  } catch (err) {
+    emitStorageHealthAlert({
+      severity: 'error',
+      code: 'IDB_FULL_SYNC_EXCEPTION',
+      messageMr: `डेटा सिंक करताना अडचण आली (${String(err instanceof Error ? err.message : err).slice(0, 80)}).`,
+      messageEn: `Shadow vault sync error (${String(err instanceof Error ? err.message : err).slice(0, 80)}).`,
+    });
   }
 }
 export async function requestPersistentBrowserStorage(): Promise<boolean> {

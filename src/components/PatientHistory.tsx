@@ -1,4 +1,5 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
+import { handleRowArrowNav } from '../utils/keyboardNav';
 import { LabSettings, PatientLabReport } from '../types/pathology';
 import { formatINR } from '../utils/calculator';
 import { exportPatientsToExcelCSV, getStoredSettings } from '../utils/storage';
@@ -84,6 +85,18 @@ export const PatientHistory: React.FC<PatientHistoryProps> = ({
   const [showCharts, setShowCharts] = useState(true);
   const [confirmDeleteReportId, setConfirmDeleteReportId] = useState<string | null>(null);
   const isMr = language === 'mr';
+
+  useEffect(() => {
+    if (!confirmDeleteReportId) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setConfirmDeleteReportId(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [confirmDeleteReportId]);
 
   const handleDirectWhatsAppFromHistory = (rep: PatientLabReport) => {
     const mobile = (rep.patient?.contact || '').trim();
@@ -321,7 +334,7 @@ export const PatientHistory: React.FC<PatientHistoryProps> = ({
   const totalLabNet = activeReports.reduce((acc, r) => acc + (r.billing.netLabIncome || 0), 0);
 
   return (
-    <div className="space-y-3">
+    <div onKeyDown={handleRowArrowNav} className="space-y-3">
       {/* Metrics Banner */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <div className="bg-white p-3.5 rounded-xl shadow-2xs border border-[#D4DEE6]">
@@ -885,6 +898,7 @@ export const PatientHistory: React.FC<PatientHistoryProps> = ({
                                 <div className="inline-flex items-center gap-1.5">
                                   <button
                                     type="button"
+                                    data-kbd-row-action="true"
                                     onClick={() => onEditReport(item)}
                                     title={isMr ? 'एडिट करा' : 'Edit'}
                                     className="min-h-[38px] px-2.5 bg-[#FEF3C7] hover:bg-amber-200 text-[#92400E] rounded-lg border border-[#F59E0B]/70 cursor-pointer flex items-center gap-1 text-xs font-extrabold"
@@ -1087,6 +1101,7 @@ export const PatientHistory: React.FC<PatientHistoryProps> = ({
                         {/* Edit FIRST */}
                         <button
                           type="button"
+                          data-kbd-row-action="true"
                           onClick={() => onEditReport(item)}
                           title={isMr ? 'एडिट करा (बदल करा)' : 'Edit'}
                           className="min-h-[42px] px-2.5 bg-[#FEF3C7] hover:bg-amber-200 text-[#92400E] rounded-lg transition border border-[#F59E0B]/70 cursor-pointer flex items-center gap-1 text-xs font-extrabold"

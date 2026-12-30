@@ -196,6 +196,7 @@ export interface PatientInfo {
   patientId: string; // e.g. 1, 2, 3...
   uhid?: string; // युनिक हेल्थ आयडी / मागील नोंदणी लिंक (UHID)
   isSelfPatient?: boolean; // स्वतः आलेला रुग्ण (0% कमिशन)
+  skipDoctorCommission?: boolean; // डॉक्टरचे नाव ठेवूनही 0% कमिशन व खात्यात नोंद नाही
   fullName: string;
   age: number | string;
   ageUnit: 'years' | 'months' | 'days';
@@ -357,6 +358,7 @@ export interface PrintPageSettings {
   marginRightMm: number;
   headerHeightMm: number;
   footerHeightMm: number;
+  footerOffsetYmm?: number;
   headerFontScale?: 'compact' | 'normal' | 'large';
   showHeaderDivider?: boolean;
   showFooterDivider?: boolean;

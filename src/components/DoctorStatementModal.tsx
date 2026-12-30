@@ -262,6 +262,7 @@ export const DoctorStatementModal: React.FC<DoctorStatementModalProps> = ({
     if (!currentDoctor || monthlySheetData.rows.length > 0) return null;
     const monthsMap = new Map<string, number>();
     reports.forEach((r) => {
+      if (r.patient?.skipDoctorCommission) return;
       if (doesDoctorNameMatch(currentDoctor.name, r.patient?.referringDoctor)) {
         const m = normalizeLedgerDate(r.patient?.reportDate || r.createdAt).slice(0, 7);
         if (m && m !== selectedMonth) {

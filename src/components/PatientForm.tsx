@@ -144,6 +144,24 @@ export const PatientForm: React.FC<PatientFormProps> = ({
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<ShortcutCategoryId>('all');
+  const [hideSelectionGrids, setHideSelectionGrids] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('patholab_hide_test_grids_v1') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const toggleHideSelectionGrids = () => {
+    setHideSelectionGrids((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('patholab_hide_test_grids_v1', next ? '1' : '0');
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
   const [customShortcutMap, setCustomShortcutMap] = useState<CustomShortcutMap>(() => getCustomShortcutMap());
   const [showShortcutModal, setShowShortcutModal] = useState(false);
   const [confirmDeleteTarget, setConfirmDeleteTarget] = useState<
@@ -533,12 +551,18 @@ export const PatientForm: React.FC<PatientFormProps> = ({
   );
 
   const filteredTests = useMemo(() => {
-    if (categoryFilter === 'profiles') return [];
+    const hasSearchQuery = searchTerm.trim().length > 0;
+    // When actively searching, ALWAYS search across all tests regardless of shortcut group or 'profiles' tab
+    if (!hasSearchQuery && categoryFilter === 'profiles') return [];
     const seenUnifiedBili = new Set<string>();
     const out: TestParameter[] = [];
     for (const test of availableTests) {
       const isBili = isBilirubinSubId(test.id);
-      const matchesShortcut = !allowedShortcutIds || allowedShortcutIds.has(test.id) || (isBili && BILIRUBIN_PANEL_IDS.some((bid) => allowedShortcutIds.has(bid)));
+      const matchesShortcut =
+        hasSearchQuery ||
+        !allowedShortcutIds ||
+        allowedShortcutIds.has(test.id) ||
+        (isBili && BILIRUBIN_PANEL_IDS.some((bid) => allowedShortcutIds.has(bid)));
       if (!matchesShortcut) continue;
       if (isBili) {
         const matches = matchesTestSearch(test, searchTerm) || matchesUnifiedBilirubinQuery(searchTerm);
@@ -575,10 +599,8 @@ export const PatientForm: React.FC<PatientFormProps> = ({
   const quickSearchMatches = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
     if (!q) return [];
-    const profileHits =
-      selectionCatalogFilter === 'tests'
-        ? []
-        : numberedProfiles
+    // Active search always includes ALL packages and ALL tests (never hides filtered/excluded items)
+    const profileHits = numberedProfiles
             .filter((prof) => matchProfileSearch(prof, prof.displayNumber, q))
             .sort((a, b) => {
               const numQ = q.replace(/^#/, '');
@@ -603,7 +625,6 @@ export const PatientForm: React.FC<PatientFormProps> = ({
             }));
 
     const testHits = (() => {
-      if (selectionCatalogFilter === 'packages') return [];
       let addedUnifiedBili = false;
       const list: Array<{
         kind: 'test';
@@ -735,59 +756,104 @@ export const PatientForm: React.FC<PatientFormProps> = ({
                 editMode={layoutEditMode}
                 language={language}
                 allowMoveColumn={false}
-                allowReorder={false}
+                allowReorder={true}
                 onAdjust={onAdjustCard}
                 onMoveOrder={onMoveCardOrder}
                 onToggleEditMode={onToggleCardEditMode}
               />
-              {/* Self Patient Quick Toggle */}
-              <button
-                type="button"
-                tabIndex={-1}
-                onClick={() => {
-                  const nextSelf = !patient.isSelfPatient;
-                  setPatient((prev) => ({
-                    ...prev,
-                    isSelfPatient: nextSelf,
-                    referringDoctor: nextSelf
-                      ? 'Self'
-                      : prev.referringDoctor === 'Self' || prev.referringDoctor === 'Self / स्वतः'
-                      ? ''
-                      : prev.referringDoctor,
-                  }));
-                }}
-                className={`${compactProMode ? 'min-h-[28px] px-2 py-0.5 text-xs gap-1 rounded-lg' : 'min-h-[42px] px-3.5 py-2 text-sm sm:text-base gap-2 rounded-xl'} font-bold border transition cursor-pointer flex items-center ${
-                  patient.isSelfPatient
-                    ? 'bg-[#0F766E] text-white border-[#0F766E] shadow-xs'
-                    : 'bg-white text-[#263746] border-[#CBD5E1] hover:bg-[#F3F6F8]'
-                }`}
-                title={isMr ? 'स्वतः आलेला रुग्ण: कमिशन ०%, थेट लॅबचे उत्पन्न' : 'Self Patient: 0% doctor commission, direct to lab income'}
-              >
-                <span>
-                  {compactProMode
-                    ? patient.isSelfPatient
-                      ? isMr
-                        ? '✓ स्वतः'
-                        : '✓ Self'
-                      : isMr
-                        ? '+ स्वतः'
-                        : '+ Self'
-                    : patient.isSelfPatient
-                      ? isMr
-                        ? '✓ स्वतः (Self)'
-                        : '✓ Self Patient'
-                      : isMr
-                        ? '+ स्वतः (Self)'
-                        : '+ Self Patient'}
-                </span>
-                <span
-                  className={`${compactProMode ? 'text-[11px] px-1' : 'text-sm px-1.5 py-0.5'} rounded font-mono ${
-                    patient.isSelfPatient ? 'bg-[#17324D] text-white' : 'bg-[#F3F6F8] text-[#4B5563]'
-                  }`}
-                >
-                  0%
-                </span>
-              </button>
+              {/* Self / 0% No-Commission Toggle (blinks like an indicator light while ON; resets OFF automatically on New Patient) */}
+              {(() => {
+                const hasRealDoc = !isDoctorSelf(patient.referringDoctor);
+                const isOverrideOn = Boolean(patient.skipDoctorCommission);
+                const isZeroCommActive = Boolean(patient.skipDoctorCommission || patient.isSelfPatient);
+                return (
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    onClick={() => {
+                      setPatient((prev) => {
+                        const prevHasDoc = !isDoctorSelf(prev.referringDoctor);
+                        const nextActive = !Boolean(prev.skipDoctorCommission);
+                        if (prevHasDoc) {
+                          // Keep doctor's name printed on report, ONLY toggle commission ON/OFF
+                          return {
+                            ...prev,
+                            isSelfPatient: false,
+                            skipDoctorCommission: nextActive,
+                          };
+                        }
+                        return {
+                          ...prev,
+                          isSelfPatient: true,
+                          skipDoctorCommission: nextActive,
+                          referringDoctor: nextActive
+                            ? 'Self'
+                            : prev.referringDoctor === 'Self' || prev.referringDoctor === 'Self / स्वतः'
+                            ? 'Self'
+                            : prev.referringDoctor,
+                        };
+                      });
+                    }}
+                    className={`${compactProMode ? 'min-h-[28px] px-2 py-0.5 text-xs gap-1.5 rounded-lg' : 'min-h-[42px] px-3.5 py-2 text-sm sm:text-base gap-2 rounded-xl'} font-bold border transition cursor-pointer flex items-center ${
+                      isOverrideOn
+                        ? 'self-comm-light-active border-2'
+                        : 'bg-white text-[#263746] border-[#CBD5E1] hover:bg-[#F3F6F8]'
+                    }`}
+                    title={
+                      isOverrideOn
+                        ? isMr
+                          ? 'सावधान: 0% कमिशन बंद मोड चालू आहे! डॉक्टरचे नाव रिपोर्टवर राहील पण खात्यात ₹0 नोंद होईल. बंद करण्यासाठी पुन्हा दाबा (किंवा नवीन पेशंटला ऑटो बंद होईल).'
+                          : 'Active: 0% No-Commission override is ON! Click again to turn OFF (auto-resets OFF for new patients).'
+                        : isMr
+                          ? 'डॉक्टरचे नाव रिपोर्टवर तसेच ठेवून त्यांच्या खात्यात 0% कमिशन ठेवण्यासाठी हे बटन चालू करा.'
+                          : 'Click to keep doctor name on report while crediting 0% and hiding from Doctor Ledger.'
+                    }
+                  >
+                    <span
+                      className={`inline-block shrink-0 rounded-full ${
+                        compactProMode ? 'w-2 h-2' : 'w-2.5 h-2.5'
+                      } ${isOverrideOn ? 'self-comm-dot-blink' : 'bg-slate-300'}`}
+                      aria-hidden="true"
+                    />
+                    <span>
+                      {isOverrideOn
+                        ? hasRealDoc
+                          ? isMr
+                            ? 'कमिशन बंद (ON)'
+                            : 'No Comm. (ON)'
+                          : compactProMode
+                            ? isMr
+                              ? 'स्वतः ON'
+                              : 'Self ON'
+                            : isMr
+                              ? 'स्वतः चालू (ON)'
+                              : 'Self ON'
+                        : isZeroCommActive
+                          ? compactProMode
+                            ? isMr
+                              ? 'स्वतः'
+                              : 'Self'
+                            : isMr
+                              ? 'स्वतः (Self)'
+                              : 'Self Patient'
+                          : compactProMode
+                            ? isMr
+                              ? '+ स्वतः'
+                              : '+ Self'
+                            : isMr
+                              ? '+ स्वतः (Self)'
+                              : '+ Self Patient'}
+                    </span>
+                    <span
+                      className={`${compactProMode ? 'text-[11px] px-1' : 'text-sm px-1.5 py-0.5'} rounded font-mono ${
+                        isOverrideOn ? 'bg-black/30 text-white font-extrabold' : 'bg-[#F3F6F8] text-[#4B5563]'
+                      }`}
+                    >
+                      0%
+                    </span>
+                  </button>
+                );
+              })()}
 
               {/* UHID */}
               <div className="flex items-center gap-1">
@@ -1839,8 +1905,21 @@ export const PatientForm: React.FC<PatientFormProps> = ({
             )}
           </div>
           <div className="flex flex-wrap items-center gap-2 text-sm font-bold">
-            <span className="px-2.5 py-1 rounded-lg bg-[#E6F4F1] text-[#0F766E] border border-[#0F766E]/30">
-              🩺 {patient.isSelfPatient ? (isMr ? 'स्वतः (Self • 0%)' : 'Self (0%)') : patient.referringDoctor}
+            <span
+              className={`px-2.5 py-1 rounded-lg border ${
+                patient.skipDoctorCommission
+                  ? 'bg-amber-100 text-amber-900 border-amber-500'
+                  : 'bg-[#E6F4F1] text-[#0F766E] border-[#0F766E]/30'
+              }`}
+            >
+              🩺{' '}
+              {patient.isSelfPatient
+                ? isMr
+                  ? 'स्वतः (Self • 0%)'
+                  : 'Self (0%)'
+                : patient.skipDoctorCommission
+                  ? `${patient.referringDoctor} • ${isMr ? 'कमिशन बंद 0%' : 'No Comm. 0%'}`
+                  : patient.referringDoctor}
             </span>
             <span className="px-2.5 py-1 rounded-lg bg-[#EFF6FF] text-[#1D4ED8] border border-[#1D4ED8]/25 font-mono">
               {selectedTestIds.length} {isMr ? 'चाचण्या' : 'tests'}
@@ -1901,7 +1980,7 @@ export const PatientForm: React.FC<PatientFormProps> = ({
             )}
 
             {/* 1-Click Profiles Ribbon */}
-            {(!isTestGuided || testGuidedStep === 1) && selectionCatalogFilter !== 'tests' && (
+            {!hideSelectionGrids && (!isTestGuided || testGuidedStep === 1) && selectionCatalogFilter !== 'tests' && (
               <div
                 style={{
                   ...getCardStyleFromLayout(cardsLayout?.profiles),
@@ -2073,6 +2152,30 @@ export const PatientForm: React.FC<PatientFormProps> = ({
                         </button>
                       ))}
                     </div>
+
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      onClick={toggleHideSelectionGrids}
+                      className={`px-2 py-0.5 rounded-lg text-[11px] font-extrabold border cursor-pointer whitespace-nowrap shrink-0 transition ${
+                        hideSelectionGrids
+                          ? 'bg-[#0F766E] text-white border-[#0F766E]'
+                          : 'bg-[#FFFBEB] text-[#92400E] border-[#F59E0B]/70 hover:bg-amber-100'
+                      }`}
+                      title={
+                        isMr
+                          ? 'पॅकेजेस व टेस्ट बटणे लपवून फक्त सर्च बार ठेवा — सर्च बारमध्ये सर्व पॅकेज व टेस्ट नेहमी शोधता येतील'
+                          : 'Hide grids to keep only the search bar (always searches all tests & packages)'
+                      }
+                    >
+                      {hideSelectionGrids
+                        ? isMr
+                          ? 'बटणे दाखवा'
+                          : 'Show Buttons'
+                        : isMr
+                          ? 'बटणे लपवा'
+                          : 'Hide Buttons'}
+                    </button>
                   </div>
 
                   {/* F6 Search Bar with Quick 2-Letter Tab/Enter Autocomplete */}
@@ -2237,7 +2340,7 @@ export const PatientForm: React.FC<PatientFormProps> = ({
                 </div>
 
                 {/* Streamlined 10 Shortcut Category Tabs + Customize Button (auto-wraps cleanly, zero horizontal scroll) */}
-                {selectionCatalogFilter !== 'packages' && (
+                {!hideSelectionGrids && selectionCatalogFilter !== 'packages' && (
                   <div className="flex flex-wrap items-center gap-1.5 max-w-full">
                     {SHORTCUT_CATEGORIES.map((sc) => {
                       const isCatActive = categoryFilter === sc.id;
@@ -2276,7 +2379,7 @@ export const PatientForm: React.FC<PatientFormProps> = ({
                 )}
 
                 {/* Test Grid / Buttons (or Profiles list when Profiles shortcut selected) */}
-                {selectionCatalogFilter !== 'packages' && categoryFilter !== 'profiles' && (
+                {!hideSelectionGrids && selectionCatalogFilter !== 'packages' && categoryFilter !== 'profiles' && (
                   <div
                     className={`grid grid-cols-[repeat(auto-fill,minmax(152px,1fr))] sm:grid-cols-[repeat(auto-fill,minmax(170px,1fr))] ${
                       compactProMode ? 'gap-1.5 p-2 max-h-[280px]' : 'gap-2 p-2.5 max-h-[380px]'
@@ -2377,7 +2480,7 @@ export const PatientForm: React.FC<PatientFormProps> = ({
                   </div>
                 )}
 
-                {selectionCatalogFilter !== 'packages' && categoryFilter === 'profiles' && (
+                {!hideSelectionGrids && selectionCatalogFilter !== 'packages' && categoryFilter === 'profiles' && (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 p-2.5 max-h-72 overflow-y-auto bg-[#F8FAFC] rounded-xl border border-[#CBD5E1]">
                     {filteredProfiles.map((prof) => {
                       const isFull = isExactProfileSelected(prof);
