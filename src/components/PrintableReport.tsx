@@ -866,8 +866,8 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
     setShowPrintResetBat(true);
     setDeliveryToast(
       isMr
-        ? '✅ प्रिंट स्थिती रिसेट केली! जर Windows प्रिंटर Queue अडकली असेल तर खालील .BAT फाईल डाउनलोड करून Run करा.'
-        : '✅ Print state reset! If Windows print queue is stuck, download & run the Print Queue Reset .bat file below.'
+        ? 'प्रिंट रिसेट झाले! जर Windows प्रिंटर अडकला असेल किंवा प्रिंट निघत नसेल, तरच खालील फाईल डाउनलोड करून चालवा (अडकलेल्या प्रिंट्स साफ करते). प्रिंटर नीट चालत असल्यास ✕ दाबा.'
+        : 'Print state reset! Only download & run this file if your Windows printer is stuck and not printing. If printing works normally, click ✕ to close.'
     );
   };
 
@@ -1923,7 +1923,7 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                   <Download className="w-4 h-4" />
                   <span>
                     {isMr
-                      ? 'Clear_Print_Queue.bat डाउनलोड करा'
+                      ? 'प्रिंटर साफ फाईल (.bat)'
                       : 'Download Clear_Windows_Print_Queue.bat'}
                   </span>
                 </button>
@@ -3258,7 +3258,7 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                               : `Hide Notes (Page ${page.pageNumber})`}
                           </span>
                         </button>
-                        {pageInterps.length >= 2 && (
+                        {(pageInterps.length >= 2 || (pageInterps.length >= 1 && page.profiles.length >= 2)) && (
                           <button
                             type="button"
                             onClick={() =>
@@ -3271,18 +3271,22 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                             }`}
                             title={
                               isMr
-                                ? `पेज ${page.pageNumber} वरील सर्व नोट्स एकत्र खाली एकाच बॉक्समध्ये ठेवा किंवा प्रत्येक प्रोफाईलखाली वेगळ्या ठेवा`
-                                : `Place all Page ${page.pageNumber} notes in one compact bottom box or separately under each profile`
+                                ? `पेज ${page.pageNumber} वरील नोट्स सर्व टेस्टच्या खाली एकत्र ठेवा किंवा प्रत्येक प्रोफाईलखाली वेगळ्या ठेवा`
+                                : `Place all Page ${page.pageNumber} notes at the bottom below all tests or separately under each profile`
                             }
                           >
                             <span>
                               {isCombinedThisPage
                                 ? isMr
-                                  ? '☰ वेगळ्या नोट्स'
-                                  : '☰ Separate'
-                                : isMr
-                                ? '⫶ एकत्र नोट्स'
-                                : '⫶ Combine'}
+                                  ? '↑ वेगळ्या / जागेवर'
+                                  : '↑ Separate'
+                                : pageInterps.length >= 2
+                                  ? isMr
+                                    ? '⫶ एकत्र खाली'
+                                    : '⫶ Combine Bottom'
+                                  : isMr
+                                    ? '↓ नोट्स खाली'
+                                    : '↓ Move Bottom'}
                             </span>
                           </button>
                         )}
@@ -4138,6 +4142,22 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                                             )}
                                           </div>
                                           <span className="print:hidden inline-flex items-center gap-1 text-[9.5px] font-sans font-bold">
+                                            {page.profiles.length >= 2 && (
+                                              <button
+                                                type="button"
+                                                onClick={() =>
+                                                  handleToggleCombinePage(page.pageNumber, true)
+                                                }
+                                                className="px-1.5 py-0.5 rounded border border-teal-300 bg-teal-50 hover:bg-teal-100 text-[#0F766E] cursor-pointer"
+                                                title={
+                                                  isMr
+                                                    ? 'हे इंटरप्रिटेशन या पेजवरील सर्व टेस्टच्या खाली हलवा'
+                                                    : 'Move interpretation to the bottom below all tests on this page'
+                                                }
+                                              >
+                                                {isMr ? '↓ खाली ठेवा' : '↓ Bottom'}
+                                              </button>
+                                            )}
                                             <button
                                               type="button"
                                               onClick={() => {
@@ -4215,8 +4235,20 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                             <tr className="break-inside-avoid">
                               <td colSpan={4} className="pt-3 pb-1 px-0">
                                 <div className="bg-transparent space-y-2 text-[7.6pt] leading-[1.36] text-[#111827]">
-                                  <div className="font-bold text-[7.5pt] text-[#0F172A] border-b border-slate-200 pb-0.5">
-                                    Interpretation &amp; Method
+                                  <div className="flex items-center justify-between gap-2 font-bold text-[7.5pt] text-[#0F172A] border-b border-slate-300 pb-0.5">
+                                    <span>Interpretation &amp; Method</span>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleToggleCombinePage(page.pageNumber, false)}
+                                      className="print:hidden px-1.5 py-0.5 rounded border border-blue-300 bg-blue-50 hover:bg-blue-100 text-[9.5px] font-sans font-bold text-[#1D4ED8] cursor-pointer"
+                                      title={
+                                        isMr
+                                          ? 'इंटरप्रिटेशन पुन्हा त्या त्या प्रोफाइलखाली ठेवा'
+                                          : 'Return interpretations back under each profile'
+                                      }
+                                    >
+                                      {isMr ? '↑ प्रोफाइलखाली ठेवा' : '↑ Back to Profile'}
+                                    </button>
                                   </div>
                                   {combinedList.map((interp) => (
                                     <div key={interp.key} className="space-y-0.5">

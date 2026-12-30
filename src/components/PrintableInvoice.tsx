@@ -1881,22 +1881,24 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
         <div className="no-print bg-[#FEF3C7] border border-amber-400 text-[#92400E] px-4 py-2.5 rounded-xl text-sm font-bold flex flex-wrap items-center justify-between gap-2">
           <span>
             {isMr
-              ? '✅ प्रिंट स्थिती रिसेट केली! जर Windows प्रिंटर Queue अडकली असेल तर खालील .bat फाईल Run करा.'
-              : '✅ Print state reset! If Windows print queue is stuck, run Clear_Windows_Print_Queue.bat:'}
+              ? 'प्रिंट रिसेट झाले! जर Windows प्रिंटर अडकला असेल किंवा प्रिंट निघत नसेल, तरच खालील फाईल डाउनलोड करून चालवा (अडकलेल्या प्रिंट्स साफ करते). प्रिंटर नीट चालत असल्यास ✕ दाबा.'
+              : 'Print state reset! Only download & run this file if your Windows printer is stuck and not printing. If printing works normally, click ✕ to close.'}
           </span>
           <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={handleDownloadPrintResetBat}
               className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1 bg-[#92400E] hover:bg-amber-800 text-white rounded-lg text-sm font-bold cursor-pointer"
+              title={isMr ? 'अडकलेली Windows प्रिंट रांग साफ करण्याची फाईल' : 'Download helper to clear stuck Windows print queue'}
             >
               <Download className="w-4 h-4" />
-              <span>Clear_Windows_Print_Queue.bat</span>
+              <span>{isMr ? 'प्रिंटर साफ फाईल (.bat)' : 'Clear_Windows_Print_Queue.bat'}</span>
             </button>
             <button
               type="button"
               onClick={() => setShowResetPrintTip(false)}
               className="px-2 font-black cursor-pointer"
+              title={isMr ? 'बंद करा' : 'Close'}
             >
               ✕
             </button>
@@ -2828,18 +2830,26 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
             className="bg-white rounded-2xl max-w-md w-full overflow-hidden text-[#263746] border border-[#D4DEE6] shadow-2xl"
           >
             <div className="bg-[#17324D] text-white p-4 flex items-center justify-between">
-              <h3 className="font-bold text-lg">Bad Debt Write-Off (Owner Approval)</h3>
+              <h3 className="font-bold text-lg">
+                {isMr ? 'बाकी पैसे माफ / नुकसान नोंद (Bad Debt)' : 'Bad Debt Write-Off (Owner Approval)'}
+              </h3>
               <button
                 type="button"
                 onClick={() => setShowBadDebtModal(false)}
                 className="min-h-[38px] px-3 py-1 bg-[#B91C1C] rounded-lg text-white font-bold cursor-pointer"
+                title={isMr ? 'बंद करा' : 'Close'}
               >
                 ✕
               </button>
             </div>
             <div className="p-5 space-y-4">
+              <div className="p-3 bg-amber-50 border border-amber-300 rounded-xl text-xs sm:text-sm font-semibold text-[#78350F] leading-snug">
+                {isMr
+                  ? 'पेशंटचे बाकी पैसे कधीच मिळणार नसतील (नुकसान / माफ करायचे असतील) तरच येथे नोंद करा. पैसे नंतर मिळणार असतील तर Cancel दाबा आणि पैसे आल्यावर ₹ Pay मधून जमा करा.'
+                  : 'Use only if this unpaid balance will never be recovered (approved loss). If the patient will pay later, click Cancel and collect payment via Pay.'}
+              </div>
               <div className="p-3 bg-[#EFF6FF] border border-blue-300 rounded-xl font-bold text-[#1D4ED8] text-base">
-                Pending Uncollected Balance: ₹{balanceDue}
+                {isMr ? `माफ करायची बाकी रक्कम: ₹${balanceDue}` : `Pending Uncollected Balance: ₹${balanceDue}`}
               </div>
               {badDebtError && (
                 <div className="p-3 bg-[#FEE2E2] border border-red-300 text-[#B91C1C] rounded-xl font-bold text-sm">
@@ -2847,7 +2857,9 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
                 </div>
               )}
               <div>
-                <label className="text-[15px] font-bold block mb-1.5">Owner Approval Name: *</label>
+                <label className="text-[15px] font-bold block mb-1.5">
+                  {isMr ? 'मंजूर करणाऱ्या मालकाचे नाव: *' : 'Owner Approval Name: *'}
+                </label>
                 <input
                   type="text"
                   required
@@ -2857,13 +2869,19 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
                 />
               </div>
               <div>
-                <label className="text-[15px] font-bold block mb-1.5">Write-Off Reason: *</label>
+                <label className="text-[15px] font-bold block mb-1.5">
+                  {isMr ? 'रक्कम माफ करण्याचे कारण: *' : 'Write-Off Reason: *'}
+                </label>
                 <input
                   type="text"
                   required
                   value={badDebtReason}
                   onChange={(e) => setBadDebtReason(e.target.value)}
-                  placeholder="e.g. Patient unrecoverable after follow-up"
+                  placeholder={
+                    isMr
+                      ? 'उदा. पेशंटकडून पैसे वसूल होणार नाहीत / मालकाने माफ केले'
+                      : 'e.g. Patient unrecoverable after follow-up'
+                  }
                   className="w-full min-h-[44px] px-3.5 py-2 border border-[#CBD5E1] rounded-xl text-base"
                 />
               </div>
@@ -2873,13 +2891,13 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
                   onClick={() => setShowBadDebtModal(false)}
                   className="min-h-[44px] px-4 py-2 bg-[#F3F6F8] border border-[#CBD5E1] rounded-xl text-sm sm:text-base font-bold cursor-pointer"
                 >
-                  Cancel
+                  {isMr ? 'रद्द करा (Cancel)' : 'Cancel'}
                 </button>
                 <button
                   type="submit"
                   className="min-h-[46px] px-5 py-2 bg-[#1D4ED8] hover:bg-blue-800 text-white rounded-xl text-sm sm:text-base font-bold cursor-pointer"
                 >
-                  Approve Write-Off
+                  {isMr ? 'माफ / नुकसान मंजूर करा' : 'Approve Write-Off'}
                 </button>
               </div>
             </div>

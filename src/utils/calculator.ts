@@ -474,10 +474,46 @@ export function autoComputeMedicalRatios(
   const hdl = getNum('lip-hdl');
 
   if (chol !== null && hdl !== null) {
-    setOrUpdate('lip-non-hdl', 'Non-HDL Cholesterol', 'नॉन-HDL कोलेस्ट्रॉल', 'Lipid Profile', chol - hdl, 'mg/dL', '< 130', 0, 130, 1);
+    setOrUpdate(
+      'lip-non-hdl',
+      'Non-HDL Cholesterol',
+      'नॉन-HDL कोलेस्ट्रॉल',
+      'Lipid Profile',
+      chol - hdl,
+      'mg/dL',
+      'Desirable: <130; Borderline High: 130-159; High: 160-189; Very High: ≥190',
+      0,
+      130,
+      2
+    );
   }
   if (chol !== null && hdl !== null && hdl > 0) {
-    setOrUpdate('lip-ratio', 'Chol / HDL Ratio', 'कोलेस्ट्रॉल / HDL रेशो', 'Lipid Profile', chol / hdl, 'Ratio', '3.0 - 5.0', 3.0, 5.0, 1);
+    setOrUpdate(
+      'lip-ratio',
+      'Chol / HDL Ratio',
+      'कोलेस्ट्रॉल / HDL रेशो',
+      'Lipid Profile',
+      chol / hdl,
+      'Ratio',
+      'Optimal: <3.5; Near Optimal: 3.5-5.0; High: >5.0',
+      0,
+      5.0,
+      2
+    );
+  }
+  if (trig !== null && hdl !== null && hdl > 0 && hasAny('lip-tg-hdl')) {
+    setOrUpdate(
+      'lip-tg-hdl',
+      'TG / HDL Ratio',
+      'TG / HDL रेशो',
+      'Lipid Profile',
+      trig / hdl,
+      'Ratio',
+      '< 3.12',
+      0,
+      3.12,
+      2
+    );
   }
 
   if (trig !== null) {
@@ -485,15 +521,53 @@ export function autoComputeMedicalRatios(
       const friedewaldWarning = 'Triglycerides ≥ 400 mg/dL — Friedewald formula invalid; Direct LDL assay required';
       clearInvalidComputed('lip-vldl', friedewaldWarning);
       clearInvalidComputed('lip-ldl', friedewaldWarning);
+      clearInvalidComputed('lip-ldl-hdl', friedewaldWarning);
+      clearInvalidComputed('lip-hdl-ldl', friedewaldWarning);
     } else {
       const vldl = trig / 5;
-      setOrUpdate('lip-vldl', 'VLDL Cholesterol', 'व्हीएलडीएल (VLDL)', 'Lipid Profile', vldl, 'mg/dL', '5 - 30', 5, 30, 1);
+      setOrUpdate('lip-vldl', 'VLDL Cholesterol', 'व्हीएलडीएल (VLDL)', 'Lipid Profile', vldl, 'mg/dL', '5 - 30', 5, 30, 2);
       if (chol !== null && hdl !== null) {
         const ldl = chol - hdl - vldl;
         if (ldl >= 0) {
-          setOrUpdate('lip-ldl', 'LDL Cholesterol', 'एलडीएल (LDL)', 'Lipid Profile', ldl, 'mg/dL', '< 100', 0, 100, 1);
+          setOrUpdate(
+            'lip-ldl',
+            'LDL Cholesterol',
+            'एलडीएल (LDL)',
+            'Lipid Profile',
+            ldl,
+            'mg/dL',
+            'Optimal: <100; Near Optimal: 100-129; Borderline High: 130-159; High: 160-189; Very High: ≥190',
+            0,
+            100,
+            2
+          );
           if (hdl > 0 && hasAny('lip-ldl-hdl')) {
-            setOrUpdate('lip-ldl-hdl', 'LDL / HDL Ratio', 'LDL / HDL रेशो', 'Lipid Profile', ldl / hdl, 'Ratio', '< 3.0', 0, 3.0, 2);
+            setOrUpdate(
+              'lip-ldl-hdl',
+              'LDL / HDL Ratio',
+              'LDL / HDL रेशो',
+              'Lipid Profile',
+              ldl / hdl,
+              'Ratio',
+              'Optimal: <2.5; Near Optimal: 2.5-3.5; High: >3.5',
+              0,
+              3.5,
+              2
+            );
+          }
+          if (ldl > 0 && hasAny('lip-hdl-ldl')) {
+            setOrUpdate(
+              'lip-hdl-ldl',
+              'HDL / LDL Ratio',
+              'HDL / LDL रेशो',
+              'Lipid Profile',
+              hdl / ldl,
+              'Ratio',
+              '> 0.40',
+              0.4,
+              5.0,
+              2
+            );
           }
         }
       }

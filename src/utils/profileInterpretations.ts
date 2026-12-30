@@ -119,13 +119,12 @@ export const DEFAULT_PROFILE_INTERPRETATIONS: Record<string, DefaultProfileInter
   lipid: {
     key: 'lipid',
     title: 'Interpretation (Lipid Profile)',
-    method: 'Enzymatic Colorimetric / Direct Homogeneous',
+    method: 'Enzymatic Colorimetric / Direct Homogeneous / Calculated',
     defaultEnabled: true,
     text:
-      'NCEP ATP III Guidelines (mg/dL) — Total Cholesterol: <200 Desirable | 200–239 Borderline | ≥240 High. ' +
-      'LDL: <100 Optimal | 100–129 Near Optimal | 130–159 Borderline | ≥160 High. ' +
-      'HDL: <40 (Male) / <50 (Female) Low | ≥60 Protective. Triglycerides: <150 Normal | 150–199 Borderline | ≥200 High. ' +
-      'Non-fasting samples may modestly elevate triglycerides. Interpret targets based on individual cardiovascular risk (e.g., diabetes, hypertension, CAD).',
+      '1. Friedewald Equation (VLDL = TG/5; LDL = Total Chol − HDL − VLDL) is not valid when Triglycerides ≥400 mg/dL (use Direct LDL). Very high Triglycerides (>500–1000 mg/dL) carry a risk of acute pancreatitis.\n' +
+      '2. HDL-Cholesterol ("Good Cholesterol"): <40 mg/dL (Male) / <50 mg/dL (Female) indicates increased cardiac risk; >60 mg/dL is protective.\n' +
+      '3. LDL & Non-HDL: Optimal LDL <100 mg/dL | Non-HDL Desirable <130 mg/dL. Fasting sample (9–12 hrs) is recommended for accurate triglyceride measurement.',
   },
 
   // --- Thyroid ---

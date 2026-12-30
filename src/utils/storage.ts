@@ -1719,10 +1719,20 @@ export const DEFAULT_PROFILES: ProfilePackage[] = [
     packageRate: 650,
     individualRate: 850,
     sampleType: 'Serum',
-    description: 'Bilirubin (Total/Direct/Indirect), SGPT, SGOT, Alk Phos, Total Protein, Albumin, Globulin, A/G Ratio',
+    description: 'Bilirubin (Total/Direct/Indirect), SGOT, SGPT, Alk Phos, GGT, Total Protein, Albumin, Globulin, A/G Ratio',
     discount: 200,
     testIds: [
-      'lft-tbili', 'lft-dbili', 'lft-ibili', 'lft-sgpt', 'lft-sgot', 'lft-alp', 'lft-protein'
+      'lft-tbili',
+      'lft-dbili',
+      'lft-ibili',
+      'lft-sgot',
+      'lft-sgpt',
+      'lft-alp',
+      'lft-ggt',
+      'lft-protein',
+      'lft-alb',
+      'lft-glob',
+      'lft-ag',
     ],
   },
   {
@@ -1753,9 +1763,20 @@ export const DEFAULT_PROFILES: ProfilePackage[] = [
     packageRate: 550,
     individualRate: 750,
     sampleType: 'Serum (Fasting 12 Hrs)',
-    description: 'Total Cholesterol, Triglycerides, HDL, LDL, VLDL, Non-HDL, Chol/HDL Ratio',
+    description: 'Total Cholesterol, Triglycerides, HDL, LDL, Chol/HDL, TG/HDL, VLDL, Non-HDL, LDL/HDL, HDL/LDL',
     discount: 200,
-    testIds: ['lip-chol', 'lip-trig', 'lip-hdl', 'lip-ldl', 'lip-vldl'],
+    testIds: [
+      'lip-chol',
+      'lip-trig',
+      'lip-hdl',
+      'lip-ldl',
+      'lip-ratio',
+      'lip-tg-hdl',
+      'lip-vldl',
+      'lip-non-hdl',
+      'lip-ldl-hdl',
+      'lip-hdl-ldl',
+    ],
   },
   {
     id: 'prof-diabetic',
@@ -2105,6 +2126,35 @@ export function getStoredProfiles(): ProfilePackage[] {
               });
               try {
                 localStorage.setItem(cbcSyncKey, '1');
+              } catch {
+                // ignore quota errors for flag
+              }
+            }
+
+            // One-time non-destructive sync for Lipid Profile (10 tests) & LFT Complete (11 tests)
+            const lipidLftSyncKey = resolveTenantStorageKey('patholab_lipid_lft_sync_v4_1_12');
+            if (localStorage.getItem(lipidLftSyncKey) !== '1') {
+              const targetSyncIds = new Set(['prof-lipid', 'prof-lft']);
+              parsed.forEach((prof: ProfilePackage) => {
+                if (!targetSyncIds.has(prof.id)) return;
+                const defP = DEFAULT_PROFILES.find((d) => d.id === prof.id);
+                if (!defP) return;
+                const prevIds = Array.isArray(prof.testIds) ? prof.testIds : [];
+                const canonicalSet = new Set(defP.testIds);
+                const customExtras = prevIds.filter((tid) => !canonicalSet.has(tid));
+                const mergedIds = [...defP.testIds, ...customExtras];
+                if (
+                  mergedIds.length !== prevIds.length ||
+                  mergedIds.some((tid, idx) => prevIds[idx] !== tid)
+                ) {
+                  prof.testIds = mergedIds;
+                  changed = true;
+                }
+                prof.description = defP.description;
+                changed = true;
+              });
+              try {
+                localStorage.setItem(lipidLftSyncKey, '1');
               } catch {
                 // ignore quota errors for flag
               }
