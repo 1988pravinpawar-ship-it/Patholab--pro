@@ -382,6 +382,79 @@ export function getStoredTests(): TestParameter[] {
               }
             }
 
+            // One-time non-destructive sync for CRP, ASO, RA Quantitative labels, fees & costs
+            const crpAsoRaTestsSyncKey = resolveTenantStorageKey('patholab_crp_aso_ra_tests_sync_v4_2_1');
+            if (localStorage.getItem(crpAsoRaTestsSyncKey) !== '1') {
+              const quantIds = new Set(['sero-crp', 'sero-aso', 'sero-ra']);
+              working.forEach((t: TestParameter) => {
+                if (!quantIds.has(t.id)) return;
+                const defT = DEFAULT_TESTS.find((d) => d.id === t.id);
+                if (!defT) return;
+                t.name = defT.name;
+                t.marathiName = defT.marathiName;
+                t.fieldType = defT.fieldType;
+                t.defaultFee = defT.defaultFee;
+                t.defaultCost = defT.defaultCost;
+                t.clinicalNotes = defT.clinicalNotes;
+                t.clinicalNotesMarathi = defT.clinicalNotesMarathi;
+                changed = true;
+              });
+              try {
+                localStorage.setItem(crpAsoRaTestsSyncKey, '1');
+              } catch {
+                // ignore quota errors
+              }
+            }
+
+            // One-time non-destructive sync: standardize Absent / Present +..++++ dropdown grading
+            const absentPresentSyncKey = resolveTenantStorageKey('patholab_absent_present_grade_sync_v4_2_3');
+            if (localStorage.getItem(absentPresentSyncKey) !== '1') {
+              const gradedIds = new Set([
+                'urine-alb',
+                'urine-sug',
+                'urine-bile-salts',
+                'urine-bile-pigments',
+                'diab-usl-fasting',
+                'diab-usl-pp',
+                'diab-usl-random',
+                'stool-macro-mucus',
+                'stool-macro-blood',
+                'stool-chem-reducing',
+                'stool-micro-veg-cells',
+                'stool-micro-starch',
+                'stool-micro-elastic',
+                'stool-micro-muscle',
+                'stool-micro-fats',
+                'stool-micro-macrophages',
+                'semen-other-parasite',
+                'semen-other-trichomonas',
+              ]);
+              const standardOpts = ['Absent', 'Present +', 'Present ++', 'Present +++', 'Present ++++'];
+              working.forEach((t: TestParameter) => {
+                if (!gradedIds.has(t.id)) return;
+                t.fieldType = 'Dropdown';
+                t.dropdownOptions = [...standardOpts];
+                t.dropdownOptionsCustomized = true;
+                t.quickOptions = [...standardOpts];
+                if (
+                  !t.normalRange ||
+                  t.normalRange === 'Nil / Negative' ||
+                  t.normalRange === 'Negative / Absent'
+                ) {
+                  t.normalRange = 'Absent';
+                }
+                if (t.id.startsWith('diab-usl-') && (!t.unit || t.unit === '-')) {
+                  t.unit = 'Qualitative';
+                }
+                changed = true;
+              });
+              try {
+                localStorage.setItem(absentPresentSyncKey, '1');
+              } catch {
+                // ignore quota errors
+              }
+            }
+
             const existingIds = new Set(working.map((t: TestParameter) => t.id));
             const deletedIds = getDeletedDefaultTestIds();
             const knownDefaultIds = getKnownDefaultTestIds();
@@ -455,19 +528,19 @@ const SAMPLE_REPORTS: PatientLabReport[] = [
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
     status: 'Completed',
-    technicianName: 'प्रवीण पवार (DMLT)',
-    pathologistName: 'डॉ. सचिन एम. कुलकर्णी (M.D. Path)',
-    overallInterpretation: 'हिमोग्लोबिन थोडे कमी आहे (Mild Anemia). फास्टिंग शुगर व ईएसआर किंचित जास्त. नियमित समुपदेशन व लोहयुक्त आहाराची गरज.',
+    technicianName: 'Pravin Pawar (DMLT)',
+    pathologistName: 'Dr. Sachin M. Kulkarni (M.D. Path)',
+    overallInterpretation: 'Hemoglobin is slightly low (Mild Anemia). Fasting sugar and ESR are mildly elevated. Clinical correlation and iron-rich diet advised.',
     patient: {
       id: 'pid-001',
       patientId: '1',
-      fullName: 'गणेश तुकाराम शिंदे',
+      fullName: 'Ganesh Tukaram Shinde',
       age: 48,
       ageUnit: 'years',
       gender: 'Male',
       contact: '9822011223',
-      address: 'वारजे, पुणे - ४११०५८',
-      referringDoctor: 'डॉ. आनंद जोशी (M.D. Medicine)',
+      address: 'Warje, Pune - 411058',
+      referringDoctor: 'Dr. Anand Joshi (M.D. Medicine)',
       sampleCollectionDate: new Date().toISOString().split('T')[0],
       reportDate: new Date().toISOString().split('T')[0],
       sampleType: 'Whole Blood (EDTA) & Fluoride Plasma',
@@ -484,7 +557,7 @@ const SAMPLE_REPORTS: PatientLabReport[] = [
         normalRange: '13.0 - 17.0',
         status: 'low',
         fee: 150,
-        customNote: 'माईल्ड ॲनिमिया (Mild Anemia) लक्षणे.',
+        customNote: 'Mild anemia noted.',
         indicationsNotes: 'Low indicates iron deficiency anemia or chronic blood loss.',
       },
       {
@@ -523,7 +596,7 @@ const SAMPLE_REPORTS: PatientLabReport[] = [
         normalRange: '0 - 15',
         status: 'high',
         fee: 100,
-        customNote: 'शरीरात सौम्य सूज किंवा इन्फेक्शन.',
+        customNote: 'Mild inflammatory state possible.',
         indicationsNotes: 'High indicates mild inflammatory state.',
       },
       {
@@ -537,7 +610,7 @@ const SAMPLE_REPORTS: PatientLabReport[] = [
         normalRange: '70 - 99',
         status: 'high',
         fee: 80,
-        customNote: 'इम्पेअर्ड फास्टिंग ग्लुकोज (Prediabetes).',
+        customNote: 'Impaired fasting glucose (Prediabetes).',
         indicationsNotes: 'Prediabetes stage. Needs lifestyle and diet changes.',
       },
       {
@@ -1626,11 +1699,11 @@ export function saveTestQuickPreset(testKey: string, presetWord: string): Record
  * ======================= PROFILE PACKAGES MASTER =======================
  */
 export const DEFAULT_PROFILES: ProfilePackage[] = [
-  // 1. HAEMATOLOGY PROFILES
+  // 1. COMPLETE BLOOD COUNT — CBC (PLAIN)
   {
     id: 'prof-cbc',
-    name: 'Complete Blood Count (CBC)',
-    marathiName: 'पूर्ण रक्त गणना (CBC)',
+    name: 'Complete Blood Count — CBC (Plain)',
+    marathiName: 'पूर्ण रक्त गणना (साधी CBC)',
     code: 'CBC',
     department: 'Haematology',
     active: true,
@@ -1639,7 +1712,7 @@ export const DEFAULT_PROFILES: ProfilePackage[] = [
     packageRate: 350,
     individualRate: 450,
     sampleType: 'Whole Blood (EDTA)',
-    description: 'Haemoglobin, RBC Count, HCT, MCV, MCH, MCHC, RDW-CV, Total WBC, DLC (5-Part), Platelet Count, MPV & Peripheral Blood Smear',
+    description: 'Haemoglobin, RBC, PCV, MCV, MCH, MCHC, RDW-CV, Total WBC, DLC (5-Part), Platelet Count & MPV (Plain CBC without PBS)',
     discount: 100,
     testIds: [
       'cbc-hb', 'cbc-rbc',
@@ -1647,14 +1720,14 @@ export const DEFAULT_PROFILES: ProfilePackage[] = [
       'cbc-wbc',
       'cbc-neutrophils', 'cbc-lymphocytes', 'cbc-monocytes', 'cbc-eosinophils', 'cbc-basophils',
       'cbc-platelets', 'cbc-mpv',
-      'cbc-pbs-rbc', 'cbc-pbs-wbc', 'cbc-pbs-platelet'
     ],
   },
+  // 2. COMPLETE BLOOD COUNT — CBC + ESR + PBS
   {
-    id: 'prof-cbc-ps',
-    name: 'CBC with Peripheral Blood Smear (PBS)',
-    marathiName: 'सीबीसी व रक्त स्मिअर तपासणी',
-    code: 'CBC-PS',
+    id: 'prof-cbc-esr',
+    name: 'Complete Blood Count — CBC + ESR + PBS',
+    marathiName: 'पूर्ण रक्त गणना (CBC + ESR + PBS)',
+    code: 'CBC-ESR',
     department: 'Haematology',
     active: true,
     pageLayout: 'keep-together',
@@ -1662,7 +1735,7 @@ export const DEFAULT_PROFILES: ProfilePackage[] = [
     packageRate: 450,
     individualRate: 600,
     sampleType: 'Whole Blood (EDTA)',
-    description: 'Complete Blood Count (18 Parameters) with Peripheral Blood Smear Morphology (RBC, WBC & Platelet on Smear)',
+    description: 'Complete Blood Count (15 Parameters), ESR & Peripheral Blood Smear (RBC, WBC & Platelet Morphology)',
     discount: 150,
     testIds: [
       'cbc-hb', 'cbc-rbc',
@@ -1670,25 +1743,294 @@ export const DEFAULT_PROFILES: ProfilePackage[] = [
       'cbc-wbc',
       'cbc-neutrophils', 'cbc-lymphocytes', 'cbc-monocytes', 'cbc-eosinophils', 'cbc-basophils',
       'cbc-platelets', 'cbc-mpv',
-      'cbc-pbs-rbc', 'cbc-pbs-wbc', 'cbc-pbs-platelet'
+      'cbc-pbs-rbc', 'cbc-pbs-wbc', 'cbc-pbs-platelet',
+      'cbc-esr',
     ],
   },
+  // 3. COMPLETE BLOOD COUNT — CBC + BLOOD GROUP + BSL RANDOM
   {
-    id: 'prof-coagulation',
-    name: 'Coagulation Profile (BT, CT, PT, INR)',
-    marathiName: 'रक्त गोठणे चाचण्या प्रोफाईल (BT, CT, PT, INR)',
-    code: 'COAG-PANEL',
+    id: 'prof-cbc-bg-rbs',
+    name: 'Complete Blood Count — CBC + Blood Group + BSL Random',
+    marathiName: 'सीबीसी + रक्तगट + रँडम शुगर',
+    code: 'CBC-BG-RBS',
     department: 'Haematology',
     active: true,
-    pageLayout: 'keep-together',
-    reportTemplate: 'haematology',
+    pageLayout: 'allow-split',
+    reportTemplate: 'general',
     packageRate: 500,
-    individualRate: 700,
-    sampleType: 'Citrated Plasma & Capillary Blood',
-    description: 'Bleeding Time, Clotting Time, Prothrombin Time, Control (MNPT), ISI, PT Ratio & INR',
-    discount: 200,
-    testIds: ['coag-bt', 'coag-ct', 'coag-pt', 'coag-pt-control', 'coag-isi', 'coag-pt-ratio', 'coag-inr'],
+    individualRate: 650,
+    sampleType: 'Whole Blood (EDTA) & Fluoride Plasma',
+    description: 'Plain Complete Blood Count (CBC), Blood Group & Rh Type, and Random Blood Sugar (BSL Random)',
+    discount: 150,
+    testIds: [
+      'cbc-hb', 'cbc-rbc',
+      'cbc-pcv', 'cbc-mcv', 'cbc-mch', 'cbc-mchc', 'cbc-rdw-cv',
+      'cbc-wbc',
+      'cbc-neutrophils', 'cbc-lymphocytes', 'cbc-monocytes', 'cbc-eosinophils', 'cbc-basophils',
+      'cbc-platelets', 'cbc-mpv',
+      'blood-group',
+      'diab-rbs',
+    ],
   },
+  // 4. RFT (MINI — RENAL FUNCTION TEST)
+  {
+    id: 'prof-rft-mini',
+    name: 'RFT (Mini — Renal Function Test)',
+    marathiName: 'मूत्रपिंड कार्य चाचणी (मिनी RFT)',
+    code: 'RFT-MINI',
+    department: 'Biochemistry',
+    active: true,
+    pageLayout: 'keep-together',
+    reportTemplate: 'biochemistry',
+    packageRate: 300,
+    individualRate: 380,
+    sampleType: 'Serum',
+    description: 'Serum Creatinine, Blood Urea, BUN (Auto-calculated) & eGFR (Auto-calculated)',
+    discount: 80,
+    testIds: ['kft-creat', 'kft-urea', 'kft-bun', 'kft-egfr'],
+  },
+  // 5. LIVER FUNCTION TEST (MINI LFT)
+  {
+    id: 'prof-lft-mini',
+    name: 'Liver Function Test (Mini LFT)',
+    marathiName: 'यकृत कार्य चाचणी (मिनी LFT)',
+    code: 'LFT-MINI',
+    department: 'Biochemistry',
+    active: true,
+    pageLayout: 'keep-together',
+    reportTemplate: 'biochemistry',
+    packageRate: 400,
+    individualRate: 500,
+    sampleType: 'Serum',
+    description: 'Bilirubin (Total, Direct, Indirect Auto), SGOT & SGPT',
+    discount: 100,
+    testIds: ['lft-tbili', 'lft-dbili', 'lft-ibili', 'lft-sgot', 'lft-sgpt'],
+  },
+  // 6. LIVER FUNCTION TEST (FULL LFT) — GGT KEPT
+  {
+    id: 'prof-lft',
+    name: 'Liver Function Test (Full LFT)',
+    marathiName: 'यकृत कार्य चाचणी (पूर्ण LFT)',
+    code: 'LFT',
+    department: 'Biochemistry',
+    active: true,
+    pageLayout: 'keep-together',
+    reportTemplate: 'biochemistry',
+    packageRate: 650,
+    individualRate: 850,
+    sampleType: 'Serum',
+    description: 'Bilirubin (Total/Direct/Indirect Auto), SGPT, SGOT, Alk Phos, GGT, Total Protein, Albumin, Globulin (Auto) & A/G Ratio (Auto)',
+    discount: 200,
+    testIds: [
+      'lft-tbili',
+      'lft-dbili',
+      'lft-ibili',
+      'lft-sgpt',
+      'lft-sgot',
+      'lft-alp',
+      'lft-ggt',
+      'lft-protein',
+      'lft-alb',
+      'lft-glob',
+      'lft-ag',
+    ],
+  },
+  // 7. PRE-OPERATIVE MINI PROFILE (WITH CREATININE)
+  {
+    id: 'prof-pre-op-mini',
+    name: 'Pre-Operative Mini Profile',
+    marathiName: 'शस्त्रक्रियेपूर्वी मिनी प्रोफाईल',
+    code: 'PRE-OP-MINI',
+    department: 'Biochemistry',
+    active: true,
+    pageLayout: 'allow-split',
+    reportTemplate: 'general',
+    packageRate: 700,
+    individualRate: 950,
+    sampleType: 'Whole Blood (EDTA), Serum & Fluoride Plasma',
+    description: 'CBC, Bilirubin (Total/Direct/Indirect), Blood Group, BSL Random, SGOT, SGPT & Creatinine',
+    discount: 250,
+    testIds: [
+      'cbc-hb', 'cbc-rbc',
+      'cbc-pcv', 'cbc-mcv', 'cbc-mch', 'cbc-mchc', 'cbc-rdw-cv',
+      'cbc-wbc',
+      'cbc-neutrophils', 'cbc-lymphocytes', 'cbc-monocytes', 'cbc-eosinophils', 'cbc-basophils',
+      'cbc-platelets', 'cbc-mpv',
+      'lft-tbili', 'lft-dbili', 'lft-ibili',
+      'blood-group',
+      'diab-rbs',
+      'lft-sgot', 'lft-sgpt',
+      'kft-creat',
+    ],
+  },
+  // 8. PRE-OPERATIVE PROFILE (HCV KEPT AS STANDALONE TEST)
+  {
+    id: 'prof-pre-op',
+    name: 'Pre-Operative Profile',
+    marathiName: 'शस्त्रक्रियेपूर्वी संपूर्ण प्रोफाईल',
+    code: 'PRE-OP',
+    department: 'Serology',
+    active: true,
+    pageLayout: 'allow-split',
+    reportTemplate: 'general',
+    packageRate: 1150,
+    individualRate: 1600,
+    sampleType: 'EDTA Blood, Serum, Plasma & Urine',
+    description: 'CBC, BSL Random, Blood Group, BT, CT, Creatinine, Urea, BUN, eGFR, Bilirubin (Total/Direct/Indirect), HIV, HBsAg & Urine Routine',
+    discount: 450,
+    testIds: [
+      'cbc-hb', 'cbc-rbc',
+      'cbc-pcv', 'cbc-mcv', 'cbc-mch', 'cbc-mchc', 'cbc-rdw-cv',
+      'cbc-wbc',
+      'cbc-neutrophils', 'cbc-lymphocytes', 'cbc-monocytes', 'cbc-eosinophils', 'cbc-basophils',
+      'cbc-platelets', 'cbc-mpv',
+      'diab-rbs', 'blood-group', 'coag-bt', 'coag-ct',
+      'kft-creat', 'kft-urea', 'kft-bun', 'kft-egfr',
+      'lft-tbili', 'lft-dbili', 'lft-ibili',
+      'sero-hiv', 'sero-hbsag',
+      'urine-color', 'urine-app', 'urine-alb', 'urine-sug',
+      'urine-pus', 'urine-rbc', 'urine-epi', 'urine-casts', 'urine-crystals',
+    ],
+  },
+  // 9. RFT (FULL — RENAL FUNCTION TEST + ELECTROLYTES + IONIC CALCIUM + CALCULATED)
+  {
+    id: 'prof-kft',
+    name: 'RFT (Full — Renal Function Test with Electrolytes)',
+    marathiName: 'मूत्रपिंड कार्य चाचणी (पूर्ण RFT + इलेक्ट्रोलाईट्स)',
+    code: 'RFT-FULL',
+    department: 'Biochemistry',
+    active: true,
+    pageLayout: 'allow-split',
+    reportTemplate: 'biochemistry',
+    packageRate: 850,
+    individualRate: 1150,
+    sampleType: 'Serum',
+    description: 'Creatinine, Urea, BUN, eGFR, Uric Acid, Urea/Creat & BUN/Creat Ratios, Sodium, Potassium, Na+/K+ Ratio, Chloride, Ionized Calcium (iCa++), Bicarbonate, Anion Gap & Osmolality',
+    discount: 300,
+    testIds: [
+      'kft-creat', 'kft-urea', 'kft-bun', 'kft-egfr', 'kft-uric',
+      'kft-urea-creat-ratio', 'kft-bun-creat-ratio',
+      'kft-sodium', 'kft-potassium', 'kft-na-k-ratio',
+      'kft-chloride', 'kft-ionic-ca',
+      'kft-bicarb', 'kft-anion-gap', 'kft-osmolality',
+    ],
+  },
+  // 10. SUGAR PROFILE (PAIRED BSL + USL)
+  {
+    id: 'prof-sugar',
+    name: 'Sugar Profile (BSL & USL)',
+    marathiName: 'मधुमेह साखर प्रोफाईल (रक्त व लघवी साखर)',
+    code: 'SUGAR-PANEL',
+    department: 'Biochemistry',
+    active: true,
+    pageLayout: 'keep-together',
+    reportTemplate: 'biochemistry',
+    packageRate: 280,
+    individualRate: 330,
+    sampleType: 'Fluoride Plasma & Urine',
+    description: 'BSL Fasting / USL Fasting, BSL Post Prandial (PP) / USL PP & BSL Random / USL Random',
+    discount: 50,
+    testIds: [
+      'diab-fbs', 'diab-usl-fasting',
+      'diab-ppbs', 'diab-usl-pp',
+      'diab-rbs', 'diab-usl-random',
+    ],
+  },
+  // 11. LIPID PROFILE (ALL 10 PARAMETERS IN EXACT PHOTO ORDER)
+  {
+    id: 'prof-lipid',
+    name: 'Lipid Profile',
+    marathiName: 'लिपिड प्रोफाईल (कोलेस्ट्रॉल व हृदय तपासणी)',
+    code: 'LIPID',
+    department: 'Biochemistry',
+    active: true,
+    pageLayout: 'keep-together',
+    reportTemplate: 'biochemistry',
+    packageRate: 550,
+    individualRate: 750,
+    sampleType: 'Serum (Fasting 12 Hrs)',
+    description: 'Total Cholesterol, Triglycerides, HDL, LDL, TC/HDL, TG/HDL, LDL/HDL, HDL/LDL, Non-HDL & VLDL Cholesterol',
+    discount: 200,
+    testIds: [
+      'lip-chol',
+      'lip-trig',
+      'lip-hdl',
+      'lip-ldl',
+      'lip-ratio',
+      'lip-tg-hdl',
+      'lip-ldl-hdl',
+      'lip-hdl-ldl',
+      'lip-non-hdl',
+      'lip-vldl',
+    ],
+  },
+  // 12. ANC PROFILE
+  {
+    id: 'prof-antenatal',
+    name: 'ANC Profile',
+    marathiName: 'गरोदरपणातील तपासणी प्रोफाईल (ANC)',
+    code: 'ANC-PANEL',
+    department: 'Serology',
+    active: true,
+    pageLayout: 'allow-split',
+    reportTemplate: 'general',
+    packageRate: 950,
+    individualRate: 1300,
+    sampleType: 'Whole Blood (EDTA), Serum & Urine',
+    description: 'CBC, BSL Random, Blood Group, HIV, HBsAg, VDRL & Urine Routine',
+    discount: 350,
+    testIds: [
+      'cbc-hb', 'cbc-rbc',
+      'cbc-pcv', 'cbc-mcv', 'cbc-mch', 'cbc-mchc', 'cbc-rdw-cv',
+      'cbc-wbc',
+      'cbc-neutrophils', 'cbc-lymphocytes', 'cbc-monocytes', 'cbc-eosinophils', 'cbc-basophils',
+      'cbc-platelets', 'cbc-mpv',
+      'diab-rbs', 'blood-group',
+      'sero-hiv', 'sero-hbsag', 'sero-vdrl',
+      'urine-color', 'urine-app', 'urine-alb', 'urine-sug',
+      'urine-pus', 'urine-rbc', 'urine-epi', 'urine-casts', 'urine-crystals',
+    ],
+  },
+
+  // 13. SEPARATE ELECTROLYTES PROFILE (SINGLE PROFILE WITH IONIC CALCIUM & CALCULATED)
+  {
+    id: 'prof-electrolytes',
+    name: 'Serum Electrolytes Profile',
+    marathiName: 'सिरम इलेक्ट्रोलाईट्स प्रोफाईल',
+    code: 'ELECT',
+    department: 'Biochemistry',
+    active: true,
+    pageLayout: 'keep-together',
+    reportTemplate: 'biochemistry',
+    packageRate: 500,
+    individualRate: 680,
+    sampleType: 'Serum',
+    description: 'Sodium (Na+), Potassium (K+), Na+/K+ Ratio (Auto), Chloride (Cl-), Ionized Calcium (iCa++), Bicarbonate (HCO3-) & Anion Gap (Auto)',
+    discount: 180,
+    testIds: [
+      'kft-sodium', 'kft-potassium', 'kft-na-k-ratio',
+      'kft-chloride', 'kft-ionic-ca',
+      'kft-bicarb', 'kft-anion-gap',
+    ],
+  },
+  // 14. DIABETIC HEALTH PROFILE
+  {
+    id: 'prof-diabetic',
+    name: 'Diabetic Health Profile (FBS, PPBS, HbA1c)',
+    marathiName: 'मधुमेह संपूर्ण तपासणी प्रोफाईल',
+    code: 'DIAB-PANEL',
+    department: 'Biochemistry',
+    active: true,
+    pageLayout: 'keep-together',
+    reportTemplate: 'biochemistry',
+    packageRate: 600,
+    individualRate: 800,
+    sampleType: 'Fluoride Plasma & Whole Blood',
+    description: 'Fasting Blood Sugar (FBS), Post Meal Sugar (PPBS) & HbA1c',
+    discount: 200,
+    testIds: ['diab-fbs', 'diab-ppbs', 'diab-hba1c'],
+  },
+  // 15. BLOOD GROUP & ESR SCREEN
   {
     id: 'prof-blood-group-esr',
     name: 'Blood Group & ESR Screen',
@@ -1705,198 +2047,27 @@ export const DEFAULT_PROFILES: ProfilePackage[] = [
     discount: 20,
     testIds: ['blood-group', 'cbc-esr'],
   },
-
-  // 2. BIOCHEMISTRY PROFILES
+  // 16. COAGULATION PROFILE
   {
-    id: 'prof-lft',
-    name: 'Liver Function Test (LFT Complete)',
-    marathiName: 'यकृत कार्यक्षमता तपासणी (LFT)',
-    code: 'LFT',
-    department: 'Biochemistry',
+    id: 'prof-coagulation',
+    name: 'Coagulation Profile (BT, CT, PT, INR)',
+    marathiName: 'रक्त गोठणे चाचण्या प्रोफाईल (BT, CT, PT, INR)',
+    code: 'COAG-PANEL',
+    department: 'Haematology',
     active: true,
     pageLayout: 'keep-together',
-    reportTemplate: 'biochemistry',
-    packageRate: 650,
-    individualRate: 850,
-    sampleType: 'Serum',
-    description: 'Bilirubin (Total/Direct/Indirect), SGOT, SGPT, Alk Phos, GGT, Total Protein, Albumin, Globulin, A/G Ratio',
+    reportTemplate: 'haematology',
+    packageRate: 500,
+    individualRate: 700,
+    sampleType: 'Citrated Plasma & Capillary Blood',
+    description: 'Bleeding Time, Clotting Time, Prothrombin Time, Control (MNPT), ISI, PT Ratio & INR',
     discount: 200,
-    testIds: [
-      'lft-tbili',
-      'lft-dbili',
-      'lft-ibili',
-      'lft-sgot',
-      'lft-sgpt',
-      'lft-alp',
-      'lft-ggt',
-      'lft-protein',
-      'lft-alb',
-      'lft-glob',
-      'lft-ag',
-    ],
+    testIds: ['coag-bt', 'coag-ct', 'coag-pt', 'coag-pt-control', 'coag-isi', 'coag-pt-ratio', 'coag-inr'],
   },
-  {
-    id: 'prof-kft',
-    name: 'Kidney Function Test (KFT / RFT with Electrolytes)',
-    marathiName: 'मूत्रपिंड कार्यक्षमता तपासणी (KFT / RFT)',
-    code: 'KFT-ELEC',
-    department: 'Biochemistry',
-    active: true,
-    pageLayout: 'keep-together',
-    reportTemplate: 'biochemistry',
-    packageRate: 650,
-    individualRate: 880,
-    sampleType: 'Serum',
-    description: 'Blood Urea, Serum Creatinine, Uric Acid, BUN, Sodium, Potassium',
-    discount: 230,
-    testIds: ['kft-urea', 'kft-creat', 'kft-uric', 'kft-sodium', 'kft-potassium'],
-  },
-  {
-    id: 'prof-lipid',
-    name: 'Lipid Profile (Cardiac Risk Screen)',
-    marathiName: 'लिपिड प्रोफाईल (कोलेस्ट्रॉल व हृदय तपासणी)',
-    code: 'LIPID',
-    department: 'Biochemistry',
-    active: true,
-    pageLayout: 'keep-together',
-    reportTemplate: 'biochemistry',
-    packageRate: 550,
-    individualRate: 750,
-    sampleType: 'Serum (Fasting 12 Hrs)',
-    description: 'Total Cholesterol, Triglycerides, HDL, LDL, Chol/HDL, TG/HDL, VLDL, Non-HDL, LDL/HDL, HDL/LDL',
-    discount: 200,
-    testIds: [
-      'lip-chol',
-      'lip-trig',
-      'lip-hdl',
-      'lip-ldl',
-      'lip-ratio',
-      'lip-tg-hdl',
-      'lip-vldl',
-      'lip-non-hdl',
-      'lip-ldl-hdl',
-      'lip-hdl-ldl',
-    ],
-  },
-  {
-    id: 'prof-diabetic',
-    name: 'Diabetic Health Profile (FBS, PPBS, HbA1c)',
-    marathiName: 'मधुमेह संपूर्ण तपासणी प्रोफाईल',
-    code: 'DIAB-PANEL',
-    department: 'Biochemistry',
-    active: true,
-    pageLayout: 'keep-together',
-    reportTemplate: 'biochemistry',
-    packageRate: 600,
-    individualRate: 800,
-    sampleType: 'Fluoride Plasma & Whole Blood',
-    description: 'Fasting Blood Sugar (FBS), Post Meal Sugar (PPBS), HbA1c (eAG)',
-    discount: 200,
-    testIds: ['diab-fbs', 'diab-ppbs', 'diab-hba1c'],
-  },
-  {
-    id: 'prof-electrolytes',
-    name: 'Serum Electrolytes (Sodium, Potassium)',
-    marathiName: 'सिरम इलेक्ट्रोलाइट्स (सोडियम, पोटॅशियम)',
-    code: 'ELECT',
-    department: 'Biochemistry',
-    active: true,
-    pageLayout: 'keep-together',
-    reportTemplate: 'biochemistry',
-    packageRate: 350,
-    individualRate: 360,
-    sampleType: 'Serum',
-    description: 'Serum Sodium (Na+) and Potassium (K+)',
-    discount: 10,
-    testIds: ['kft-sodium', 'kft-potassium'],
-  },
-  {
-    id: 'prof-pancreatic',
-    name: 'Pancreatic Enzyme Profile (Amylase + Lipase)',
-    marathiName: 'स्वादुपिंड तपासणी (Amylase व Lipase)',
-    code: 'PANC-PANEL',
-    department: 'Biochemistry',
-    active: true,
-    pageLayout: 'keep-together',
-    reportTemplate: 'biochemistry',
-    packageRate: 650,
-    individualRate: 750,
-    sampleType: 'Serum',
-    description: 'Serum Amylase & Serum Lipase for Acute Pancreatitis diagnosis',
-    discount: 100,
-    testIds: ['pan-amylase', 'pan-lipase'],
-  },
-  {
-    id: 'prof-cardiac-marker',
-    name: 'Cardiac Risk Marker Profile (Troponin I + CK-MB)',
-    marathiName: 'हार्ट अटॅक व कार्डियाक मार्कर प्रोफाईल',
-    code: 'CARD-PANEL',
-    department: 'Biochemistry',
-    active: true,
-    pageLayout: 'keep-together',
-    reportTemplate: 'biochemistry',
-    packageRate: 950,
-    individualRate: 1050,
-    sampleType: 'Serum / Heparin Plasma',
-    description: 'Troponin I (High Sensitivity) & CK-MB for chest pain and acute coronary syndrome',
-    discount: 100,
-    testIds: ['card-trop-i', 'card-cpk-mb'],
-  },
-
-  // 3. THYROID PROFILES
-  {
-    id: 'prof-thyroid-total',
-    name: 'Thyroid Profile Total (T3, T4, TSH)',
-    marathiName: 'थायरॉईड प्रोफाईल (Total T3, T4, TSH)',
-    code: 'THY-TOTAL',
-    department: 'Thyroid',
-    active: true,
-    pageLayout: 'keep-together',
-    reportTemplate: 'biochemistry',
-    packageRate: 450,
-    individualRate: 600,
-    sampleType: 'Serum',
-    description: 'Total T3, Total T4, Ultrasensitive TSH',
-    discount: 150,
-    testIds: ['thy-t3', 'thy-t4', 'thy-tsh'],
-  },
-  {
-    id: 'prof-thyroid-free',
-    name: 'Thyroid Profile Free (FT3, FT4, TSH)',
-    marathiName: 'फ्री थायरॉईड प्रोफाईल (FT3, FT4, TSH)',
-    code: 'THY-FREE',
-    department: 'Thyroid',
-    active: true,
-    pageLayout: 'keep-together',
-    reportTemplate: 'biochemistry',
-    packageRate: 750,
-    individualRate: 900,
-    sampleType: 'Serum',
-    description: 'Free T3, Free T4, Ultrasensitive TSH',
-    discount: 150,
-    testIds: ['thy-ft3', 'thy-ft4', 'thy-tsh'],
-  },
-  {
-    id: 'prof-thyroid-complete',
-    name: 'Thyroid Autoimmune Profile (T3, T4, TSH + Anti-TPO)',
-    marathiName: 'संपूर्ण थायरॉईड व ऑटो-इम्यून प्रोफाईल',
-    code: 'THY-AUTO',
-    department: 'Thyroid',
-    active: true,
-    pageLayout: 'keep-together',
-    reportTemplate: 'biochemistry',
-    packageRate: 1050,
-    individualRate: 1250,
-    sampleType: 'Serum',
-    description: 'Complete Thyroid profile with Anti-TPO Hashimoto antibodies',
-    discount: 200,
-    testIds: ['thy-t3', 'thy-t4', 'thy-tsh', 'thy-anti-tpo'],
-  },
-
-  // 4. URINE PROFILES
+  // 17. URINE ROUTINE & MICROSCOPIC
   {
     id: 'prof-urine',
-    name: 'Urine Routine & Microscopic Examination (Complete 3-Tier)',
+    name: 'Urine Routine & Microscopic Examination',
     marathiName: 'लघवी नियमित व सूक्ष्मदर्शकीय तपासणी',
     code: 'URINE-RM',
     department: 'Clinical Pathology',
@@ -1906,13 +2077,14 @@ export const DEFAULT_PROFILES: ProfilePackage[] = [
     packageRate: 150,
     individualRate: 200,
     sampleType: 'Clean Catch Midstream Urine',
-    description: 'Physical (Color, Appearance), Chemical (Albumin, Sugar, Bile Salts, Bile Pigments) & Microscopy (Pus, RBC, Epithelial, Casts, Crystals)',
+    description: 'Physical (Color, Appearance), Chemical (Albumin, Sugar) & Microscopy (Pus, RBC, Epithelial, Casts, Crystals)',
     discount: 50,
     testIds: [
       'urine-color', 'urine-app', 'urine-alb', 'urine-sug',
-      'urine-pus', 'urine-rbc', 'urine-epi', 'urine-casts', 'urine-crystals'
+      'urine-pus', 'urine-rbc', 'urine-epi', 'urine-casts', 'urine-crystals',
     ],
   },
+  // 18. DIABETIC RENAL SCREEN
   {
     id: 'prof-urine-diabetic',
     name: 'Diabetic Renal Screen (Urine Routine + Microalbumin)',
@@ -1929,12 +2101,62 @@ export const DEFAULT_PROFILES: ProfilePackage[] = [
     discount: 100,
     testIds: ['urine-alb', 'urine-sug', 'urine-pus', 'urine-microalbumin'],
   },
-
-  // 5. SEROLOGY & INFECTIOUS PROFILES
+  // 19. THYROID PROFILE TOTAL
+  {
+    id: 'prof-thyroid-total',
+    name: 'Thyroid Profile Total (T3, T4, TSH)',
+    marathiName: 'थायरॉईड प्रोफाईल (Total T3, T4, TSH)',
+    code: 'THY-TOTAL',
+    department: 'Thyroid',
+    active: true,
+    pageLayout: 'keep-together',
+    reportTemplate: 'biochemistry',
+    packageRate: 450,
+    individualRate: 600,
+    sampleType: 'Serum',
+    description: 'Total T3, Total T4, Ultrasensitive TSH',
+    discount: 150,
+    testIds: ['thy-t3', 'thy-t4', 'thy-tsh'],
+  },
+  // 20. THYROID PROFILE FREE
+  {
+    id: 'prof-thyroid-free',
+    name: 'Thyroid Profile Free (FT3, FT4, TSH)',
+    marathiName: 'फ्री थायरॉईड प्रोफाईल (FT3, FT4, TSH)',
+    code: 'THY-FREE',
+    department: 'Thyroid',
+    active: true,
+    pageLayout: 'keep-together',
+    reportTemplate: 'biochemistry',
+    packageRate: 750,
+    individualRate: 900,
+    sampleType: 'Serum',
+    description: 'Free T3, Free T4, Ultrasensitive TSH',
+    discount: 150,
+    testIds: ['thy-ft3', 'thy-ft4', 'thy-tsh'],
+  },
+  // 21. THYROID AUTOIMMUNE
+  {
+    id: 'prof-thyroid-complete',
+    name: 'Thyroid Autoimmune Profile (T3, T4, TSH + Anti-TPO)',
+    marathiName: 'संपूर्ण थायरॉईड व ऑटो-इम्यून प्रोफाईल',
+    code: 'THY-AUTO',
+    department: 'Thyroid',
+    active: true,
+    pageLayout: 'keep-together',
+    reportTemplate: 'biochemistry',
+    packageRate: 1050,
+    individualRate: 1250,
+    sampleType: 'Serum',
+    description: 'Complete Thyroid profile with Anti-TPO Hashimoto antibodies',
+    discount: 200,
+    testIds: ['thy-t3', 'thy-t4', 'thy-tsh', 'thy-anti-tpo'],
+  },
+  // 22. ACUTE FEVER PROFILE
   {
     id: 'prof-fever',
     name: 'Acute Fever Profile (CBC, Widal, MP, Dengue, Urine)',
-    marathiName: 'तीव्र ताप तपासणी प्रोफाईल (Fever Panel)',
+    marathiName: 'तीव्र ताप तपासणी प्रोफाईल',
     code: 'FEVER-PANEL',
     department: 'Serology',
     active: true,
@@ -1947,47 +2169,11 @@ export const DEFAULT_PROFILES: ProfilePackage[] = [
     discount: 250,
     testIds: ['cbc-hb', 'cbc-wbc', 'cbc-platelets', 'sero-widal', 'sero-mp', 'sero-dengue', 'urine-pus'],
   },
-  {
-    id: 'prof-pre-op',
-    name: 'Pre-Operative Surgery Profile (CBC, BG, BT/CT, HIV, HBsAg, HCV, RBS, Urine)',
-    marathiName: 'शस्त्रक्रियेपूर्वी तपासणी प्रोफाईल (Pre-Operative Profile)',
-    code: 'PRE-OP',
-    department: 'Serology',
-    active: true,
-    pageLayout: 'allow-split',
-    reportTemplate: 'general',
-    packageRate: 1150,
-    individualRate: 1600,
-    sampleType: 'EDTA Blood, Serum, Plasma & Urine',
-    description: 'Mandatory pre-surgery clearance panel for OT',
-    discount: 450,
-    testIds: [
-      'cbc-hb', 'cbc-wbc', 'cbc-platelets', 'blood-group', 'coag-bt', 'coag-ct',
-      'sero-hiv', 'sero-hbsag', 'sero-hcv', 'diab-rbs', 'urine-alb', 'urine-sug'
-    ],
-  },
-  {
-    id: 'prof-antenatal',
-    name: 'ANC Antenatal Profile (CBC, BG, HIV, HBsAg, VDRL, RBS, Urine)',
-    marathiName: 'गरोदरपणातील तपासणी प्रोफाईल (ANC Profile)',
-    code: 'ANC-PANEL',
-    department: 'Serology',
-    active: true,
-    pageLayout: 'allow-split',
-    reportTemplate: 'general',
-    packageRate: 950,
-    individualRate: 1300,
-    sampleType: 'Whole Blood (EDTA), Serum & Urine',
-    description: 'Essential 1st Trimester maternal screening panel',
-    discount: 350,
-    testIds: [
-      'cbc-hb', 'blood-group', 'diab-rbs', 'sero-hiv', 'sero-hbsag', 'sero-vdrl', 'urine-alb', 'urine-sug'
-    ],
-  },
+  // 23. ARTHRITIS & JOINT PAIN PROFILE
   {
     id: 'prof-arthritis',
-    name: 'Arthritis & Joint Pain Profile (RA Factor, Uric Acid, CRP, ASO)',
-    marathiName: 'संधिवात व सांधेदुखी प्रोफाईल (Arthritis Panel)',
+    name: 'Arthritis & Joint Pain Profile (RA, Uric Acid, CRP, ASO)',
+    marathiName: 'संधिवात व सांधेदुखी प्रोफाईल',
     code: 'ARTH-PANEL',
     department: 'Serology',
     active: true,
@@ -2000,12 +2186,45 @@ export const DEFAULT_PROFILES: ProfilePackage[] = [
     discount: 200,
     testIds: ['sero-ra', 'kft-uric', 'sero-crp', 'sero-aso'],
   },
-
-  // 6. SPECIAL PROFILES
+  // 24. PANCREATIC ENZYME PROFILE
+  {
+    id: 'prof-pancreatic',
+    name: 'Pancreatic Enzyme Profile (Amylase + Lipase)',
+    marathiName: 'स्वादुपिंड तपासणी (Amylase व Lipase)',
+    code: 'PANC-PANEL',
+    department: 'Biochemistry',
+    active: true,
+    pageLayout: 'keep-together',
+    reportTemplate: 'biochemistry',
+    packageRate: 650,
+    individualRate: 750,
+    sampleType: 'Serum',
+    description: 'Serum Amylase & Serum Lipase for Acute Pancreatitis diagnosis',
+    discount: 100,
+    testIds: ['pan-amylase', 'pan-lipase'],
+  },
+  // 25. CARDIAC RISK MARKER PROFILE
+  {
+    id: 'prof-cardiac-marker',
+    name: 'Cardiac Risk Marker Profile (Troponin I + CK-MB)',
+    marathiName: 'हृदयविकार मार्कर प्रोफाईल',
+    code: 'CARD-PANEL',
+    department: 'Biochemistry',
+    active: true,
+    pageLayout: 'keep-together',
+    reportTemplate: 'biochemistry',
+    packageRate: 950,
+    individualRate: 1050,
+    sampleType: 'Serum / Heparin Plasma',
+    description: 'Troponin I (High Sensitivity) & CK-MB for chest pain and acute coronary syndrome',
+    discount: 100,
+    testIds: ['card-trop-i', 'card-cpk-mb'],
+  },
+  // 26. VITAMIN DEFICIENCY PROFILE
   {
     id: 'prof-vitamin',
     name: 'Vitamin Deficiency Profile (Vitamin D + Vitamin B12)',
-    marathiName: 'व्हिटॅमिन तपासणी (Vitamin D + Vitamin B12)',
+    marathiName: 'व्हिटॅमिन तपासणी (D + B12)',
     code: 'VIT-PANEL',
     department: 'Special Chemistry',
     active: true,
@@ -2018,10 +2237,11 @@ export const DEFAULT_PROFILES: ProfilePackage[] = [
     discount: 150,
     testIds: ['sero-vitd', 'sero-vitb12'],
   },
+  // 27. IRON DEFICIENCY ANEMIA PROFILE
   {
     id: 'prof-iron',
     name: 'Iron Deficiency Anemia Profile (Iron, TIBC, Ferritin, CBC)',
-    marathiName: 'रक्तक्षय व लोह साठा प्रोफाईल (Iron Profile)',
+    marathiName: 'रक्तक्षय व लोह साठा प्रोफाईल',
     code: 'IRON-PANEL',
     department: 'Special Chemistry',
     active: true,
@@ -2030,10 +2250,11 @@ export const DEFAULT_PROFILES: ProfilePackage[] = [
     packageRate: 1100,
     individualRate: 1350,
     sampleType: 'Serum & EDTA Blood',
-    description: 'Serum Iron, TIBC, Serum Ferritin & CBC Hemogram',
+    description: 'Serum Iron, TIBC, Transferrin Saturation (TSAT %), Serum Ferritin & CBC Hemogram',
     discount: 250,
-    testIds: ['cbc-hb', 'cbc-mcv', 'iron-serum', 'iron-tibc', 'iron-ferritin'],
+    testIds: ['cbc-hb', 'cbc-mcv', 'iron-serum', 'iron-tibc', 'iron-tsat', 'iron-ferritin'],
   },
+  // 28. MICROSCOPY EXAMINATION PROFILE
   {
     id: 'prof-stool-sputum',
     name: 'Microscopy Examination Profile (Stool Routine + Sputum AFB)',
@@ -2049,6 +2270,162 @@ export const DEFAULT_PROFILES: ProfilePackage[] = [
     description: 'Stool Routine/Microscopy and Sputum for Acid Fast Bacilli (ZN Stain)',
     discount: 20,
     testIds: ['stool-routine', 'sputum-afb'],
+  },
+  // 29. CRP, ASO, RA PROFILE (QUANTITATIVE)
+  {
+    id: 'prof-crp-aso-ra-quant',
+    name: 'CRP, ASO, RA Profile (Quantitative)',
+    marathiName: 'सीआरपी, एएसओ, आरए प्रोफाईल (संख्यात्मक)',
+    code: 'CAR-QUANT',
+    department: 'Serology',
+    active: true,
+    pageLayout: 'keep-together',
+    reportTemplate: 'serology',
+    packageRate: 1700,
+    packageCost: 500,
+    individualRate: 1700,
+    testPriceOverrides: { 'sero-crp': 500, 'sero-aso': 600, 'sero-ra': 600 },
+    testCostOverrides: { 'sero-crp': 100, 'sero-aso': 200, 'sero-ra': 200 },
+    sampleType: 'Serum',
+    description: 'Quantitative CRP (mg/L), ASO Titre (IU/mL) & RA Factor (IU/mL)',
+    discount: 0,
+    testIds: ['sero-crp', 'sero-aso', 'sero-ra'],
+  },
+  // 30. CRP, ASO, RA PROFILE (QUALITATIVE)
+  {
+    id: 'prof-crp-aso-ra-qual',
+    name: 'CRP, ASO, RA Profile (Qualitative)',
+    marathiName: 'सीआरपी, एएसओ, आरए प्रोफाईल (गुणात्मक)',
+    code: 'CAR-QUAL',
+    department: 'Serology',
+    active: true,
+    pageLayout: 'keep-together',
+    reportTemplate: 'serology',
+    packageRate: 900,
+    packageCost: 150,
+    individualRate: 900,
+    testPriceOverrides: { 'sero-crp-qual': 300, 'sero-aso-qual': 300, 'sero-ra-qual': 300 },
+    testCostOverrides: { 'sero-crp-qual': 50, 'sero-aso-qual': 50, 'sero-ra-qual': 50 },
+    sampleType: 'Serum',
+    description: 'Qualitative CRP, ASO & RA Factor (Negative / Positive / Titre)',
+    discount: 0,
+    testIds: ['sero-crp-qual', 'sero-aso-qual', 'sero-ra-qual'],
+  },
+  // 31. HbA1c & ESTIMATED AVERAGE GLUCOSE PROFILE
+  {
+    id: 'prof-hba1c-eag',
+    name: 'HbA1c & Estimated Average Glucose (eAG)',
+    marathiName: 'एचबीए१सी व सरासरी साखर (HbA1c + eAG)',
+    code: 'HBA1C-EAG',
+    department: 'Biochemistry',
+    active: true,
+    pageLayout: 'keep-together',
+    reportTemplate: 'biochemistry',
+    packageRate: 500,
+    individualRate: 500,
+    sampleType: 'Whole Blood (EDTA)',
+    description: 'HbA1c (HPLC) with auto-calculated 3-month Estimated Average Glucose (eAG / ABG)',
+    discount: 0,
+    testIds: ['diab-hba1c', 'diab-eag'],
+  },
+  // 32. COMPLETE STOOL EXAMINATION (MACROSCOPIC, CHEMICAL & MICROSCOPIC)
+  {
+    id: 'prof-stool-complete',
+    name: 'Stool Examination — Complete (Macroscopic, Chemical & Microscopic)',
+    marathiName: 'संपूर्ण विष्ठा तपासणी (Stool Examination)',
+    code: 'STOOL-FULL',
+    department: 'Clinical Pathology',
+    active: true,
+    pageLayout: 'keep-together',
+    reportTemplate: 'microscopy',
+    packageRate: 250,
+    individualRate: 250,
+    sampleType: 'Fresh Stool Sample',
+    description: 'Macroscopic, Chemical (Occult Blood & Reducing Substances) & full Microscopic Stool Examination',
+    discount: 0,
+    testIds: [
+      'stool-macro-color',
+      'stool-macro-consistency',
+      'stool-macro-reaction',
+      'stool-macro-mucus',
+      'stool-macro-blood',
+      'stool-macro-parasites',
+      'stool-chem-occult-blood',
+      'stool-chem-reducing',
+      'stool-micro-veg-cells',
+      'stool-micro-starch',
+      'stool-micro-elastic',
+      'stool-micro-muscle',
+      'stool-micro-fats',
+      'stool-micro-crystals',
+      'stool-micro-pus',
+      'stool-micro-rbc',
+      'stool-micro-epithelial',
+      'stool-micro-macrophages',
+      'stool-micro-trophozoites',
+      'stool-micro-cysts',
+      'stool-micro-ova',
+      'stool-micro-organisms',
+    ],
+  },
+  // 33. COMPLETE SEMEN ANALYSIS
+  {
+    id: 'prof-semen-analysis',
+    name: 'Semen Analysis — Complete (Seminal Fluid Examination)',
+    marathiName: 'संपूर्ण वीर्य तपासणी (Semen Analysis)',
+    code: 'SEMEN-FULL',
+    department: 'Clinical Pathology',
+    active: true,
+    pageLayout: 'keep-together',
+    reportTemplate: 'microscopy',
+    packageRate: 400,
+    individualRate: 400,
+    sampleType: 'Fresh Seminal Fluid',
+    description: 'General, Chemical (pH, Fructose), Microscopic (Count, Motility, Morphology) & Other Constituents',
+    discount: 0,
+    testIds: [
+      'semen-gen-time',
+      'semen-gen-method',
+      'semen-gen-liquefaction',
+      'semen-gen-abstinence',
+      'semen-gen-volume',
+      'semen-chem-ph',
+      'semen-chem-fructose',
+      'semen-micro-count',
+      'semen-micro-motility',
+      'semen-micro-motility-1hr',
+      'semen-micro-normal-morph',
+      'semen-micro-abnormal-morph',
+      'semen-other-epithelial',
+      'semen-other-pus',
+      'semen-other-rbc',
+      'semen-other-parasite',
+      'semen-other-trichomonas',
+    ],
+  },
+  // Merged into #2 (CBC + ESR + PBS) — kept inactive to avoid duplicate CBC profiles while preserving historical links
+  {
+    id: 'prof-cbc-ps',
+    name: 'CBC with Peripheral Blood Smear (PBS)',
+    marathiName: 'सीबीसी व रक्त स्मिअर तपासणी',
+    code: 'CBC-PS',
+    department: 'Haematology',
+    active: false,
+    pageLayout: 'keep-together',
+    reportTemplate: 'haematology',
+    packageRate: 450,
+    individualRate: 600,
+    sampleType: 'Whole Blood (EDTA)',
+    description: 'Merged into #2 Complete Blood Count — CBC + ESR + PBS',
+    discount: 150,
+    testIds: [
+      'cbc-hb', 'cbc-rbc',
+      'cbc-pcv', 'cbc-mcv', 'cbc-mch', 'cbc-mchc', 'cbc-rdw-cv',
+      'cbc-wbc',
+      'cbc-neutrophils', 'cbc-lymphocytes', 'cbc-monocytes', 'cbc-eosinophils', 'cbc-basophils',
+      'cbc-platelets', 'cbc-mpv',
+      'cbc-pbs-rbc', 'cbc-pbs-wbc', 'cbc-pbs-platelet',
+    ],
   },
 ];
 
@@ -2160,6 +2537,171 @@ export function getStoredProfiles(): ProfilePackage[] {
               }
             }
 
+            // One-time non-destructive sync for confirmed numbered Profiles 1-12 & clean 13-28 sequence
+            // Preserves all user-customized rates and any extra custom profiles (appended safely at end)
+            const numberedSyncKey = resolveTenantStorageKey('patholab_profiles_numbered_sync_v4_2_0');
+            if (localStorage.getItem(numberedSyncKey) !== '1') {
+              const defById = new Map(DEFAULT_PROFILES.map((d) => [d.id, d]));
+              const syncTestIds = new Set([
+                'prof-cbc',
+                'prof-cbc-esr',
+                'prof-cbc-bg-rbs',
+                'prof-rft-mini',
+                'prof-lft-mini',
+                'prof-lft',
+                'prof-pre-op-mini',
+                'prof-pre-op',
+                'prof-kft',
+                'prof-sugar',
+                'prof-lipid',
+                'prof-antenatal',
+                'prof-electrolytes',
+              ]);
+              const existingMap = new Map<string, ProfilePackage>();
+              parsed.forEach((p: ProfilePackage) => {
+                if (p && p.id) existingMap.set(p.id, p);
+              });
+
+              const orderedIds = DEFAULT_PROFILES.map((d) => d.id);
+              const orderedSet = new Set(orderedIds);
+              const nextProfiles: ProfilePackage[] = [];
+
+              orderedIds.forEach((id) => {
+                const defP = defById.get(id)!;
+                const existing = existingMap.get(id);
+                if (!existing) {
+                  nextProfiles.push({ ...defP });
+                  changed = true;
+                  return;
+                }
+                if (id === 'prof-cbc-ps') {
+                  if (existing.active !== false) {
+                    existing.active = false;
+                    changed = true;
+                  }
+                  nextProfiles.push(existing);
+                  return;
+                }
+                if (syncTestIds.has(id)) {
+                  const prevIds = Array.isArray(existing.testIds) ? existing.testIds : [];
+                  // Explicitly remove PBS from Plain CBC #1 and HCV from Pre-Op #8 (kept as standalone test)
+                  const explicitRemovals =
+                    id === 'prof-cbc'
+                      ? new Set(['cbc-pbs-rbc', 'cbc-pbs-wbc', 'cbc-pbs-platelet'])
+                      : id === 'prof-pre-op'
+                      ? new Set(['sero-hcv'])
+                      : new Set<string>();
+                  const canonicalSet = new Set(defP.testIds);
+                  const customExtras = prevIds.filter(
+                    (tid) => !canonicalSet.has(tid) && !explicitRemovals.has(tid)
+                  );
+                  existing.testIds = [...defP.testIds, ...customExtras];
+                  existing.name = defP.name;
+                  existing.marathiName = defP.marathiName;
+                  existing.description = defP.description;
+                  existing.active = true;
+                  changed = true;
+                } else {
+                  existing.name = defP.name;
+                  existing.marathiName = defP.marathiName;
+                  changed = true;
+                }
+                nextProfiles.push(existing);
+              });
+
+              // Keep any user-created custom profiles safely at the end without deleting anything
+              parsed.forEach((p: ProfilePackage) => {
+                if (p && p.id && !orderedSet.has(p.id)) {
+                  nextProfiles.push(p);
+                }
+              });
+
+              parsed.length = 0;
+              parsed.push(...nextProfiles);
+              changed = true;
+              try {
+                localStorage.setItem(numberedSyncKey, '1');
+              } catch {
+                // ignore quota errors for flag
+              }
+            }
+
+            // One-time non-destructive sync to place #29 Quantitative & #30 Qualitative CRP/ASO/RA profiles right after #28
+            const crpAsoRaProfSyncKey = resolveTenantStorageKey('patholab_crp_aso_ra_profiles_sync_v4_2_1');
+            if (localStorage.getItem(crpAsoRaProfSyncKey) !== '1') {
+              const targetNewIds = ['prof-crp-aso-ra-quant', 'prof-crp-aso-ra-qual'];
+              const targetSet = new Set(targetNewIds);
+              const existingNewMap = new Map<string, ProfilePackage>();
+              parsed.forEach((p: ProfilePackage) => {
+                if (p && targetSet.has(p.id)) existingNewMap.set(p.id, p);
+              });
+              const rest = parsed.filter((p: ProfilePackage) => p && !targetSet.has(p.id) && p.id !== 'prof-cbc-ps');
+              const inactiveCbcPs = parsed.find((p: ProfilePackage) => p && p.id === 'prof-cbc-ps');
+              const mergedNew = targetNewIds.map((id) => {
+                const defP = DEFAULT_PROFILES.find((d) => d.id === id)!;
+                const prev = existingNewMap.get(id);
+                return prev ? { ...defP, ...prev, testIds: [...defP.testIds], active: true } : { ...defP };
+              });
+              const insertAfterIdx = rest.findIndex((p: ProfilePackage) => p.id === 'prof-stool-sputum');
+              const reordered: ProfilePackage[] =
+                insertAfterIdx >= 0
+                  ? [...rest.slice(0, insertAfterIdx + 1), ...mergedNew, ...rest.slice(insertAfterIdx + 1)]
+                  : [...rest, ...mergedNew];
+              if (inactiveCbcPs) reordered.push(inactiveCbcPs);
+              parsed.length = 0;
+              parsed.push(...reordered);
+              changed = true;
+              try {
+                localStorage.setItem(crpAsoRaProfSyncKey, '1');
+              } catch {
+                // ignore quota errors for flag
+              }
+            }
+
+            // One-time non-destructive sync for iron-tsat in #27 and new #31 HbA1c+eAG, #32 Stool Complete, #33 Semen Analysis
+            const gdKausalyaSyncKey = resolveTenantStorageKey('patholab_profiles_gd_kausalya_sync_v4_2_2');
+            if (localStorage.getItem(gdKausalyaSyncKey) !== '1') {
+              const ironProf = parsed.find((p: ProfilePackage) => p && p.id === 'prof-iron');
+              if (ironProf && Array.isArray(ironProf.testIds) && !ironProf.testIds.includes('iron-tsat')) {
+                const tibcIdx = ironProf.testIds.indexOf('iron-tibc');
+                if (tibcIdx >= 0) {
+                  ironProf.testIds.splice(tibcIdx + 1, 0, 'iron-tsat');
+                } else {
+                  ironProf.testIds.push('iron-tsat');
+                }
+                ironProf.description =
+                  DEFAULT_PROFILES.find((d) => d.id === 'prof-iron')?.description || ironProf.description;
+                changed = true;
+              }
+              const targetNewIds = ['prof-hba1c-eag', 'prof-stool-complete', 'prof-semen-analysis'];
+              const targetSet = new Set(targetNewIds);
+              const existingNewMap = new Map<string, ProfilePackage>();
+              parsed.forEach((p: ProfilePackage) => {
+                if (p && targetSet.has(p.id)) existingNewMap.set(p.id, p);
+              });
+              const rest = parsed.filter((p: ProfilePackage) => p && !targetSet.has(p.id) && p.id !== 'prof-cbc-ps');
+              const inactiveCbcPs = parsed.find((p: ProfilePackage) => p && p.id === 'prof-cbc-ps');
+              const mergedNew = targetNewIds.map((id) => {
+                const defP = DEFAULT_PROFILES.find((d) => d.id === id)!;
+                const prev = existingNewMap.get(id);
+                return prev ? { ...defP, ...prev, testIds: [...defP.testIds], active: true } : { ...defP };
+              });
+              const insertAfterIdx = rest.findIndex((p: ProfilePackage) => p.id === 'prof-crp-aso-ra-qual');
+              const reordered: ProfilePackage[] =
+                insertAfterIdx >= 0
+                  ? [...rest.slice(0, insertAfterIdx + 1), ...mergedNew, ...rest.slice(insertAfterIdx + 1)]
+                  : [...rest, ...mergedNew];
+              if (inactiveCbcPs) reordered.push(inactiveCbcPs);
+              parsed.length = 0;
+              parsed.push(...reordered);
+              changed = true;
+              try {
+                localStorage.setItem(gdKausalyaSyncKey, '1');
+              } catch {
+                // ignore quota errors for flag
+              }
+            }
+
             // Always keep Bilirubin sub-tests (Total → Direct → Indirect) together in exact serial order on every profile
             parsed.forEach((prof: ProfilePackage) => {
               if (!Array.isArray(prof.testIds)) return;
@@ -2225,71 +2767,71 @@ export const DEFAULT_DOCTOR_PROFILES: DoctorProfile[] = [
   },
   {
     id: 'doc-anand-joshi',
-    name: 'Dr. आनंद जोशी (M.D. Med)',
+    name: 'Dr. Anand Joshi (M.D. Med)',
     qualification: 'M.D. (Medicine)',
-    clinicName: 'जोशी क्लिनिक व मल्टिस्पेशालिटी',
+    clinicName: 'Joshi Clinic & Multispeciality',
     mobile: '9822112233',
-    address: 'स्टेशन रोड',
+    address: 'Station Road',
     notes: 'General Physician',
     active: true,
   },
   {
     id: 'doc-sk-kulkarni',
-    name: 'Dr. एस. के. कुलकर्णी (M.B.B.S)',
+    name: 'Dr. S. K. Kulkarni (M.B.B.S)',
     qualification: 'M.B.B.S.',
-    clinicName: 'कुलकर्णी फॅमिली क्लिनिक',
+    clinicName: 'Kulkarni Family Clinic',
     mobile: '9422001122',
-    address: 'मेन चौक',
+    address: 'Main Chowk',
     notes: 'Family Physician',
     active: true,
   },
   {
     id: 'doc-rahul-patil',
-    name: 'Dr. राहुल पाटील (M.S. Surg)',
+    name: 'Dr. Rahul Patil (M.S. Surg)',
     qualification: 'M.S. (General Surgery)',
-    clinicName: 'पाटील सर्जिकल हॉस्पिटल',
+    clinicName: 'Patil Surgical Hospital',
     mobile: '9823456789',
-    address: 'बायपास रोड',
+    address: 'Bypass Road',
     notes: 'Consulting Surgeon',
     active: true,
   },
   {
     id: 'doc-priya-deshmukh',
-    name: 'Dr. सौ. प्रिया देशमुख (D.G.O.)',
+    name: 'Dr. Priya Deshmukh (D.G.O.)',
     qualification: 'M.B.B.S., D.G.O.',
-    clinicName: 'मातृत्व नर्सिंग होम',
+    clinicName: 'Matrutva Nursing Home',
     mobile: '9766554433',
-    address: 'कॉलेज रोड',
+    address: 'College Road',
     notes: 'Gynecologist & Obstetrician',
     active: true,
   },
   {
     id: 'doc-amit-shinde',
-    name: 'Dr. अमित शिंदे (B.A.M.S.)',
+    name: 'Dr. Amit Shinde (B.A.M.S.)',
     qualification: 'B.A.M.S.',
-    clinicName: 'धन्वंतरी आयुर्वेद व पंचकर्म',
+    clinicName: 'Dhanvantari Ayurveda & Panchakarma',
     mobile: '9890123456',
-    address: 'बाजार पेठ',
+    address: 'Bazar Peth',
     notes: 'Ayurvedic Consultant',
     active: true,
   },
   {
     id: 'doc-vn-pawar',
-    name: 'Dr. व्ही. एन. पवार (M.D. Path)',
+    name: 'Dr. V. N. Pawar (M.D. Path)',
     qualification: 'M.D. (Pathology)',
-    clinicName: 'पवार क्लिनिक व डायग्नोस्टिक्स',
+    clinicName: 'Pawar Clinic & Diagnostics',
     mobile: '9822334455',
-    address: 'हॉस्पिटल चौक',
+    address: 'Hospital Chowk',
     notes: 'Consulting Physician',
     active: true,
   },
   {
     id: 'doc-mahesh-kulkarni',
-    name: 'Dr. महेश कुलकर्णी (M.B.B.S., D.C.H.)',
+    name: 'Dr. Mahesh Kulkarni (M.B.B.S., D.C.H.)',
     qualification: 'M.B.B.S., D.C.H.',
-    clinicName: 'कुलकर्णी बालरोग क्लिनिक',
+    clinicName: 'Kulkarni Pediatric Clinic',
     mobile: '9422556677',
-    address: 'टिळक रोड',
+    address: 'Tilak Road',
     notes: 'Pediatrician',
     active: true,
   },

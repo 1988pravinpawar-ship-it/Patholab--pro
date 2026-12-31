@@ -328,7 +328,7 @@ export const ResultEntryTable: React.FC<ResultEntryTableProps> = ({
       name.includes('protein') ||
       (name.includes('शुगर') && name.includes('urine'))
     ) {
-      base = ['Nil', 'Trace', '1+ (Present)', '2+ (Present)', '3+ (Present)', 'Negative'];
+      base = ['Absent', 'Present +', 'Present ++', 'Present +++', 'Present ++++'];
     } else if (name.includes('pus') || name.includes('epithelial')) {
       base = ['Nil', '1-2 / hpf', '2-4 / hpf', '4-6 / hpf', 'Plenty'];
     } else if (name.includes('widal') || name.includes('typhi')) {

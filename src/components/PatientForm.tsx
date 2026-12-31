@@ -457,7 +457,10 @@ export const PatientForm: React.FC<PatientFormProps> = ({
   const activeProfiles = profiles && profiles.length > 0 ? profiles : getStoredProfiles();
 
   const numberedProfiles = useMemo(
-    () => activeProfiles.map((prof, idx) => ({ ...prof, displayNumber: idx + 1 })),
+    () =>
+      activeProfiles
+        .filter((prof) => prof.active !== false)
+        .map((prof, idx) => ({ ...prof, displayNumber: idx + 1 })),
     [activeProfiles]
   );
 
@@ -2192,7 +2195,12 @@ export const PatientForm: React.FC<PatientFormProps> = ({
                   </div>
 
                   {/* F6 Search Bar with Quick 2-Letter Tab/Enter Autocomplete */}
-                  <div ref={testSearchWrapRef} className={`relative flex-1 min-w-[190px] ${compactProMode ? 'max-w-[260px]' : 'sm:w-80'}`}>
+                  <div
+                    ref={testSearchWrapRef}
+                    className={`relative flex-1 basis-full md:basis-auto min-w-[260px] sm:min-w-[380px] lg:min-w-[460px] ${
+                      compactProMode ? 'max-w-none' : 'max-w-3xl'
+                    }`}
+                  >
                     <Search className={`w-3.5 h-3.5 text-[#4B5563] absolute left-2.5 ${compactProMode ? 'top-2.5' : 'top-3'}`} />
                     <input
                       id="quick-test-search-input"
@@ -2289,7 +2297,7 @@ export const PatientForm: React.FC<PatientFormProps> = ({
                     )}
 
                     {showTestQuickDropdown && quickSearchMatches.length > 0 && (
-                      <div className="absolute left-0 right-0 top-full mt-1.5 z-30 bg-white border-2 border-[#CBD5E1] rounded-xl shadow-2xl overflow-hidden divide-y divide-[#E9EEF2] max-h-60 overflow-y-auto">
+                      <div className="absolute left-0 top-full mt-1.5 z-40 bg-white border-2 border-[#1D4ED8]/40 rounded-xl shadow-2xl overflow-hidden divide-y divide-[#E9EEF2] w-full sm:min-w-[520px] md:min-w-[640px] max-w-[94vw] max-h-80 overflow-y-auto">
                         <div className="px-3 py-1.5 bg-[#F1F5F9] text-xs font-bold text-[#263746] flex items-center justify-between">
                           <span>{isMr ? 'झटपट सेव्ह (↑↓ व Tab/Enter):' : 'Quick Match (↑↓ & Tab/Enter):'}</span>
                           <button
@@ -2335,12 +2343,12 @@ export const PatientForm: React.FC<PatientFormProps> = ({
                                 idx === activeTestMatchIdx ? 'bg-[#E6F4F1] text-[#0F766E]' : 'hover:bg-[#F8FAFC]'
                               }`}
                             >
-                              <div className="min-w-0">
-                                <div className="font-bold text-[#263746] truncate flex items-center gap-1">
-                                  <span>{m.kind === 'profile' ? '📑' : '🧪'}</span>
+                              <div className="min-w-0 flex-1 pr-2">
+                                <div className="font-bold text-[#263746] whitespace-normal break-words leading-snug flex items-start gap-1.5 text-[13px]">
+                                  <span className="shrink-0">{m.kind === 'profile' ? '📑' : '🧪'}</span>
                                   <span>{m.label}</span>
                                 </div>
-                                <div className="text-[11px] text-[#4B5563]">{m.sub}</div>
+                                <div className="text-[11px] text-[#4B5563] whitespace-normal break-words leading-snug mt-0.5">{m.sub}</div>
                               </div>
                               <span
                                 className={`px-1.5 py-0.5 rounded font-mono text-xs font-bold shrink-0 tabular-nums ${

@@ -21,6 +21,9 @@ const KNOWN_MR_TO_EN: Array<[string, string]> = [
   ['Dr. अमित शिंदे (B.A.M.S.)', 'Dr. Amit Shinde (B.A.M.S.)'],
   ['Dr. व्ही. एन. पवार (M.D. Path)', 'Dr. V. N. Pawar (M.D. Path)'],
   ['Dr. महेश कुलकर्णी (M.B.B.S., D.C.H.)', 'Dr. Mahesh Kulkarni (M.B.B.S., D.C.H.)'],
+  ['प्रवीण पवार (DMLT)', 'Pravin Pawar (DMLT)'],
+  ['डॉ. सचिन एम. कुलकर्णी (M.D. Path)', 'Dr. Sachin M. Kulkarni (M.D. Path)'],
+  ['डॉ. आनंद जोशी (M.D. Medicine)', 'Dr. Anand Joshi (M.D. Medicine)'],
 ];
 
 const DEVANAGARI_REGEX = /[\u0900-\u097F]/;

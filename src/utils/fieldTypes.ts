@@ -36,7 +36,7 @@ export const CLINICAL_TEMPLATES: Record<string, Array<{ name: string; text: stri
     },
     {
       name: 'Active Urinary Tract Infection (UTI)',
-      text: 'Pus Cells: 15 - 25 /HPF (Clumps present)\nEpithelial Cells: 4 - 6 /HPF\nRed Blood Cells: 2 - 4 /HPF\nCasts: Occasional Leucocyte Casts\nCrystals: Nil\nBacteria: Abundant / Present (+)\nYeast Cells: Nil',
+      text: 'Pus Cells: 15 - 25 /HPF (Clumps present)\nEpithelial Cells: 4 - 6 /HPF\nRed Blood Cells: 2 - 4 /HPF\nCasts: Occasional Leucocyte Casts\nCrystals: Absent\nBacteria: Present ++\nYeast Cells: Absent',
     },
     {
       name: 'Renal Calculus / Hematuria Picture',
@@ -111,24 +111,26 @@ export const CLINICAL_TEMPLATES: Record<string, Array<{ name: string; text: stri
  */
 export const PARAMETER_DROPDOWN_OPTIONS: Record<string, string[]> = {
   // Urine Routine Chemical
-  'urine-sugar': ['Nil', 'Trace', '+ (Present)', '++ (Present)', '+++ (Present)', '++++ (Present)'],
-  'diab-urine-sugar-f': ['Nil', 'Trace', '+ (Present)', '++ (Present)', '+++ (Present)', '++++ (Present)'],
-  'diab-urine-sugar-pp': ['Nil', 'Trace', '+ (Present)', '++ (Present)', '+++ (Present)', '++++ (Present)'],
-  'urine-alb': ['Nil', 'Trace', '+ (Present)', '++ (Present)', '+++ (Present)', '++++ (Present)'],
-  'urine-protein': ['Nil', 'Trace', '+ (Present)', '++ (Present)', '+++ (Present)', '++++ (Present)'],
-  'urine-ketone': ['Negative', 'Trace', '+ (Present)', '++ (Present)', '+++ (Present)'],
-  'urine-bile-salts': ['Absent', 'Present'],
-  'urine-bile-pigments': ['Absent', 'Present'],
-  'urine-blood': ['Negative', 'Trace', 'Positive'],
+  'urine-sug': ['Absent', 'Present +', 'Present ++', 'Present +++', 'Present ++++'],
+  'urine-sugar': ['Absent', 'Present +', 'Present ++', 'Present +++', 'Present ++++'],
+  'diab-usl': ['Absent', 'Present +', 'Present ++', 'Present +++', 'Present ++++'],
+  'diab-urine-sugar-f': ['Absent', 'Present +', 'Present ++', 'Present +++', 'Present ++++'],
+  'diab-urine-sugar-pp': ['Absent', 'Present +', 'Present ++', 'Present +++', 'Present ++++'],
+  'urine-alb': ['Absent', 'Present +', 'Present ++', 'Present +++', 'Present ++++'],
+  'urine-protein': ['Absent', 'Present +', 'Present ++', 'Present +++', 'Present ++++'],
+  'urine-ketone': ['Absent', 'Present +', 'Present ++', 'Present +++', 'Present ++++'],
+  'urine-bile-salts': ['Absent', 'Present +', 'Present ++', 'Present +++', 'Present ++++'],
+  'urine-bile-pigments': ['Absent', 'Present +', 'Present ++', 'Present +++', 'Present ++++'],
+  'urine-blood': ['Absent', 'Present +', 'Present ++', 'Present +++', 'Present ++++'],
   'urine-nitrite': ['Negative', 'Positive'],
   'urine-urobilinogen': ['Normal (0.2 - 1.0 mg/dL)', 'Increased', 'Absent'],
-  'urine-leukocyte-esterase': ['Negative', 'Trace', '+ (Present)', '++ (Present)', '+++ (Present)'],
+  'urine-leukocyte-esterase': ['Absent', 'Present +', 'Present ++', 'Present +++', 'Present ++++'],
 
   // Urine Physical
   'urine-color': ['Pale Yellow', 'Yellow', 'Dark Yellow', 'Amber', 'Reddish', 'Straw', 'Clear', 'Smoky'],
   'urine-app': ['Clear', 'Slightly Turbid', 'Turbid', 'Hazy'],
-  'urine-bacteria': ['Absent', 'Occasional', 'Few', 'Moderate', 'Plenty'],
-  'urine-yeast': ['Absent', 'Present'],
+  'urine-bacteria': ['Absent', 'Present +', 'Present ++', 'Present +++', 'Present ++++'],
+  'urine-yeast': ['Absent', 'Present +', 'Present ++', 'Present +++', 'Present ++++'],
 
   // Blood Grouping
   'blood-group': [

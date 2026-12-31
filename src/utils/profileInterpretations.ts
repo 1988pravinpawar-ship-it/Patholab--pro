@@ -26,7 +26,7 @@ export const DEFAULT_PROFILE_INTERPRETATIONS: Record<string, DefaultProfileInter
     key: 'bilirubin',
     title: 'Interpretation (Bilirubin)',
     method: 'Diazo (Jendrassik-Grof) / Calculated (Indirect)',
-    defaultEnabled: true,
+    defaultEnabled: false,
     text:
       'Total Bilirubin = Direct (Conjugated) + Indirect (Unconjugated). ' +
       'Predominant Indirect rise suggests pre-hepatic causes (hemolysis, Gilbert syndrome, resorbing hematoma) or neonatal physiological jaundice. ' +
@@ -37,7 +37,7 @@ export const DEFAULT_PROFILE_INTERPRETATIONS: Record<string, DefaultProfileInter
     key: 'liver_enzymes',
     title: 'Interpretation (Liver Enzymes — SGOT / SGPT)',
     method: 'IFCC Kinetic without Pyridoxal Phosphate',
-    defaultEnabled: true,
+    defaultEnabled: false,
     text:
       'SGPT (ALT) is relatively liver-specific; SGOT (AST) is also present in heart, skeletal muscle, kidney, and RBCs. ' +
       'Mild-to-moderate elevation (<5× ULN) is seen in fatty liver (MASLD/NAFLD), chronic viral hepatitis, or medications/alcohol. ' +
@@ -47,7 +47,7 @@ export const DEFAULT_PROFILE_INTERPRETATIONS: Record<string, DefaultProfileInter
     key: 'liver_proteins',
     title: 'Interpretation (Serum Proteins / Albumin)',
     method: 'Biuret (Total Protein) / BCG (Albumin) / Calculated',
-    defaultEnabled: true,
+    defaultEnabled: false,
     text:
       'Albumin reflects hepatic synthetic function and nutritional status; low levels occur in chronic liver disease, nephrotic syndrome, malabsorption, or acute-phase inflammation. ' +
       'Elevated Globulin or reversed A:G ratio (<1.0) is seen in chronic infections, autoimmune conditions, liver cirrhosis, or plasma cell disorders (correlate with serum protein electrophoresis if indicated).',
@@ -56,7 +56,7 @@ export const DEFAULT_PROFILE_INTERPRETATIONS: Record<string, DefaultProfileInter
     key: 'liver_cholestatic',
     title: 'Interpretation (ALP / GGT)',
     method: 'IFCC Kinetic (p-NPP / GCNA)',
-    defaultEnabled: true,
+    defaultEnabled: false,
     text:
       'Alkaline Phosphatase (ALP) is derived from liver (biliary tract), bone, intestine, and placenta; physiological elevation occurs during childhood growth and pregnancy. ' +
       'Concomitant rise in GGT confirms hepatobiliary/cholestatic origin (biliary obstruction, fatty liver, alcohol/drug induction). Isolated ALP rise with normal GGT suggests bone origin.',
@@ -65,7 +65,7 @@ export const DEFAULT_PROFILE_INTERPRETATIONS: Record<string, DefaultProfileInter
     key: 'lft',
     title: 'Interpretation (Liver Function Test — LFT)',
     method: 'Diazo (Jendrassik-Grof) / IFCC Kinetic / Biuret / BCG',
-    defaultEnabled: true,
+    defaultEnabled: false,
     text:
       'Hepatocellular pattern (predominant SGOT/SGPT rise) suggests viral, fatty, alcoholic, or drug-induced liver injury. ' +
       'Cholestatic pattern (elevated ALP/GGT with direct bilirubin) suggests biliary obstruction or intrahepatic cholestasis. ' +
@@ -77,7 +77,7 @@ export const DEFAULT_PROFILE_INTERPRETATIONS: Record<string, DefaultProfileInter
     key: 'hba1c',
     title: 'Interpretation (HbA1c)',
     method: 'HPLC (NGSP / DCCT Standardized) / Immunoturbidimetry',
-    defaultEnabled: true,
+    defaultEnabled: false,
     text:
       'ADA Criteria — HbA1c (%): Normal <5.7% | Prediabetes 5.7–6.4% | Diabetes ≥6.5% (reflects average plasma glucose over the preceding 2–3 months). ' +
       'Typical target for most non-pregnant adults with diabetes is <7.0% (individualized by physician). ' +
@@ -87,7 +87,7 @@ export const DEFAULT_PROFILE_INTERPRETATIONS: Record<string, DefaultProfileInter
     key: 'glucose',
     title: 'Interpretation (Blood Glucose)',
     method: 'GOD-POD / Hexokinase',
-    defaultEnabled: true,
+    defaultEnabled: false,
     text:
       'ADA / WHO Criteria (mg/dL) — Fasting (FBS): Normal <100 | Impaired Fasting (Prediabetes) 100–125 | Diabetes ≥126. ' +
       '2-hr Post-Prandial (PPBS): Normal <140 | Impaired Glucose Tolerance 140–199 | Diabetes ≥200. ' +
@@ -97,7 +97,7 @@ export const DEFAULT_PROFILE_INTERPRETATIONS: Record<string, DefaultProfileInter
     key: 'diabetes',
     title: 'Interpretation (Diabetes / Glucose Panel)',
     method: 'GOD-POD / Hexokinase / HPLC (NGSP)',
-    defaultEnabled: true,
+    defaultEnabled: false,
     text:
       'ADA / WHO Reference — Fasting Glucose: Normal <100 | Prediabetes 100–125 | Diabetes ≥126 mg/dL. ' +
       '2-hr PPBS/RBS: Normal <140 | Prediabetes 140–199 | Diabetes ≥200 mg/dL. ' +
@@ -110,7 +110,7 @@ export const DEFAULT_PROFILE_INTERPRETATIONS: Record<string, DefaultProfileInter
     key: 'cholesterol',
     title: 'Interpretation (Cholesterol / Triglycerides)',
     method: 'Enzymatic Colorimetric (CHOD-POD / GPO-POD)',
-    defaultEnabled: true,
+    defaultEnabled: false,
     text:
       'NCEP ATP III Reference (mg/dL) — Total Cholesterol: Desirable <200 | Borderline High 200–239 | High ≥240. ' +
       'Triglycerides: Normal <150 | Borderline High 150–199 | High 200–499 | Very High ≥500. ' +
@@ -120,7 +120,7 @@ export const DEFAULT_PROFILE_INTERPRETATIONS: Record<string, DefaultProfileInter
     key: 'lipid',
     title: 'Interpretation (Lipid Profile)',
     method: 'Enzymatic Colorimetric / Direct Homogeneous / Calculated',
-    defaultEnabled: true,
+    defaultEnabled: false,
     text:
       '1. Friedewald Equation (VLDL = TG/5; LDL = Total Chol − HDL − VLDL) is not valid when Triglycerides ≥400 mg/dL (use Direct LDL). Very high Triglycerides (>500–1000 mg/dL) carry a risk of acute pancreatitis.\n' +
       '2. HDL-Cholesterol ("Good Cholesterol"): <40 mg/dL (Male) / <50 mg/dL (Female) indicates increased cardiac risk; >60 mg/dL is protective.\n' +
@@ -132,7 +132,7 @@ export const DEFAULT_PROFILE_INTERPRETATIONS: Record<string, DefaultProfileInter
     key: 'tsh',
     title: 'Interpretation (TSH)',
     method: 'CLIA / ECLIA (3rd Generation Ultrasensitive)',
-    defaultEnabled: true,
+    defaultEnabled: false,
     text:
       'Elevated TSH suggests primary hypothyroidism (subclinical if FT4 is normal; overt if FT4 is low). ' +
       'Suppressed TSH suggests hyperthyroidism (confirm with Free T3 / Free T4). ' +
@@ -142,7 +142,7 @@ export const DEFAULT_PROFILE_INTERPRETATIONS: Record<string, DefaultProfileInter
     key: 'thyroid',
     title: 'Interpretation (Thyroid Profile)',
     method: 'CLIA / ECLIA Immunoassay',
-    defaultEnabled: true,
+    defaultEnabled: false,
     text:
       'Elevated TSH with low FT4/T4 indicates primary hypothyroidism; isolated mild TSH elevation with normal FT4 suggests subclinical hypothyroidism. ' +
       'Suppressed TSH with elevated FT3/FT4 indicates hyperthyroidism. ' +
@@ -154,7 +154,7 @@ export const DEFAULT_PROFILE_INTERPRETATIONS: Record<string, DefaultProfileInter
     key: 'creatinine',
     title: 'Interpretation (Serum Creatinine / eGFR)',
     method: 'Modified Jaffe Kinetic (IDMS-Traceable) / CKD-EPI',
-    defaultEnabled: true,
+    defaultEnabled: false,
     text:
       'Creatinine reflects glomerular filtration as well as muscle mass, age, sex, and hydration status. ' +
       'KDIGO eGFR (mL/min/1.73m²): G1 ≥90 | G2 60–89 | G3a 45–59 | G3b 30–44 | G4 15–29 | G5 <15. ' +
@@ -164,7 +164,7 @@ export const DEFAULT_PROFILE_INTERPRETATIONS: Record<string, DefaultProfileInter
     key: 'urea',
     title: 'Interpretation (Blood Urea / BUN)',
     method: 'Urease — GLDH Kinetic',
-    defaultEnabled: true,
+    defaultEnabled: false,
     text:
       'Elevated Urea/BUN may occur in renal impairment (chronic or acute), dehydration, high-protein intake, GI bleeding, or catabolic states (sepsis, steroids). ' +
       'Low values can be seen in severe liver disease, malnutrition, or pregnancy. Interpret together with Serum Creatinine and clinical hydration status.',
@@ -173,7 +173,7 @@ export const DEFAULT_PROFILE_INTERPRETATIONS: Record<string, DefaultProfileInter
     key: 'uric_acid',
     title: 'Interpretation (Serum Uric Acid)',
     method: 'Uricase — POD Colorimetric',
-    defaultEnabled: true,
+    defaultEnabled: false,
     text:
       'Hyperuricemia is associated with gout, renal uric acid stones, metabolic syndrome, high-purine diet, alcohol, reduced renal clearance, or diuretics. ' +
       'Note: During an acute gout attack, serum uric acid may appear normal or low; correlate clinically with joint symptoms.',
@@ -182,7 +182,7 @@ export const DEFAULT_PROFILE_INTERPRETATIONS: Record<string, DefaultProfileInter
     key: 'kft',
     title: 'Interpretation (Kidney Function Test — KFT / RFT)',
     method: 'Modified Jaffe (IDMS) / Urease-GLDH / Uricase',
-    defaultEnabled: true,
+    defaultEnabled: false,
     text:
       'KDIGO eGFR Categories (mL/min/1.73m²): G1 ≥90 | G2 60–89 | G3a 45–59 | G3b 30–44 | G4 15–29 | G5 <15. ' +
       'A BUN:Creatinine ratio >20:1 with raised urea favors pre-renal azotemia (dehydration, reduced perfusion). ' +
@@ -194,7 +194,7 @@ export const DEFAULT_PROFILE_INTERPRETATIONS: Record<string, DefaultProfileInter
     key: 'coagulation',
     title: 'Interpretation (Coagulation / PT-INR)',
     method: 'Optical / Mechanical Clot Detection',
-    defaultEnabled: true,
+    defaultEnabled: false,
     text:
       'Normal INR: 0.8–1.2. Typical oral anticoagulant (Warfarin) target INR: 2.0–3.0 (2.5–3.5 for select mechanical heart valves). ' +
       'INR >3.5 indicates elevated bleeding risk and requires urgent clinical review. ' +
@@ -204,7 +204,7 @@ export const DEFAULT_PROFILE_INTERPRETATIONS: Record<string, DefaultProfileInter
     key: 'widal',
     title: 'Interpretation (Widal Test)',
     method: 'Slide / Tube Agglutination',
-    defaultEnabled: true,
+    defaultEnabled: false,
     text:
       'Single-sample Widal is a presumptive screening test only and may give false positives in endemic regions, prior enteric fever, or recent vaccination. ' +
       'A 4-fold rise in antibody titer between acute and convalescent sera (7–14 days apart) is diagnostically significant. Blood culture remains the gold standard.',
@@ -213,7 +213,7 @@ export const DEFAULT_PROFILE_INTERPRETATIONS: Record<string, DefaultProfileInter
     key: 'dengue',
     title: 'Interpretation (Dengue)',
     method: 'Immunochromatographic Rapid Assay / ELISA',
-    defaultEnabled: true,
+    defaultEnabled: false,
     text:
       'NS1 antigen is usually detectable on Days 1–5 of fever; IgM typically appears around Days 4–5, while IgG indicates secondary or past exposure. ' +
       'A negative rapid card test does not exclude early dengue; correlate with platelet/hematocrit trends (CBC) and repeat testing or ELISA/PCR if suspicion persists.',
@@ -222,7 +222,7 @@ export const DEFAULT_PROFILE_INTERPRETATIONS: Record<string, DefaultProfileInter
     key: 'malaria',
     title: 'Interpretation (Malaria)',
     method: 'Rapid Antigen Card / Peripheral Smear Microscopy',
-    defaultEnabled: true,
+    defaultEnabled: false,
     text:
       'Rapid antigen tests screen for P. falciparum (HRP-2) and P. vivax (pLDH) but may miss low parasitemia or non-target species. ' +
       'HRP-2 can remain positive for weeks after treated infection. Thick & thin peripheral blood smear microscopy remains the reference method for confirmation and parasite load.',
@@ -231,7 +231,7 @@ export const DEFAULT_PROFILE_INTERPRETATIONS: Record<string, DefaultProfileInter
     key: 'crp',
     title: 'Interpretation (C-Reactive Protein — CRP)',
     method: 'Immunoturbidimetry / Latex Agglutination',
-    defaultEnabled: true,
+    defaultEnabled: false,
     text:
       'CRP is a sensitive acute-phase marker of systemic inflammation, infection, or tissue injury (rises within 6–12 hours). ' +
       'Values <6 mg/L (or <5 mg/L depending on kit) are typically normal. Marked elevation (>50–100 mg/L) favors acute bacterial infection or severe inflammatory states; mild rises occur in viral illness or chronic inflammation.',
@@ -240,7 +240,7 @@ export const DEFAULT_PROFILE_INTERPRETATIONS: Record<string, DefaultProfileInter
     key: 'serology',
     title: 'Interpretation (Serology / Rapid Screening)',
     method: 'Immunochromatographic / Latex Agglutination',
-    defaultEnabled: true,
+    defaultEnabled: false,
     text:
       'Rapid/lateral-flow assays are qualitative screening tests and cannot detect infection during the early serological window period. ' +
       'Reactive or borderline results must be confirmed by standard confirmatory assays (ELISA / CLIA / Western Blot / PCR) before final diagnosis or counseling.',
@@ -251,7 +251,7 @@ export const DEFAULT_PROFILE_INTERPRETATIONS: Record<string, DefaultProfileInter
     key: 'ferritin',
     title: 'Interpretation (Serum Ferritin)',
     method: 'CLIA / ECLIA Immunoassay',
-    defaultEnabled: true,
+    defaultEnabled: false,
     text:
       'Low ferritin (<15–30 ng/mL) is the most specific indicator of depleted iron stores. ' +
       'Because ferritin is an acute-phase reactant, it may appear normal or elevated during infection, chronic inflammation, liver disease, or malignancy even in iron deficiency. Correlate with CBC indices and Iron/TIBC.',
@@ -260,7 +260,7 @@ export const DEFAULT_PROFILE_INTERPRETATIONS: Record<string, DefaultProfileInter
     key: 'iron',
     title: 'Interpretation (Iron Studies)',
     method: 'Ferrozine Colorimetric / CLIA',
-    defaultEnabled: true,
+    defaultEnabled: false,
     text:
       'Iron deficiency anemia typically shows low Serum Iron, low Ferritin, high TIBC, and low Transferrin Saturation (<16–20%). ' +
       'Anemia of chronic disease often shows low Iron, normal/low TIBC, and normal/high Ferritin. Correlate with CBC indices (Hb, MCV, MCH, RDW) and peripheral smear.',
@@ -269,7 +269,7 @@ export const DEFAULT_PROFILE_INTERPRETATIONS: Record<string, DefaultProfileInter
     key: 'vit_d',
     title: 'Interpretation (Vitamin D — 25-OH)',
     method: 'CLIA / ECLIA Chemiluminescence',
-    defaultEnabled: true,
+    defaultEnabled: false,
     text:
       'Endocrine Society Reference (ng/mL): Deficient <20 | Insufficient 20–29 | Sufficient 30–100 | Potential Toxicity >100. ' +
       'Low sun exposure, dark skin pigmentation, obesity, malabsorption, and CKD contribute to deficiency. Monitor periodically if on high-dose supplementation.',
@@ -278,7 +278,7 @@ export const DEFAULT_PROFILE_INTERPRETATIONS: Record<string, DefaultProfileInter
     key: 'vit_b12',
     title: 'Interpretation (Vitamin B12)',
     method: 'CLIA / ECLIA Chemiluminescence',
-    defaultEnabled: true,
+    defaultEnabled: false,
     text:
       'Typical Reference (pg/mL): Deficient <200 | Borderline 200–300 | Normal >300. ' +
       'Deficiency may cause megaloblastic anemia, fatigue, or neuropathy (especially in vegetarian diets, elderly, metformin/PPI use, or malabsorption). Recent supplements may transiently elevate serum levels.',
@@ -287,7 +287,7 @@ export const DEFAULT_PROFILE_INTERPRETATIONS: Record<string, DefaultProfileInter
     key: 'vitamin',
     title: 'Interpretation (Vitamins — D & B12)',
     method: 'CLIA / ECLIA Chemiluminescence',
-    defaultEnabled: true,
+    defaultEnabled: false,
     text:
       'Vitamin D (25-OH): <20 ng/mL Deficient | 20–29 Insufficient | 30–100 Sufficient | >100 Potentially Toxic. ' +
       'Vitamin B12: <200 pg/mL Deficient | 200–300 Borderline | >300 Normal. ' +
@@ -297,7 +297,7 @@ export const DEFAULT_PROFILE_INTERPRETATIONS: Record<string, DefaultProfileInter
     key: 'troponin',
     title: 'Interpretation (Cardiac Troponin)',
     method: 'CLIA / High-Sensitivity Immunoassay',
-    defaultEnabled: true,
+    defaultEnabled: false,
     text:
       'Cardiac Troponin is the preferred biomarker for myocardial injury. Interpret strictly alongside ECG, chest pain onset time, and serial trending (0 / 1–3 hrs). ' +
       'A single early normal result does not exclude acute coronary syndrome. Renal failure, sepsis, myocarditis, or PE may cause non-ischemic elevation.',
@@ -306,7 +306,7 @@ export const DEFAULT_PROFILE_INTERPRETATIONS: Record<string, DefaultProfileInter
     key: 'cardiac',
     title: 'Interpretation (Cardiac Markers)',
     method: 'CLIA / Immunoassay / Kinetic',
-    defaultEnabled: true,
+    defaultEnabled: false,
     text:
       'Troponin and CK-MB must be interpreted with ECG changes, symptom onset time, and serial measurements (0 / 1–3 hrs). ' +
       'A single normal early value does not rule out acute coronary syndrome. CKD, sepsis, or heart failure may cause mild non-ACS elevations.',
@@ -315,7 +315,7 @@ export const DEFAULT_PROFILE_INTERPRETATIONS: Record<string, DefaultProfileInter
     key: 'amylase_lipase',
     title: 'Interpretation (Amylase / Lipase)',
     method: 'Enzymatic Colorimetric (CNPG3 / Methylresorufin)',
-    defaultEnabled: true,
+    defaultEnabled: false,
     text:
       'Lipase is more specific and remains elevated longer than amylase in acute pancreatitis. ' +
       'Elevation >3× upper limit of normal with compatible abdominal pain strongly supports acute pancreatitis. Mild rises may occur in renal impairment, salivary disorders, cholecystitis, or bowel pathology.',
@@ -324,7 +324,7 @@ export const DEFAULT_PROFILE_INTERPRETATIONS: Record<string, DefaultProfileInter
     key: 'pancreas',
     title: 'Interpretation (Pancreatic Enzymes)',
     method: 'Enzymatic Colorimetric (CNPG3)',
-    defaultEnabled: true,
+    defaultEnabled: false,
     text:
       'Serum Amylase/Lipase >3× upper limit of normal with typical epigastric pain supports acute pancreatitis. ' +
       'Lipase offers higher specificity than amylase. Mild elevations may occur in renal impairment, salivary gland disease, or GI pathology; correlate with imaging (USG/CT).',
@@ -335,7 +335,7 @@ export const DEFAULT_PROFILE_INTERPRETATIONS: Record<string, DefaultProfileInter
     key: 'urine',
     title: 'Interpretation (Urine Examination)',
     method: 'Dipstick / Brightfield Microscopy',
-    defaultEnabled: true,
+    defaultEnabled: false,
     text:
       'Delayed analysis (>2 hrs at room temperature), improper mid-stream collection, or menstruation may introduce artifacts (bacteria, crystals, RBCs). ' +
       'For suspected UTI, correlate pus cells, leukocyte esterase, and nitrites with Urine Culture & Sensitivity. Early negative UPT may need repeat after 5–7 days.',
@@ -397,7 +397,7 @@ export const DEFAULT_PROFILE_INTERPRETATIONS: Record<string, DefaultProfileInter
     key: 'sodium',
     title: 'Interpretation (Serum Sodium)',
     method: 'Ion-Selective Electrode (ISE)',
-    defaultEnabled: true,
+    defaultEnabled: false,
     text:
       'Hyponatremia (<135 mEq/L) may occur with SIADH, diuretics, heart/liver/renal failure, vomiting, or excess water intake. ' +
       'Hypernatremia (>145 mEq/L) typically reflects free water loss or dehydration. Critical values (<120 or >160 mEq/L) require urgent clinical attention.',
@@ -406,7 +406,7 @@ export const DEFAULT_PROFILE_INTERPRETATIONS: Record<string, DefaultProfileInter
     key: 'potassium',
     title: 'Interpretation (Serum Potassium)',
     method: 'Ion-Selective Electrode (ISE)',
-    defaultEnabled: true,
+    defaultEnabled: false,
     text:
       'Hypokalemia (<3.5 mEq/L) may result from diuretics, vomiting, diarrhea, or alkalosis. Hyperkalemia (>5.1 mEq/L) is seen in renal impairment, acidosis, or medications (ACEi/ARB, K-sparing diuretics); exclude in-vitro hemolysis. ' +
       'Critical values (<2.8 or >6.0 mEq/L) require immediate ECG/clinical review.',
@@ -415,7 +415,7 @@ export const DEFAULT_PROFILE_INTERPRETATIONS: Record<string, DefaultProfileInter
     key: 'chloride',
     title: 'Interpretation (Serum Chloride)',
     method: 'Ion-Selective Electrode (ISE)',
-    defaultEnabled: true,
+    defaultEnabled: false,
     text:
       'Low chloride accompanies vomiting, metabolic alkalosis, or loop/thiazide diuretic use. Elevated chloride is seen in dehydration, diarrhea, or hyperchloremic metabolic acidosis. Interpret alongside sodium, potassium, and bicarbonate (anion gap).',
   },
@@ -423,7 +423,7 @@ export const DEFAULT_PROFILE_INTERPRETATIONS: Record<string, DefaultProfileInter
     key: 'calcium',
     title: 'Interpretation (Serum Calcium)',
     method: 'Arsenazo III / O-Cresolphthalein Complexone',
-    defaultEnabled: true,
+    defaultEnabled: false,
     text:
       'Total calcium varies with serum albumin; calculate corrected calcium when albumin is abnormal. Hypercalcemia suggests hyperparathyroidism or malignancy; hypocalcemia may indicate vitamin D deficiency, hypoparathyroidism, or CKD.',
   },
@@ -431,7 +431,7 @@ export const DEFAULT_PROFILE_INTERPRETATIONS: Record<string, DefaultProfileInter
     key: 'phosphorus',
     title: 'Interpretation (Serum Phosphorus)',
     method: 'Ammonium Molybdate UV',
-    defaultEnabled: true,
+    defaultEnabled: false,
     text:
       'Hyperphosphatemia occurs commonly in chronic kidney disease, hypoparathyroidism, or tumor lysis. Hypophosphatemia may result from vitamin D deficiency, hyperparathyroidism, malnutrition, or refeeding syndrome. Interpret alongside serum calcium and PTH.',
   },
@@ -439,7 +439,7 @@ export const DEFAULT_PROFILE_INTERPRETATIONS: Record<string, DefaultProfileInter
     key: 'microalbumin',
     title: 'Interpretation (Urine Microalbumin)',
     method: 'Immunoturbidimetry',
-    defaultEnabled: true,
+    defaultEnabled: false,
     text:
       'Urine microalbumin detects early glomerular injury in diabetes and hypertension. Persistent elevation (30–300 mg/g creatinine as uACR on ≥2 of 3 samples over 3–6 months) indicates moderately increased albuminuria. Fever, exercise, and UTI may cause transient elevation.',
   },
@@ -447,7 +447,7 @@ export const DEFAULT_PROFILE_INTERPRETATIONS: Record<string, DefaultProfileInter
     key: 'upt',
     title: 'Interpretation (Urine Pregnancy Test / hCG)',
     method: 'Lateral Flow Immunochromatography (hCG)',
-    defaultEnabled: true,
+    defaultEnabled: false,
     text:
       'A positive result indicates detectable urinary hCG (usually ≥25 mIU/mL), most commonly consistent with early pregnancy. Very early gestation or diluted urine can cause false-negative results; repeat on an early-morning sample after 48–72 hours or correlate with quantitative serum Beta-hCG and ultrasound.',
   },
@@ -455,7 +455,7 @@ export const DEFAULT_PROFILE_INTERPRETATIONS: Record<string, DefaultProfileInter
     key: 'ra_factor',
     title: 'Interpretation (Rheumatoid Factor)',
     method: 'Latex Agglutination / Immunoturbidimetry',
-    defaultEnabled: true,
+    defaultEnabled: false,
     text:
       'RA Factor is positive in ~70–80% of rheumatoid arthritis patients but may also be elevated in chronic infections, liver disease, autoimmune conditions, and healthy elderly adults. A negative result does not rule out seronegative RA; correlate with Anti-CCP, CRP, ESR, and joint symptoms.',
   },
@@ -463,7 +463,7 @@ export const DEFAULT_PROFILE_INTERPRETATIONS: Record<string, DefaultProfileInter
     key: 'aso',
     title: 'Interpretation (ASO Titre)',
     method: 'Latex Agglutination / Immunoturbidimetry',
-    defaultEnabled: true,
+    defaultEnabled: false,
     text:
       'Elevated ASO titre supports recent Group A Streptococcus infection (e.g., pharyngitis, rheumatic fever, or post-streptococcal glomerulonephritis). A rising titre in paired sera drawn 2–4 weeks apart is more diagnostic than a single result.',
   },
@@ -471,7 +471,7 @@ export const DEFAULT_PROFILE_INTERPRETATIONS: Record<string, DefaultProfileInter
     key: 'stool',
     title: 'Interpretation (Stool Routine & Microscopy)',
     method: 'Gross Examination & Wet Mount Microscopy',
-    defaultEnabled: true,
+    defaultEnabled: false,
     text:
       'Evaluates consistency, mucus/blood, occult cells (RBCs/pus cells), and ova/cysts/trophozoites of intestinal parasites. Absence of parasites in a single specimen does not exclude infection; examine 3 specimens on alternate days if clinical suspicion persists.',
   },
@@ -479,7 +479,7 @@ export const DEFAULT_PROFILE_INTERPRETATIONS: Record<string, DefaultProfileInter
     key: 'sputum_afb',
     title: 'Interpretation (Sputum for AFB)',
     method: 'Ziehl-Neelsen (ZN) Acid-Fast Stain',
-    defaultEnabled: true,
+    defaultEnabled: false,
     text:
       'A negative AFB smear does NOT rule out pulmonary tuberculosis because smear microscopy requires ~5,000–10,000 bacilli/mL. For higher sensitivity and rifampicin resistance testing, correlate with chest X-ray and CBNAAT/GeneXpert or MGIT culture per NTEP guidelines.',
   },
@@ -487,7 +487,7 @@ export const DEFAULT_PROFILE_INTERPRETATIONS: Record<string, DefaultProfileInter
     key: 'pap_smear',
     title: 'Interpretation (PAP Smear / Cervical Cytology)',
     method: 'Liquid-Based / Conventional Papanicolaou Stain',
-    defaultEnabled: true,
+    defaultEnabled: false,
     text:
       'Reported per The Bethesda System (TBS) for cervical cytology. Screening results are not definitive diagnoses; abnormal epithelial findings (ASC-US, LSIL, HSIL, or suspicious cells) require gynecologic follow-up, HPV co-testing, or colposcopy as indicated.',
   },
@@ -495,7 +495,7 @@ export const DEFAULT_PROFILE_INTERPRETATIONS: Record<string, DefaultProfileInter
     key: 'fnac',
     title: 'Interpretation (FNAC Cytology)',
     method: 'Fine Needle Aspiration / Giemsa & Pap Stain',
-    defaultEnabled: true,
+    defaultEnabled: false,
     text:
       'Cytologic impressions must be correlated with clinical examination, imaging, and microbiology. A benign or non-diagnostic aspirate does not exclude focal malignancy when strong clinical suspicion exists; repeat aspiration or biopsy may be advised.',
   },
@@ -503,7 +503,7 @@ export const DEFAULT_PROFILE_INTERPRETATIONS: Record<string, DefaultProfileInter
     key: 'body_fluid',
     title: 'Interpretation (Body Fluid Analysis)',
     method: 'Automated / Manual Cell Count & Biochemical Assay',
-    defaultEnabled: true,
+    defaultEnabled: false,
     text:
       'Evaluates cell count/differential, protein, glucose, LDH, and ADA to differentiate transudates from exudates and detect infection, tuberculosis, or malignancy. Interpret alongside paired serum protein/LDH (Light’s criteria for pleural fluid, SAAG for ascitic fluid) and culture.',
   },
@@ -511,7 +511,7 @@ export const DEFAULT_PROFILE_INTERPRETATIONS: Record<string, DefaultProfileInter
     key: 'culture_ast',
     title: 'Interpretation (Culture & Antibiotic Sensitivity)',
     method: 'Aerobic Culture & Kirby-Bauer / Automated AST (CLSI)',
-    defaultEnabled: true,
+    defaultEnabled: false,
     text:
       'S = Susceptible (standard dosing likely effective) | I = Intermediate/Susceptible Increased Exposure | R = Resistant (avoid therapy). Final antibiotic choice should consider infection site, patient age, pregnancy, renal/hepatic function, and local antibiogram.',
   },

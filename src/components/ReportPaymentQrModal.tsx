@@ -514,41 +514,15 @@ export const ReportPaymentQrModal: React.FC<ReportPaymentQrModalProps> = ({
               <div>
                 <div className="flex items-center justify-between gap-2 mb-1">
                   <label className="text-[11px] font-bold">
-                    {isMr ? 'मॅन्युअल डावी/उजवी (X mm)' : 'Manual X Offset (mm)'}
-                  </label>
-                  <input
-                    type="number"
-                    min={-60}
-                    max={60}
-                    value={pageConfig.reportPaymentQrOffsetXmm || 0}
-                    onChange={(e) =>
-                      patch({ reportPaymentQrOffsetXmm: Math.max(-60, Math.min(60, Number(e.target.value) || 0)) })
-                    }
-                    className="w-16 px-1.5 py-0.5 rounded border border-[#CBD5E1] text-xs font-bold tabular-nums text-right"
-                  />
-                </div>
-                <input
-                  type="range"
-                  min={-60}
-                  max={60}
-                  step={1}
-                  value={pageConfig.reportPaymentQrOffsetXmm || 0}
-                  onChange={(e) => patch({ reportPaymentQrOffsetXmm: Number(e.target.value) })}
-                  className="w-full accent-[#1D4ED8] cursor-pointer"
-                />
-              </div>
-              <div>
-                <div className="flex items-center justify-between gap-2 mb-1">
-                  <label className="text-[11px] font-bold">
-                    {isMr ? 'मॅन्युअल वर/खाली (Y mm)' : 'Manual Y Offset (mm)'}
+                    {isMr ? 'डावी / उजवी जागा (X mm)' : 'Manual X Offset (mm)'}
                   </label>
                   <input
                     type="number"
                     min={-80}
                     max={80}
-                    value={pageConfig.reportPaymentQrOffsetYmm || 0}
+                    value={pageConfig.reportPaymentQrOffsetXmm || 0}
                     onChange={(e) =>
-                      patch({ reportPaymentQrOffsetYmm: Math.max(-80, Math.min(80, Number(e.target.value) || 0)) })
+                      patch({ reportPaymentQrOffsetXmm: Math.max(-80, Math.min(80, Number(e.target.value) || 0)) })
                     }
                     className="w-16 px-1.5 py-0.5 rounded border border-[#CBD5E1] text-xs font-bold tabular-nums text-right"
                   />
@@ -558,7 +532,33 @@ export const ReportPaymentQrModal: React.FC<ReportPaymentQrModalProps> = ({
                   min={-80}
                   max={80}
                   step={1}
-                  value={pageConfig.reportPaymentQrOffsetYmm || 0}
+                  value={Math.max(-80, Math.min(80, pageConfig.reportPaymentQrOffsetXmm || 0))}
+                  onChange={(e) => patch({ reportPaymentQrOffsetXmm: Number(e.target.value) })}
+                  className="w-full accent-[#1D4ED8] cursor-pointer"
+                />
+              </div>
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="text-[11px] font-bold">
+                    {isMr ? 'वर / खाली जागा (Y mm)' : 'Manual Y Offset (mm)'}
+                  </label>
+                  <input
+                    type="number"
+                    min={-140}
+                    max={80}
+                    value={pageConfig.reportPaymentQrOffsetYmm || 0}
+                    onChange={(e) =>
+                      patch({ reportPaymentQrOffsetYmm: Math.max(-140, Math.min(80, Number(e.target.value) || 0)) })
+                    }
+                    className="w-16 px-1.5 py-0.5 rounded border border-[#CBD5E1] text-xs font-bold tabular-nums text-right"
+                  />
+                </div>
+                <input
+                  type="range"
+                  min={-140}
+                  max={80}
+                  step={1}
+                  value={Math.max(-140, Math.min(80, pageConfig.reportPaymentQrOffsetYmm || 0))}
                   onChange={(e) => patch({ reportPaymentQrOffsetYmm: Number(e.target.value) })}
                   className="w-full accent-[#1D4ED8] cursor-pointer"
                 />

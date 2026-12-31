@@ -744,6 +744,21 @@ export function autoComputeMedicalRatios(
       1
     );
   }
+  const potassium = getNum('kft-potassium', 'kft-k');
+  if (na !== null && potassium !== null && potassium > 0 && hasAny('kft-na-k-ratio')) {
+    setOrUpdate(
+      'kft-na-k-ratio',
+      'Sodium / Potassium Ratio (Na+/K+)',
+      'सोडियम / पोटॅशियम रेशो (Na+/K+)',
+      'Kidney Function Test (KFT)',
+      na / potassium,
+      'Ratio',
+      '26.0 - 40.0',
+      26.0,
+      40.0,
+      1
+    );
+  }
 
   const serumCa = getNum('kft-calcium', 'kft-ca');
   const serumAlbForCa = getNum('lft-alb', 'lft-albumin', 'kft-albumin');
@@ -797,7 +812,27 @@ export function autoComputeMedicalRatios(
   // 7. Diabetes eAG
   const hba1c = getNum('diab-hba1c');
   if (hba1c !== null && hba1c > 3) {
-    setOrUpdate('diab-eag', 'eAG (Estimated Avg Glucose)', 'सरासरी साखर (eAG)', 'Diabetes / Glucose', 28.7 * hba1c - 46.7, 'mg/dL', '90 - 126 (Good control)', 70, 126, 0);
+    setOrUpdate('diab-eag', 'Estimated Average Glucose (eAG / ABG)', 'सरासरी साखर (eAG)', 'Diabetes / Glucose', 28.7 * hba1c - 46.7, 'mg/dL', '90 - 120 (Good control)', 70, 120, 0);
+  }
+
+  // 7b. Iron Studies: Transferrin Saturation (TSAT %) = (Serum Iron / TIBC) * 100
+  const serumIron = getNum('iron-serum');
+  const tibcVal = getNum('iron-tibc');
+  if (serumIron !== null && serumIron >= 0 && tibcVal !== null && tibcVal > 0 && hasAny('iron-tsat')) {
+    setOrUpdate(
+      'iron-tsat',
+      'Transferrin Saturation (TSAT)',
+      'ट्रान्सफेरिन सॅचुरेशन (TSAT)',
+      'Iron Studies',
+      (serumIron / tibcVal) * 100,
+      '%',
+      '20.0 - 50.0',
+      20.0,
+      50.0,
+      2,
+      undefined,
+      false
+    );
   }
 
   // 8. Coagulation Profile: PT Ratio, PT Index (%), and WHO INR = (Patient PT / Control PT) ^ ISI

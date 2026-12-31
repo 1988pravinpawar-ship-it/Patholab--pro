@@ -13,6 +13,7 @@ import { getGenderFilteredNormalRange, parsePatientAgeYears } from './calculator
 import { PaginatedReportPage } from './reportPagination';
 import { getBillShortTestName, getDisplayTestName } from './testDisplay';
 import { capitalizeProperly } from './textFormatting';
+import { toEnglishText } from './englishText';
 import { formatNumericUhid } from './uhidHelper';
 import {
   CBC_CANONICAL_ORDER,
@@ -242,7 +243,7 @@ export function buildWhatsAppReportText(
   const { patient } = report;
   const cleanName = capitalizeProperly(patient.fullName || 'Patient');
   const cleanDoc = capitalizeProperly(
-    (patient.referringDoctor || 'Self').replace('/ स्वतः', '').trim() || 'Self'
+    toEnglishText(patient.referringDoctor || 'Self', 'Self') || 'Self'
   );
   const ageGender = `${patient.age || '-'} ${
     patient.ageUnit === 'years' ? 'Yrs' : patient.ageUnit
@@ -349,7 +350,7 @@ export function buildWhatsAppBillText(params: {
   const { patient } = report;
   const refDoc = invoice.hideDoctorOnBill
     ? '-'
-    : capitalizeProperly((invoice.doctorName || patient.referringDoctor || 'Self').replace('/ स्वतः', '').trim() || 'Self');
+    : capitalizeProperly(toEnglishText(invoice.doctorName || patient.referringDoctor || 'Self', 'Self') || 'Self');
   const ageSex =
     ageSexOverride ||
     invoice.ageSexDisplay ||
@@ -885,19 +886,19 @@ export async function generateVectorPdfReport(
       }
       ctx.fillStyle = pal.headerTitle;
       ctx.font = `900 ${Math.round(38 * headerScale)}px ${mainFont}`;
-      ctx.fillText(String(settings.labName || 'PATHOLOGY LABORATORY').toUpperCase(), textX, y);
+      ctx.fillText(String(toEnglishText(settings.labName, settings.labName) || 'PATHOLOGY LABORATORY').toUpperCase(), textX, y);
       y += Math.round(46 * headerScale);
 
       if (settings.tagline) {
         ctx.fillStyle = pal.headerSub;
         ctx.font = `700 ${Math.round(20 * headerScale)}px ${mainFont}`;
-        ctx.fillText(settings.tagline, textX, y);
+        ctx.fillText(toEnglishText(settings.tagline, settings.tagline), textX, y);
         y += Math.round(26 * headerScale);
       }
 
       ctx.fillStyle = pal.headerSub;
       ctx.font = `500 ${Math.round(18 * headerScale)}px ${mainFont}`;
-      ctx.fillText(`${settings.address || ''} • Contact: ${settings.phone || ''}`, textX, y);
+      ctx.fillText(`${toEnglishText(settings.address, settings.address || '')} • Contact: ${settings.phone || ''}`, textX, y);
       y += Math.round(24 * headerScale);
 
       ctx.font = `500 ${Math.round(17 * headerScale)}px ${monoFont}`;
@@ -995,7 +996,7 @@ export async function generateVectorPdfReport(
       const maxLeftW = Math.max(220, colRight - colLeft - 24);
       const pName = capitalizeProperly(patient.fullName || '-');
       const pDoc = capitalizeProperly(
-        (patient.referringDoctor || 'Self').replace('/ स्वतः', '').trim() || 'Self'
+        toEnglishText(patient.referringDoctor || 'Self', 'Self') || 'Self'
       );
       const ageSex = `${patient.age || '-'} ${
         patient.ageUnit === 'years' ? 'Yrs' : patient.ageUnit
@@ -1182,13 +1183,17 @@ export async function generateVectorPdfReport(
       y += 24;
 
       let lastSubHead: string | null = null;
-      for (const item of block.tests) {
+      for (let itemIdx = 0; itemIdx < block.tests.length; itemIdx++) {
+        const item = block.tests[itemIdx];
         if (y > footerLimitY) break;
         const flag = getPrintFlagSymbol(item, testMasters);
         const isAbn = flag !== null;
         const master = testMasters.find((m) => m.id === item.testId);
         const patientAgeYears = parsePatientAgeYears(patient.age, patient.ageUnit);
         const rangeStr = resolveHistoricalReportRange(item, patient.gender, patientAgeYears, master);
+        const isPairedUslPdf = /^diab-usl-/i.test(item.testId || '');
+        const nextItem = block.tests[itemIdx + 1];
+        const isFollowedByUslPdf = Boolean(nextItem && /^diab-usl-/i.test(nextItem.testId || ''));
         const subHead =
           pageConfig.subGroupHematology === false
             ? null
@@ -1204,14 +1209,21 @@ export async function generateVectorPdfReport(
         }
 
         const isAdded = Boolean(item.addedInsideProfile && pageConfig.markAddedProfileTests !== false);
-        ctx.fillStyle = isAdded ? '#000000' : '#1E293B';
-        ctx.font = isAdded ? `700 ${nameFontPx}px ${mainFont}` : `400 ${nameFontPx}px ${mainFont}`;
-        const dispTest = `${capitalizeProperly(getDisplayTestName(item.testId, item.testName, useShort) || '-')}${
+        const nameX = isPairedUslPdf ? xName + 18 : xName + 4;
+        const nameAvailW = isPairedUslPdf ? colNameW - 28 : colNameW - 14;
+        ctx.fillStyle = isAdded ? '#000000' : isPairedUslPdf ? '#334155' : '#1E293B';
+        ctx.font = isAdded
+          ? `700 ${nameFontPx}px ${mainFont}`
+          : isPairedUslPdf
+            ? `500 ${nameFontPx}px ${mainFont}`
+            : `400 ${nameFontPx}px ${mainFont}`;
+        const rawDispTest = `${capitalizeProperly(getDisplayTestName(item.testId, item.testName, useShort) || '-')}${
           isAdded ? ' *' : ''
         }${item.isOutsourced ? ' (Outsourced)' : ''}`;
-        const nameLines = wrapCanvasText(ctx, dispTest, colNameW - 14);
+        const dispTest = isPairedUslPdf ? `↳ ${rawDispTest}` : rawDispTest;
+        const nameLines = wrapCanvasText(ctx, dispTest, nameAvailW);
         nameLines.forEach((line, idx) => {
-          drawTrackedText(ctx, line, xName + 4, y + idx * rowStepPx, trackingPx);
+          drawTrackedText(ctx, line, nameX, y + idx * rowStepPx, trackingPx);
         });
 
         ctx.fillStyle = flag === 'H' ? pal.highResult : flag === 'L' ? pal.lowResult : pal.normalResult;
@@ -1224,22 +1236,43 @@ export async function generateVectorPdfReport(
 
         ctx.fillStyle = '#000000';
         ctx.font = `600 ${unitFontPx}px ${mainFont}`;
-        const unitDisplay =
+        const rawUnitDisplay =
           item.unit && item.unit !== '-' ? item.unit : item.testId.startsWith('cbc-pbs') ? '' : '-';
+        const unitDisplay =
+          isPairedUslPdf && (!rawUnitDisplay || rawUnitDisplay === '-') ? 'Qualitative' : rawUnitDisplay;
         ctx.fillText(unitDisplay, xUnit, y);
 
         ctx.fillStyle = '#000000';
         ctx.font = `600 ${unitFontPx}px ${mainFont}`;
-        const finalRangeText =
+        const baseRangeText =
           item.normalRangeBlank || master?.normalRangeBlank ? '' : rangeStr || '-';
+        const finalRangeText =
+          isPairedUslPdf &&
+          (!baseRangeText ||
+            baseRangeText === '-' ||
+            baseRangeText === 'Original Range Snapshot Unavailable')
+            ? 'Absent'
+            : baseRangeText;
         const rangeLines = finalRangeText
           ? wrapCanvasText(ctx, finalRangeText, contentW - (xRange - leftPx) - 6)
           : [];
-        rangeLines.slice(0, 2).forEach((line, idx) => {
-          ctx.fillText(line, xRange, y + idx * Math.round(20 * fontScale * lineScale));
+        const rangeLineStepPx = Math.round(20 * fontScale * lineScale);
+        const visibleRangeLines = rangeLines.slice(0, 4);
+        visibleRangeLines.forEach((line, idx) => {
+          ctx.fillText(line, xRange, y + idx * rangeLineStepPx);
         });
 
-        let rowH = Math.max(nameLines.length, Math.min(2, rangeLines.length)) * rowStepPx + Math.max(3, Math.round(4 * lineScale));
+        const effectiveRowStep = page.isTightened ? Math.max(12, Math.round(rowStepPx * 0.88)) : rowStepPx;
+        const effectiveRowPad = page.isTightened
+          ? 1
+          : isFollowedByUslPdf
+            ? 2
+            : Math.max(3, Math.round(4 * lineScale));
+        let rowH =
+          Math.max(
+            nameLines.length * effectiveRowStep,
+            visibleRangeLines.length * (page.isTightened ? Math.max(12, Math.round(rangeLineStepPx * 0.88)) : rangeLineStepPx)
+          ) + effectiveRowPad;
 
         if (
           pageConfig.showTestNotes &&
@@ -1254,11 +1287,23 @@ export async function generateVectorPdfReport(
             colNameW - 14
           );
           noteLines.slice(0, 2).forEach((line, idx) => {
-            ctx.fillText(line, xName + 4, y + rowH + idx * 17);
+            ctx.fillText(line, nameX, y + rowH + idx * 17);
           });
           rowH += Math.min(2, noteLines.length) * 17 + 3;
         }
         y += rowH;
+
+        if (isPairedUslPdf && nextItem) {
+          ctx.save();
+          ctx.strokeStyle = '#E2E8F0';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(leftPx, y + 1);
+          ctx.lineTo(leftPx + contentW, y + 1);
+          ctx.stroke();
+          ctx.restore();
+          y += page.isTightened ? 4 : 7;
+        }
       }
 
       // Per-profile clinical interpretation on last page showing this profile
@@ -1293,28 +1338,44 @@ export async function generateVectorPdfReport(
               y += Math.round(12 * fontScale);
             }
           } else {
+            const qrPulledIntoInterpPdf =
+              Boolean(pageConfig.reportPaymentQrEnabled) &&
+              Boolean(staticReportQrImg) &&
+              (pageConfig.reportPaymentQrPages === 'every-page' || isLast) &&
+              pageConfig.reportPaymentQrAnchor !== 'below-tests' &&
+              (pageConfig.reportPaymentQrOffsetYmm || 0) < -4;
+            const qrSidePdf = pageConfig.reportPaymentQrPosition || 'left';
+            const qrReservePdfPx = qrPulledIntoInterpPdf
+              ? (Math.min(Math.max(pageConfig.reportPaymentQrSizeMm || 22, 16), 40) + 16) * 6
+              : 0;
+            const interpX =
+              qrPulledIntoInterpPdf && qrSidePdf === 'left' ? leftPx + qrReservePdfPx : leftPx;
+            const interpMaxW = Math.max(
+              180,
+              contentW - 4 - (qrPulledIntoInterpPdf && qrSidePdf !== 'center' ? qrReservePdfPx : 0)
+            );
             ctx.font = `400 ${Math.round(12.2 * fontScale)}px ${mainFont}`;
-            const interpLines = wrapCanvasText(ctx, interp.text.trim(), contentW - 4);
-            const interpLineH = Math.round(16 * fontScale);
-            const methodLineH = interp.method ? Math.round(12 * fontScale) : 0;
-            const blockTopGap = 6;
-            const boxH = blockTopGap + 18 + methodLineH + interpLines.length * interpLineH + 6;
+            const interpLines = wrapCanvasText(ctx, interp.text.trim(), interpMaxW);
+            const interpLineH = Math.round((page.isTightened ? 13.5 : 16) * fontScale);
+            const methodLineH = interp.method ? Math.round((page.isTightened ? 10 : 12) * fontScale) : 0;
+            const blockTopGap = page.isTightened ? 3 : 6;
+            const boxH = blockTopGap + (page.isTightened ? 14 : 18) + methodLineH + interpLines.length * interpLineH + (page.isTightened ? 3 : 6);
             if (y + boxH <= footerLimitY) {
               const startY = y + blockTopGap;
               ctx.fillStyle = '#0F172A';
               ctx.font = `700 ${Math.round(12 * fontScale)}px ${mainFont}`;
-              ctx.fillText(interp.title, leftPx, startY);
+              ctx.fillText(interp.title, interpX, startY);
               let bodyStartY = startY + 16;
               if (interp.method) {
                 ctx.fillStyle = '#94A3B8';
                 ctx.font = `italic 400 ${Math.round(9.8 * fontScale)}px ${mainFont}`;
-                ctx.fillText(`Method: ${interp.method}`, leftPx, startY + 14);
+                ctx.fillText(`Method: ${interp.method}`, interpX, startY + 14);
                 bodyStartY = startY + 16 + methodLineH;
               }
               ctx.fillStyle = '#1F2937';
               ctx.font = `400 ${Math.round(12.2 * fontScale)}px ${mainFont}`;
               interpLines.forEach((line, li) => {
-                ctx.fillText(line, leftPx, bodyStartY + li * interpLineH);
+                ctx.fillText(line, interpX, bodyStartY + li * interpLineH);
               });
               y += boxH + 4;
             } else {
@@ -1482,12 +1543,12 @@ export async function generateVectorPdfReport(
     const leftSig =
       activeSigs[0] ||
       (pageConfig.showTechnician
-        ? { name: technicianName, designation: 'Lab Technologist', qualification: '' }
+        ? { name: toEnglishText(technicianName, technicianName), designation: 'Lab Technologist', qualification: '' }
         : null);
     const rightSig =
       activeSigs[1] ||
       (pageConfig.showPathologist
-        ? { name: pathologistName, designation: pathologistDegree, qualification: '' }
+        ? { name: toEnglishText(pathologistName, pathologistName), designation: pathologistDegree, qualification: '' }
         : null);
     const hasAnySig = Boolean(leftSig || rightSig);
 
@@ -1536,6 +1597,8 @@ export async function generateVectorPdfReport(
 
     // Keep Footer Line, Page X of Y, and Signatures at their original position below tests
     // (unless user explicitly picks Footer: Page Bottom in Page Setup).
+    const qrAboveFooterMode = willDrawQr && pageConfig.reportPaymentQrAnchor !== 'below-tests';
+    const qrAboveFooterReservePx = qrAboveFooterMode ? qrCardH + 22 : 0;
     const totalBelowFooterLine =
       pageNumBlockH +
       (willDrawQr && pageConfig.reportPaymentQrAnchor === 'below-tests'
@@ -1543,15 +1606,15 @@ export async function generateVectorPdfReport(
         : sigBlockReservePx) +
       disclaimerReservePx +
       8;
-    const naturalFooterLineY = y + 26;
+    const naturalFooterLineY = y + 26 + qrAboveFooterReservePx;
     const maxFooterLineY = pxH - marginBottomPx - totalBelowFooterLine;
     const anchorFooterBottom = pageConfig.footerAnchorPosition === 'bottom';
     const baseFooterLineY = anchorFooterBottom
-      ? Math.max(y + 10, maxFooterLineY)
-      : Math.max(y + 10, Math.min(naturalFooterLineY, maxFooterLineY));
+      ? Math.max(y + 10 + qrAboveFooterReservePx, maxFooterLineY)
+      : Math.max(y + 10 + qrAboveFooterReservePx, Math.min(naturalFooterLineY, maxFooterLineY));
     const footerOffsetYPx = (Number(pageConfig.footerOffsetYmm) || 0) * 6;
     const footerLineY = Math.max(
-      y + 6,
+      y + 6 + (qrAboveFooterMode ? qrCardH + 14 : 0),
       Math.min(pxH - marginBottomPx - 12, baseFooterLineY + footerOffsetYPx)
     );
 
@@ -1579,6 +1642,50 @@ export async function generateVectorPdfReport(
         ctx.fillText(pageTxt, leftPx + contentW / 2, footerLineY + 10);
       }
       ctx.textAlign = 'left';
+    }
+
+    // Compute digital/pre-printed letterhead footer clearance BEFORE placing QR so QR never overlaps it
+    const validFooterPhotos = lhFooterPhotoImgs.filter((x) => Boolean(x.img));
+    const hasLhFooterBanner =
+      reportLh?.mode === 'images' &&
+      Boolean(lhFooterImg);
+    const isPreprintedPaper =
+      reportLh?.mode === 'preprinted' || !pageConfig.showLabHeader;
+    const lhFooterReservePx = hasLhFooterBanner
+      ? Math.max(0, Math.min(90, reportLh!.footerImageHeightMm || uLayout.footerHeightMm)) * 6 + 18
+      : isPreprintedPaper
+      ? Math.max(0, uLayout.footerHeightMm || 0) * 6 + 12
+      : validFooterPhotos.length > 0
+      ? Math.max(6, Math.min(28, reportLh!.footerPhotoHeightMm || 12)) * 6 + 16
+      : 0;
+
+    // Draw Digital Letterhead footer banner & machine photos BEFORE Payment QR
+    // so a footer banner image can NEVER paint over the scannable QR code.
+    if (reportLh && reportLh.mode !== 'default' && reportLh.mode !== 'preprinted') {
+      const discReserve = pageConfig.showDisclaimer ? 48 : 8;
+      let bottomCursorY = pxH - uLayout.marginBottomMm * 6 - discReserve;
+      if (reportLh.mode === 'images' && lhFooterImg) {
+        const fh = Math.max(0, Math.min(90, reportLh.footerImageHeightMm || uLayout.footerHeightMm)) * 6;
+        const ratio = lhFooterImg.naturalWidth / Math.max(1, lhFooterImg.naturalHeight);
+        const drawW = Math.min(contentW, fh * ratio);
+        const drawH = drawW / ratio;
+        ctx.drawImage(lhFooterImg, leftPx + (contentW - drawW) / 2, bottomCursorY - drawH, drawW, drawH);
+        bottomCursorY -= drawH + 8;
+      }
+      if (validFooterPhotos.length > 0) {
+        const phH = Math.max(6, Math.min(28, reportLh.footerPhotoHeightMm || 12)) * 6;
+        const gap = 16;
+        const widths = validFooterPhotos.map((x) =>
+          Math.min(180, (phH * (x.img!.naturalWidth || 1)) / Math.max(1, x.img!.naturalHeight || 1))
+        );
+        const totalW = widths.reduce((a, b) => a + b, 0) + gap * (widths.length - 1);
+        let px = leftPx + (contentW - totalW) / 2;
+        const py = bottomCursorY - phH;
+        validFooterPhotos.forEach((x, idx) => {
+          ctx.drawImage(x.img!, px, py, widths[idx], phH);
+          px += widths[idx] + gap;
+        });
+      }
     }
 
     // Draw independent static Report Payment QR (moves ONLY the QR — never shifts Page X of Y!)
@@ -1609,12 +1716,12 @@ export async function generateVectorPdfReport(
           ? leftPx + contentW - cardW
           : leftPx;
       const cardX = baseCardX + (pageConfig.reportPaymentQrOffsetXmm || 0) * 6;
-      const qrBottomAnchorY = pxH - marginBottomPx - disclaimerReservePx - qrCardH - 12;
+      const qrBottomAnchorY = Math.max(y + 8, footerLineY - qrCardH - 10);
       const qrBelowTestsY = footerLineY + 10 + pageNumBlockH;
       const baseCardY =
         pageConfig.reportPaymentQrAnchor === 'below-tests'
           ? qrBelowTestsY
-          : Math.max(qrBelowTestsY, qrBottomAnchorY);
+          : qrBottomAnchorY;
       const cardY = baseCardY + (pageConfig.reportPaymentQrOffsetYmm || 0) * 6;
 
       ctx.fillStyle = '#FFFFFF';
@@ -1730,35 +1837,6 @@ export async function generateVectorPdfReport(
         ctx.fillText(line, leftPx + contentW / 2, baseBottomY + li * 14);
       });
       ctx.textAlign = 'left';
-    }
-
-    // Draw Digital Letterhead footer banner & uniform machine/badge photos (near bottom above margin)
-    if (reportLh && reportLh.mode !== 'default' && reportLh.mode !== 'preprinted') {
-      const discReserve = pageConfig.showDisclaimer ? 48 : 8;
-      let bottomCursorY = pxH - uLayout.marginBottomMm * 6 - discReserve;
-      if (reportLh.mode === 'images' && lhFooterImg) {
-        const fh = Math.max(0, Math.min(90, reportLh.footerImageHeightMm || uLayout.footerHeightMm)) * 6;
-        const ratio = lhFooterImg.naturalWidth / Math.max(1, lhFooterImg.naturalHeight);
-        const drawW = Math.min(contentW, fh * ratio);
-        const drawH = drawW / ratio;
-        ctx.drawImage(lhFooterImg, leftPx + (contentW - drawW) / 2, bottomCursorY - drawH, drawW, drawH);
-        bottomCursorY -= drawH + 8;
-      }
-      const validPhotos = lhFooterPhotoImgs.filter((x) => Boolean(x.img));
-      if (validPhotos.length > 0) {
-        const phH = Math.max(6, Math.min(28, reportLh.footerPhotoHeightMm || 12)) * 6;
-        const gap = 16;
-        const widths = validPhotos.map((x) =>
-          Math.min(180, (phH * (x.img!.naturalWidth || 1)) / Math.max(1, x.img!.naturalHeight || 1))
-        );
-        const totalW = widths.reduce((a, b) => a + b, 0) + gap * (widths.length - 1);
-        let px = leftPx + (contentW - totalW) / 2;
-        const py = bottomCursorY - phH;
-        validPhotos.forEach((x, idx) => {
-          ctx.drawImage(x.img!, px, py, widths[idx], phH);
-          px += widths[idx] + gap;
-        });
-      }
     }
 
     if (pdfIsBw) {
@@ -1955,7 +2033,7 @@ export async function generateInvoicePdf(params: {
   const pidDisplay = invoice.patientId || patient.patientId || '1';
   const showDoctor = billPageSetup?.showDoctorName !== false && !invoice.hideDoctorOnBill;
   const refDoctorText = capitalizeProperly(
-    (invoice.doctorName || patient.referringDoctor || 'Self').replace('/ स्वतः', '').trim() || 'Self'
+    toEnglishText(invoice.doctorName || patient.referringDoctor || 'Self', 'Self') || 'Self'
   );
   const ageGenderText =
     ageSexOverride ||

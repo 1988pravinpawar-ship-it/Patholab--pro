@@ -595,7 +595,7 @@ export const TestMasterManager: React.FC<TestMasterManagerProps> = ({
                       placeholder={
                         editingTest.fieldType === 'Positive/Negative'
                           ? 'उदा. Non-Reactive, Reactive, Invalid किंवा Negative, Positive, Equivocal'
-                          : 'उदा. Nil, Trace, +, ++, +++, ++++ किंवा A+, B+, AB+, O+'
+                          : 'उदा. Absent, Present +, Present ++, Present +++, Present ++++ किंवा A+, B+, AB+, O+'
                       }
                       className="w-full min-h-[44px] px-3 py-2 bg-white border border-[#CBD5E1] rounded-xl text-[#263746] text-base font-medium"
                     />

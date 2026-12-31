@@ -240,13 +240,13 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
   );
   const technicianName = localizeText(
     report.technicianName || settings.technicianName || 'Pravin Pawar (DMLT)',
-    language,
-    'Pravin Pawar (DMLT)'
+    'en',
+    report.technicianName || settings.technicianName || 'Pravin Pawar (DMLT)'
   );
   const pathologistName = localizeText(
     report.pathologistName || settings.pathologistName || 'Dr. S. M. Kulkarni',
-    language,
-    'Dr. S. M. Kulkarni'
+    'en',
+    report.pathologistName || settings.pathologistName || 'Dr. S. M. Kulkarni'
   );
   const [pathologistDegree] = useState(settings.pathologistDegree || 'M.B.B.S., M.D. (Pathology)');
 
@@ -1423,7 +1423,7 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
       : pageConfig.orientation === 'Landscape' ? 210 : 297;
   const printableInnerMinHmm = Math.max(
     80,
-    Number((printSheetHmm - unifiedLayout.marginTopMm - unifiedLayout.marginBottomMm - 2).toFixed(1))
+    Number((printSheetHmm - unifiedLayout.marginTopMm - unifiedLayout.marginBottomMm - 6).toFixed(1))
   );
   const syncColorModeToUnified = (nextMode: 'bw' | 'color') => {
     updatePageConfig({ ...pageConfig, printColorMode: nextMode });
@@ -1490,7 +1490,22 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
             display: none !important;
           }
           .report-page-sheet {
-            min-height: ${printableInnerMinHmm}mm !important;
+            min-height: ${pageConfig.footerAnchorPosition === 'bottom' ? `${printableInnerMinHmm}mm` : '0'} !important;
+            height: auto !important;
+          }
+          .report-page-sheet.report-page-tightened {
+            font-size: 90% !important;
+            line-height: 1.12 !important;
+          }
+          .report-page-sheet.report-page-tightened table td,
+          .report-page-sheet.report-page-tightened table th {
+            padding-top: 1px !important;
+            padding-bottom: 1px !important;
+            line-height: 1.12 !important;
+          }
+          .report-page-sheet.report-page-tightened .profile-section {
+            margin-top: 2px !important;
+            margin-bottom: 2px !important;
           }
           .report-page-sheet table td,
           .report-page-sheet table th,
@@ -2539,6 +2554,11 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                     {(pageConfig.footerOffsetYmm || 0) > 0 ? `+${pageConfig.footerOffsetYmm}` : pageConfig.footerOffsetYmm || 0}mm
                   </span>
                 </div>
+                <div className="text-[11px] font-semibold text-[#475569] leading-snug">
+                  {isMr
+                    ? 'QR फुटरच्या वर ठेवण्यासाठी खालील पेमेंट QR आकार व जागा मधील वर / खाली वापरा.'
+                    : 'To move the QR independently, use Up / Down inside Payment QR Size & Position below.'}
+                </div>
               </div>
             </div>
 
@@ -2832,6 +2852,316 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
               </div>
             </div>
 
+            {/* Live Payment QR Size & Position Controls (right beside Footer controls so preview stays visible!) */}
+            <div className="sm:col-span-2 lg:col-span-4 p-3 rounded-xl bg-[#F0FDFA] border border-[#0F766E]/35 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <span className="text-sm font-black text-[#0F766E] flex items-center gap-1.5">
+                    <QrCode className="w-4 h-4 shrink-0" />
+                    <span>{isMr ? 'पेमेंट QR आकार व जागा:' : 'Payment QR Size & Position:'}</span>
+                  </span>
+                  <label
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-white border border-[#94A3B8] rounded-lg text-xs font-extrabold text-[#17324D] cursor-pointer"
+                    title={isMr ? 'रिपोर्टवर पेमेंट QR दाखवणे सुरू किंवा बंद करा' : 'Toggle Payment QR visibility on the report'}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={Boolean(pageConfig.reportPaymentQrEnabled)}
+                      onChange={(e) =>
+                        updatePageConfig({
+                          ...pageConfig,
+                          reportPaymentQrEnabled: e.target.checked,
+                        })
+                      }
+                      className="w-3.5 h-3.5 accent-[#0F766E]"
+                    />
+                    <span>{isMr ? 'QR दाखवा' : 'Show QR'}</span>
+                  </label>
+                  <select
+                    value={pageConfig.reportPaymentQrPages || 'last-page'}
+                    onChange={(e) =>
+                      updatePageConfig({
+                        ...pageConfig,
+                        reportPaymentQrPages: e.target.value as 'last-page' | 'every-page',
+                      })
+                    }
+                    title={isMr ? 'QR फक्त शेवटच्या पानावर की प्रत्येक पानावर दिसावा ते निवडा' : 'Choose whether Payment QR appears on last page only or every page'}
+                    className="min-h-[30px] px-2 py-0.5 bg-white border border-[#94A3B8] rounded-lg text-xs font-bold text-[#17324D] cursor-pointer"
+                  >
+                    <option value="last-page">{isMr ? 'फक्त शेवटच्या पानावर' : 'Last Page Only'}</option>
+                    <option value="every-page">{isMr ? 'प्रत्येक पानावर' : 'Every Page'}</option>
+                  </select>
+                  <label
+                    className="inline-flex items-center gap-1.5 px-2 py-1 bg-white border border-[#94A3B8] rounded-lg text-xs font-bold text-[#334155] cursor-pointer"
+                    title={
+                      isMr
+                        ? 'पानात जागा कमी असल्यास QR आपोआप लहान करा; पूर्ण आकार ठेवण्यासाठी हे बंद करा'
+                        : 'Auto-shrink QR when page space is tight; uncheck to force exact selected size'
+                    }
+                  >
+                    <input
+                      type="checkbox"
+                      checked={pageConfig.reportPaymentQrAutoShrink !== false}
+                      onChange={(e) =>
+                        updatePageConfig({
+                          ...pageConfig,
+                          reportPaymentQrAutoShrink: e.target.checked,
+                        })
+                      }
+                      className="w-3.5 h-3.5 accent-[#0F766E]"
+                    />
+                    <span>{isMr ? 'आपोआप लहान' : 'Auto-Shrink'}</span>
+                  </label>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowPaymentQrModal(true)}
+                    title={isMr ? 'QR फोटो अपलोड करण्यासाठी किंवा UPI आयडी बदलण्यासाठी पूर्ण सेटिंग्ज उघडा' : 'Open full QR settings to upload photo or edit UPI ID'}
+                    className="min-h-[30px] px-2.5 py-1 bg-white hover:bg-teal-50 border border-[#0F766E] rounded-lg text-xs font-extrabold text-[#0F766E] cursor-pointer"
+                  >
+                    {isMr ? 'QR फोटो / UPI सेटिंग्ज' : 'QR Photo / UPI Settings'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updatePageConfig({
+                        ...pageConfig,
+                        reportPaymentQrSizeMm: 22,
+                        reportPaymentQrOffsetXmm: 0,
+                        reportPaymentQrOffsetYmm: 0,
+                      })
+                    }
+                    title={isMr ? 'QR चा आकार आणि जागा मूळ स्थितीवर आणा' : 'Reset QR size and X/Y offset back to default'}
+                    className="min-h-[30px] px-2.5 py-1 bg-white hover:bg-slate-100 border border-[#94A3B8] rounded-lg text-xs font-bold text-[#334155] cursor-pointer"
+                  >
+                    {isMr ? 'QR रिसेट' : 'Reset QR'}
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+                <div className="space-y-1">
+                  <label className="text-[11px] font-bold text-[#334155] block">
+                    {isMr ? 'बाजू:' : 'Side:'}
+                  </label>
+                  <select
+                    value={pageConfig.reportPaymentQrPosition || 'left'}
+                    onChange={(e) =>
+                      updatePageConfig({
+                        ...pageConfig,
+                        reportPaymentQrPosition: e.target.value as 'left' | 'center' | 'right',
+                      })
+                    }
+                    title={isMr ? 'QR डावीकडे, मध्यभागी किंवा उजवीकडे ठेवा' : 'Align Payment QR left, center, or right'}
+                    className="w-full min-h-[36px] px-2 py-1 bg-white border border-[#94A3B8] rounded-lg text-xs font-bold text-[#17324D] cursor-pointer"
+                  >
+                    <option value="left">{isMr ? 'डावीकडे' : 'Left'}</option>
+                    <option value="center">{isMr ? 'मध्यभागी' : 'Center'}</option>
+                    <option value="right">{isMr ? 'उजवीकडे' : 'Right'}</option>
+                  </select>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-[11px] font-bold text-[#334155] block">
+                    {isMr ? 'उभी जागा:' : 'Vertical Anchor:'}
+                  </label>
+                  <select
+                    value={pageConfig.reportPaymentQrAnchor || 'above-footer'}
+                    onChange={(e) =>
+                      updatePageConfig({
+                        ...pageConfig,
+                        reportPaymentQrAnchor: e.target.value as 'above-footer' | 'below-tests',
+                      })
+                    }
+                    title={isMr ? 'QR फुटरच्या वर किंवा चाचण्यांखाली ठेवा' : 'Pin QR above the footer or below the tests'}
+                    className="w-full min-h-[36px] px-2 py-1 bg-white border border-[#94A3B8] rounded-lg text-xs font-bold text-[#17324D] cursor-pointer"
+                  >
+                    <option value="above-footer">{isMr ? 'फुटरच्या वर' : 'Above Footer'}</option>
+                    <option value="below-tests">{isMr ? 'टेस्टखाली' : 'Below Tests'}</option>
+                  </select>
+                </div>
+
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[11px] font-bold text-[#334155]">
+                    <span>{isMr ? 'आकार:' : 'Size:'}</span>
+                    <span className="font-mono text-[#0F766E] tabular-nums">
+                      {Math.min(Math.max(pageConfig.reportPaymentQrSizeMm || 22, 16), 40)}mm
+                    </span>
+                  </div>
+                  <div className="min-h-[36px] flex items-center gap-1.5 px-1.5 bg-white rounded-lg border border-[#94A3B8]">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updatePageConfig({
+                          ...pageConfig,
+                          reportPaymentQrSizeMm: Math.max(16, (pageConfig.reportPaymentQrSizeMm || 22) - 1),
+                        })
+                      }
+                      className="w-6 h-6 rounded bg-[#F3F6F8] border border-[#CBD5E1] font-bold text-xs cursor-pointer"
+                      title={isMr ? 'QR लहान करा' : 'Decrease QR size'}
+                    >
+                      −
+                    </button>
+                    <input
+                      type="range"
+                      min={16}
+                      max={40}
+                      step={1}
+                      value={Math.min(Math.max(pageConfig.reportPaymentQrSizeMm || 22, 16), 40)}
+                      onChange={(e) =>
+                        updatePageConfig({
+                          ...pageConfig,
+                          reportPaymentQrSizeMm: Number(e.target.value),
+                        })
+                      }
+                      className="flex-1 min-w-0 cursor-pointer accent-[#0F766E]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updatePageConfig({
+                          ...pageConfig,
+                          reportPaymentQrSizeMm: Math.min(40, (pageConfig.reportPaymentQrSizeMm || 22) + 1),
+                        })
+                      }
+                      className="w-6 h-6 rounded bg-[#F3F6F8] border border-[#CBD5E1] font-bold text-xs cursor-pointer"
+                      title={isMr ? 'QR मोठा करा' : 'Increase QR size'}
+                    >
+                      +
+                    </button>
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[11px] font-bold text-[#334155]">
+                    <span>{isMr ? 'डावी / उजवी:' : 'Left / Right (X):'}</span>
+                    <span className="font-mono text-[#1D4ED8] tabular-nums">
+                      {(pageConfig.reportPaymentQrOffsetXmm || 0) > 0
+                        ? `+${pageConfig.reportPaymentQrOffsetXmm}`
+                        : pageConfig.reportPaymentQrOffsetXmm || 0}mm
+                    </span>
+                  </div>
+                  <div className="min-h-[36px] flex items-center gap-1.5 px-1.5 bg-white rounded-lg border border-[#94A3B8]">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updatePageConfig({
+                          ...pageConfig,
+                          reportPaymentQrOffsetXmm: Math.max(-80, (pageConfig.reportPaymentQrOffsetXmm || 0) - 2),
+                        })
+                      }
+                      className="w-6 h-6 rounded bg-[#F3F6F8] border border-[#CBD5E1] font-bold text-xs cursor-pointer"
+                      title={isMr ? 'QR डावीकडे सरकवा' : 'Move QR left'}
+                    >
+                      ←
+                    </button>
+                    <input
+                      type="range"
+                      min={-80}
+                      max={80}
+                      step={1}
+                      value={Math.max(-80, Math.min(80, pageConfig.reportPaymentQrOffsetXmm || 0))}
+                      onChange={(e) =>
+                        updatePageConfig({
+                          ...pageConfig,
+                          reportPaymentQrOffsetXmm: Number(e.target.value),
+                        })
+                      }
+                      className="flex-1 min-w-0 cursor-pointer accent-[#1D4ED8]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updatePageConfig({
+                          ...pageConfig,
+                          reportPaymentQrOffsetXmm: Math.min(80, (pageConfig.reportPaymentQrOffsetXmm || 0) + 2),
+                        })
+                      }
+                      className="w-6 h-6 rounded bg-[#F3F6F8] border border-[#CBD5E1] font-bold text-xs cursor-pointer"
+                      title={isMr ? 'QR उजवीकडे सरकवा' : 'Move QR right'}
+                    >
+                      →
+                    </button>
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[11px] font-bold text-[#334155]">
+                    <span>{isMr ? 'वर / खाली:' : 'Up / Down (Y):'}</span>
+                    <span className="font-mono text-[#1D4ED8] tabular-nums">
+                      {(pageConfig.reportPaymentQrOffsetYmm || 0) > 0
+                        ? `+${pageConfig.reportPaymentQrOffsetYmm}`
+                        : pageConfig.reportPaymentQrOffsetYmm || 0}mm
+                    </span>
+                  </div>
+                  <div className="min-h-[36px] flex items-center gap-1.5 px-1.5 bg-white rounded-lg border border-[#94A3B8]">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updatePageConfig({
+                          ...pageConfig,
+                          reportPaymentQrOffsetYmm: Math.max(-140, (pageConfig.reportPaymentQrOffsetYmm || 0) - 2),
+                        })
+                      }
+                      className="w-6 h-6 rounded bg-[#F3F6F8] border border-[#CBD5E1] font-bold text-xs cursor-pointer"
+                      title={isMr ? 'QR वर सरकवा' : 'Move QR up'}
+                    >
+                      ↑
+                    </button>
+                    <input
+                      type="range"
+                      min={-140}
+                      max={80}
+                      step={1}
+                      value={Math.max(-140, Math.min(80, pageConfig.reportPaymentQrOffsetYmm || 0))}
+                      onChange={(e) =>
+                        updatePageConfig({
+                          ...pageConfig,
+                          reportPaymentQrOffsetYmm: Number(e.target.value),
+                        })
+                      }
+                      className="flex-1 min-w-0 cursor-pointer accent-[#1D4ED8]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updatePageConfig({
+                          ...pageConfig,
+                          reportPaymentQrOffsetYmm: Math.min(80, (pageConfig.reportPaymentQrOffsetYmm || 0) + 2),
+                        })
+                      }
+                      className="w-6 h-6 rounded bg-[#F3F6F8] border border-[#CBD5E1] font-bold text-xs cursor-pointer"
+                      title={isMr ? 'QR खाली सरकवा' : 'Move QR down'}
+                    >
+                      ↓
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {pageConfig.reportPaymentQrEnabled && !resolvedReportQr.dataUrl && (
+                <div className="text-[11px] font-bold text-[#92400E] bg-[#FEF3C7] border border-amber-300 rounded-lg px-2.5 py-1">
+                  {isMr
+                    ? 'अद्याप QR फोटो किंवा UPI आयडी जोडलेला नाही — वरच्या QR फोटो / UPI सेटिंग्ज बटनावर क्लिक करून जोडा.'
+                    : 'No QR photo or UPI ID is configured yet — click QR Photo / UPI Settings above to add one.'}
+                </div>
+              )}
+
+              {pageConfig.reportPaymentQrEnabled &&
+                resolvedReportQr.dataUrl &&
+                totalPages > 1 &&
+                (pageConfig.reportPaymentQrPages || 'last-page') === 'last-page' &&
+                activePreviewPage !== totalPages && (
+                  <div className="text-[11px] font-bold text-[#1E3A8A] bg-[#EFF6FF] border border-blue-200 rounded-lg px-2.5 py-1">
+                    {isMr
+                      ? `QR फक्त शेवटच्या पानावर (पान ${totalPages}) दिसेल. या पानावर पाहण्यासाठी वर 'प्रत्येक पानावर' निवडा.`
+                      : `Payment QR is set to Last Page Only (Page ${totalPages}). Switch to Every Page above to preview it here.`}
+                  </div>
+                )}
+            </div>
+
             {pageConfig.showDisclaimer && (
               <div className="sm:col-span-2 lg:col-span-4 space-y-1.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -3047,7 +3377,7 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
             <div
               key={page.pageNumber}
               id={`report-page-${page.pageNumber}`}
-              className={`report-page-sheet mx-auto bg-white text-black shadow-md print:shadow-none print:m-0 print:border-none print:p-0 box-border relative flex flex-col overflow-visible ${
+              className={`report-page-sheet ${page.isTightened ? 'report-page-tightened' : ''} mx-auto bg-white text-black shadow-md print:shadow-none print:m-0 print:border-none print:p-0 print:min-h-0 box-border relative flex flex-col overflow-visible ${
                 pageConfig.pageSize === 'A5'
                   ? pageConfig.orientation === 'Landscape'
                     ? 'w-full max-w-[210mm] min-h-[148mm]'
@@ -3443,15 +3773,15 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                         }`}
                         style={{ color: headerIsBw ? '#000000' : pal.headerTitle }}
                       >
-                        {settings.labName}
+                        {localizeText(settings.labName, 'en', settings.labName)}
                       </h1>
                       {settings.tagline && (
                         <p className="text-[9.5pt] font-semibold mt-0.5" style={{ color: headerIsBw ? '#000000' : pal.headerSub }}>
-                          {settings.tagline}
+                          {localizeText(settings.tagline, 'en', settings.tagline)}
                         </p>
                       )}
                       <p className="text-[9pt] mt-0.5 leading-snug" style={{ color: headerIsBw ? '#000000' : pal.headerSub }}>
-                        {settings.address} • Contact: {settings.phone}
+                        {localizeText(settings.address, 'en', settings.address)} • Contact: {settings.phone}
                       </p>
                       <p className="text-[8.5pt] mt-0.5" style={{ color: headerIsBw ? '#000000' : pal.headerSub }}>
                         Reg: {settings.regNumber}
@@ -3555,7 +3885,7 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                           <span className="text-black font-normal">Ref. Doctor: </span>
                           <span className="font-bold text-black">
                             {capitalizeProperly(
-                              localizeText(patient.referringDoctor || 'Self', language, 'Self') || 'Self'
+                              localizeText(patient.referringDoctor || 'Self', 'en', 'Self') || 'Self'
                             )}
                           </span>
                         </div>
@@ -3668,9 +3998,7 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                         {page.profiles.length === 0 && (
                           <tr>
                             <td colSpan={4} className="py-8 text-center text-sm font-semibold text-slate-500">
-                              {isMr
-                                ? 'प्रिंट करण्यासाठी कोणताही भरलेला व निवडलेला चाचणी निकाल नाही.'
-                                : 'No filled & print-enabled test results available.'}
+                              No filled &amp; print-enabled test results available.
                             </td>
                           </tr>
                         )}
@@ -3728,6 +4056,23 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                                 const isAddedMark = Boolean(
                                   test.addedInsideProfile && pageConfig.markAddedProfileTests !== false
                                 );
+                                const isPairedUslRow = /^diab-usl-/i.test(test.testId || '');
+                                const nextTestId = grp.tests[tIdx + 1]?.testId || '';
+                                const isFollowedByUsl = !isPairedUslRow && /^diab-usl-/i.test(nextTestId);
+                                const isLastInGroup = tIdx === grp.tests.length - 1;
+                                const cellPadY = isPairedUslRow
+                                  ? page.isTightened
+                                    ? 'pt-[1px] pb-[4px]'
+                                    : 'pt-[2px] pb-[7px]'
+                                  : isFollowedByUsl
+                                  ? page.isTightened
+                                    ? 'pt-[2px] pb-[1px]'
+                                    : 'pt-[4px] pb-[1px]'
+                                  : page.isTightened
+                                  ? 'py-[1.5px]'
+                                  : 'py-[3px]';
+                                const rowBorderClass =
+                                  isPairedUslRow && !isLastInGroup ? 'border-b border-slate-200/90' : '';
 
                                 return (
                                   <React.Fragment key={`${test.testId}-${tIdx}`}>
@@ -3743,15 +4088,22 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                                         </td>
                                       </tr>
                                     )}
-                                    <tr className="group break-inside-avoid hover:bg-[#F0FDFA]/70 print:hover:bg-transparent">
+                                    <tr className={`group break-inside-avoid hover:bg-[#F0FDFA]/70 print:hover:bg-transparent ${rowBorderClass}`}>
                                       <td
-                                        className={`${
-                                          page.isTightened ? 'py-[1.5px]' : 'py-[3px]'
-                                        } pl-1 pr-3 align-top text-[#1E293B] break-words ${
-                                          isAddedMark ? 'font-bold text-black' : 'font-semibold text-black'
+                                        className={`${cellPadY} ${
+                                          isPairedUslRow ? 'pl-5' : 'pl-1'
+                                        } pr-3 align-top text-[#1E293B] break-words ${
+                                          isAddedMark
+                                            ? 'font-bold text-black'
+                                            : isPairedUslRow
+                                            ? 'font-medium text-[#334155]'
+                                            : 'font-semibold text-black'
                                         }`}
                                       >
                                         <span>
+                                          {isPairedUslRow && (
+                                            <span className="mr-1.5 text-slate-400 font-normal">↳</span>
+                                          )}
                                           {capitalizeProperly(
                                             getDisplayTestName(test.testId, test.testName, useShortNames)
                                           )}
@@ -3773,7 +4125,13 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                                         const formattedRes = test.result
                                           ? formatResultMatchingRange(test.result, displayRange)
                                           : '-';
-                                        const hasUnit = Boolean(test.unit && test.unit.trim() && test.unit.trim() !== '-');
+                                        const effectiveUnit =
+                                          test.unit && test.unit.trim() && test.unit.trim() !== '-'
+                                            ? test.unit.trim()
+                                            : isPairedUslRow
+                                            ? 'Qualitative'
+                                            : '';
+                                        const hasUnit = Boolean(effectiveUnit);
                                         const isQualitativeNoUnit =
                                           !hasUnit &&
                                           (isNaN(Number(String(formattedRes).replace(/,/g, '').trim())) ||
@@ -3788,9 +4146,7 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                                           <>
                                             <td
                                               colSpan={isQualitativeNoUnit ? 2 : 1}
-                                              className={`${
-                                                page.isTightened ? 'py-[1.5px]' : 'py-[3px]'
-                                              } px-1 pr-2 align-top text-left tabular-nums ${
+                                              className={`${cellPadY} px-1 pr-2 align-top text-left tabular-nums ${
                                                 isAbnormal ? 'font-extrabold' : 'font-semibold'
                                               }`}
                                               style={{
@@ -3828,12 +4184,10 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
 
                                             {!isQualitativeNoUnit && (
                                               <td
-                                                className={`${
-                                                  page.isTightened ? 'py-[1.5px]' : 'py-[3px]'
-                                                } px-1 pr-2 align-top font-normal text-[#334155] break-words`}
+                                                className={`${cellPadY} px-1 pr-2 align-top font-normal text-[#334155] break-words`}
                                               >
                                                 {hasUnit
-                                                  ? test.unit
+                                                  ? effectiveUnit
                                                   : test.testId.startsWith('cbc-pbs')
                                                   ? ''
                                                   : '-'}
@@ -3844,25 +4198,34 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                                       })()}
 
                                       <td
-                                        className={`${
-                                          page.isTightened ? 'py-[1.5px]' : 'py-[3px]'
-                                        } pl-1 pr-1 align-top font-normal text-[#334155] tabular-nums break-words relative`}
+                                        className={`${cellPadY} pl-1 pr-1 align-top font-normal text-[#334155] tabular-nums break-words relative`}
                                       >
-                                        <span
-                                          className={`block ${
-                                            !(test.normalRangeBlank || master?.normalRangeBlank) &&
-                                            displayRange &&
-                                            !displayRange.includes('\n') &&
-                                            displayRange.trim().length <= 16 &&
-                                            pageConfig.pageSize !== 'A5'
-                                              ? 'whitespace-nowrap'
-                                              : 'whitespace-pre-wrap break-words'
-                                          }`}
-                                        >
-                                          {test.normalRangeBlank || master?.normalRangeBlank
-                                            ? ''
-                                            : displayRange || '-'}
-                                        </span>
+                                        {(() => {
+                                          const effectiveDisplayRange =
+                                            isPairedUslRow &&
+                                            (!displayRange ||
+                                              displayRange === '-' ||
+                                              displayRange === 'Original Range Snapshot Unavailable')
+                                              ? 'Absent'
+                                              : displayRange;
+                                          return (
+                                            <span
+                                              className={`block ${
+                                                !(test.normalRangeBlank || master?.normalRangeBlank) &&
+                                                effectiveDisplayRange &&
+                                                !effectiveDisplayRange.includes('\n') &&
+                                                effectiveDisplayRange.trim().length <= 16 &&
+                                                pageConfig.pageSize !== 'A5'
+                                                  ? 'whitespace-nowrap'
+                                                  : 'whitespace-pre-wrap break-words'
+                                              }`}
+                                            >
+                                              {!isPairedUslRow && (test.normalRangeBlank || master?.normalRangeBlank)
+                                                ? ''
+                                                : effectiveDisplayRange || '-'}
+                                            </span>
+                                          );
+                                        })()}
                                         {/* LOCKED CORE RULE: Blue ↑ / Yellow ↓ buttons live strictly OUTSIDE the A4/A5 paper sheet */}
                                         {REPORT_UI_CORE_RULES.SHIFT_ARROWS_ALWAYS_VISIBLE_ON_SCREEN &&
                                           activeResults.length > 1 && (() => {
@@ -4142,10 +4505,31 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                                   );
                                 }
 
+                                const qrSideForInterp = pageConfig.reportPaymentQrPosition || 'left';
+                                const qrPulledUpIntoInterp =
+                                  Boolean(pageConfig.reportPaymentQrEnabled) &&
+                                  !hideReportQrThisReport &&
+                                  Boolean(resolvedReportQr.dataUrl) &&
+                                  (pageConfig.reportPaymentQrPages === 'every-page' || isLastPage) &&
+                                  pageConfig.reportPaymentQrAnchor !== 'below-tests' &&
+                                  (pageConfig.reportPaymentQrOffsetYmm || 0) < -4;
+                                const qrReserveWidthMm =
+                                  Math.min(Math.max(pageConfig.reportPaymentQrSizeMm || 22, 16), 40) + 16;
+                                const qrInterpPadStyle = qrPulledUpIntoInterp
+                                  ? qrSideForInterp === 'right'
+                                    ? { paddingRight: `${qrReserveWidthMm}mm` }
+                                    : qrSideForInterp === 'left'
+                                    ? { paddingLeft: `${qrReserveWidthMm}mm` }
+                                    : undefined
+                                  : undefined;
+
                                 return (
                                   <tr className="break-inside-avoid">
                                     <td colSpan={4} className="pt-2.5 pb-2 px-0">
-                                      <div className="bg-transparent text-[7.7pt] leading-[1.38] text-[#111827]">
+                                      <div
+                                        className="bg-transparent text-[7.7pt] leading-[1.38] text-[#111827]"
+                                        style={qrInterpPadStyle}
+                                      >
                                         <div className="flex flex-wrap items-center justify-between gap-2 mb-0.5">
                                           <div className="flex flex-wrap items-baseline gap-x-2">
                                             <span className="font-bold text-[7.6pt] text-[#0F172A]">
@@ -4247,10 +4631,30 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                             });
 
                           if (combinedList.length === 0) return null;
+                          const qrSideCombined = pageConfig.reportPaymentQrPosition || 'left';
+                          const qrPulledUpCombined =
+                            Boolean(pageConfig.reportPaymentQrEnabled) &&
+                            !hideReportQrThisReport &&
+                            Boolean(resolvedReportQr.dataUrl) &&
+                            (pageConfig.reportPaymentQrPages === 'every-page' || isLastPage) &&
+                            pageConfig.reportPaymentQrAnchor !== 'below-tests' &&
+                            (pageConfig.reportPaymentQrOffsetYmm || 0) < -4;
+                          const qrReserveCombinedMm =
+                            Math.min(Math.max(pageConfig.reportPaymentQrSizeMm || 22, 16), 40) + 16;
+                          const qrCombinedPadStyle = qrPulledUpCombined
+                            ? qrSideCombined === 'right'
+                              ? { paddingRight: `${qrReserveCombinedMm}mm` }
+                              : qrSideCombined === 'left'
+                              ? { paddingLeft: `${qrReserveCombinedMm}mm` }
+                              : undefined
+                            : undefined;
                           return (
                             <tr className="break-inside-avoid">
                               <td colSpan={4} className="pt-3 pb-1 px-0">
-                                <div className="bg-transparent space-y-2 text-[7.6pt] leading-[1.36] text-[#111827]">
+                                <div
+                                  className="bg-transparent space-y-2 text-[7.6pt] leading-[1.36] text-[#111827]"
+                                  style={qrCombinedPadStyle}
+                                >
                                   <div className="flex items-center justify-between gap-2 font-bold text-[7.5pt] text-[#0F172A] border-b border-slate-300 pb-0.5">
                                     <span>Interpretation &amp; Method</span>
                                     <button
@@ -4352,13 +4756,132 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                   </div>
                 )}
 
+              {/* Shared bottom-anchor wrapper keeps Footer pinned even when auto-shrink hides the QR */}
+              <div className={pageConfig.footerAnchorPosition === 'bottom' ? 'mt-auto flex flex-col' : ''}>
+              {/* Independent Static Report Payment QR — placed ABOVE footer when footer is pinned to bottom */}
+              {(() => {
+                const qrAllowed =
+                  Boolean(pageConfig.reportPaymentQrEnabled) &&
+                  !hideReportQrThisReport &&
+                  Boolean(resolvedReportQr.dataUrl) &&
+                  (pageConfig.reportPaymentQrPages === 'every-page' || isLastPage);
+                const shouldRenderAboveFooter =
+                  qrAllowed &&
+                  pageConfig.reportPaymentQrAnchor !== 'below-tests';
+                if (!shouldRenderAboveFooter) return null;
+
+                const sheetHmm =
+                  pageConfig.pageSize === 'A5'
+                    ? pageConfig.orientation === 'Landscape' ? 148 : 210
+                    : pageConfig.orientation === 'Landscape' ? 210 : 297;
+                const printableHmm = Math.max(
+                  80,
+                  sheetHmm - unifiedLayout.marginTopMm - unifiedLayout.marginBottomMm
+                );
+                const rowEstMm = fontSizeNum * 0.353 * printLineSpacing * 1.45 + 1.8;
+                const estUsedMm =
+                  (isFirstPage
+                    ? (pageConfig.showLabHeader ? 34 : unifiedLayout.headerHeightMm || 28) + 26
+                    : (unifiedLayout.headerHeightMm || 20) + 14) +
+                  Math.max(1, page.testCount || 1) * rowEstMm +
+                  (isLastPage && (patient.clinicalHistory?.trim() || report.overallInterpretation?.trim()) ? 16 : 0) +
+                  34;
+                const remainingMm = Math.max(0, printableHmm - estUsedMm);
+                const minQrMm = 16;
+                const reqMm = Math.min(Math.max(pageConfig.reportPaymentQrSizeMm || 22, minQrMm), 40);
+                const extraTextMm =
+                  ((pageConfig.reportPaymentQrTitle ?? 'Scan & Pay') ? 4 : 0) +
+                  (pageConfig.reportPaymentQrShowPayeeName !== false ? 5.5 : 0) +
+                  (pageConfig.reportPaymentQrShowUpiText !== false && pageConfig.reportPaymentQrUpiId ? 3.5 : 0) +
+                  (pageConfig.reportPaymentQrSubtext ? 3.2 : 0) +
+                  4;
+                const autoShrink = pageConfig.reportPaymentQrAutoShrink !== false;
+                const fitMm = autoShrink
+                  ? Math.min(reqMm, remainingMm - extraTextMm - 2)
+                  : reqMm;
+                if (autoShrink && fitMm < minQrMm) return null;
+                const displayMm = autoShrink ? Math.max(minQrMm, Math.round(fitMm)) : reqMm;
+
+                const alignClass =
+                  pageConfig.reportPaymentQrPosition === 'center'
+                    ? 'justify-center'
+                    : pageConfig.reportPaymentQrPosition === 'right'
+                    ? 'justify-end'
+                    : 'justify-start';
+                const offX = pageConfig.reportPaymentQrOffsetXmm || 0;
+                const offY = pageConfig.reportPaymentQrOffsetYmm || 0;
+                const payeeName = (pageConfig.reportPaymentQrPayeeName || '').trim() || settings.labName;
+
+                return (
+                  <div className={`relative z-20 w-full flex ${alignClass} pt-2 pb-1 break-inside-avoid`}>
+                    <div
+                      className="inline-flex flex-col items-center text-center bg-white relative z-20"
+                      style={{
+                        border: pageConfig.reportPaymentQrShowBorder !== false ? `1px solid ${pal.qrBorder}` : 'none',
+                        borderRadius: '3px',
+                        padding: '3px 5px',
+                        transform: offX || offY ? `translate(${offX}mm, ${offY}mm)` : undefined,
+                      }}
+                    >
+                      {(pageConfig.reportPaymentQrTitle ?? 'Scan & Pay') && (
+                        <div className="font-black uppercase leading-tight" style={{ fontSize: '7.5pt', marginBottom: '1px', color: pal.qrTitle }}>
+                          {pageConfig.reportPaymentQrTitle ?? 'Scan & Pay'}
+                        </div>
+                      )}
+                      <img
+                        src={resolvedReportQr.dataUrl}
+                        alt="Payment QR"
+                        className="block object-contain bg-white"
+                        style={{
+                          width: `${displayMm}mm`,
+                          height: `${displayMm}mm`,
+                          imageRendering: resolvedReportQr.source === 'upi' ? 'pixelated' : 'auto',
+                          filter:
+                            resolvedReportQr.source === 'image' && pageConfig.reportPaymentQrHighContrast !== false
+                              ? 'contrast(1.12)'
+                              : undefined,
+                        }}
+                      />
+                      {pageConfig.reportPaymentQrShowPayeeName !== false && payeeName && (
+                        <div
+                          className="font-bold text-black leading-tight break-words"
+                          style={{ fontSize: '5.6pt', maxWidth: `${Math.max(displayMm + 16, 40)}mm`, marginTop: '1px' }}
+                        >
+                          {payeeName}
+                        </div>
+                      )}
+                      {pageConfig.reportPaymentQrShowUpiText !== false && pageConfig.reportPaymentQrUpiId && (
+                        <div
+                          className="font-mono font-semibold text-black leading-tight break-all"
+                          style={{ fontSize: '5.2pt', maxWidth: `${Math.max(displayMm + 16, 40)}mm` }}
+                        >
+                          {pageConfig.reportPaymentQrUpiId}
+                        </div>
+                      )}
+                      {pageConfig.reportPaymentQrSubtext && (
+                        <div
+                          className="font-medium text-black leading-tight break-words"
+                          style={{ fontSize: '4.9pt', maxWidth: `${Math.max(displayMm + 16, 40)}mm` }}
+                        >
+                          {pageConfig.reportPaymentQrSubtext}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
+
               {/* Footer & Signatories — stays in its original position right below the last test (never shifts Page X of Y!) */}
               <div
                 className={`relative z-10 ${
-                  pageConfig.footerAnchorPosition === 'bottom' ? 'mt-auto pt-3' : 'mt-5 pt-2'
+                  page.isTightened
+                    ? 'mt-2 pt-1'
+                    : pageConfig.footerAnchorPosition === 'bottom'
+                    ? 'pt-3'
+                    : 'mt-5 pt-2'
                 } text-[10pt] text-black break-inside-avoid flex flex-col justify-start`}
                 style={{
-                  minHeight: unifiedLayout.footerHeightMm > 0 ? `${unifiedLayout.footerHeightMm}mm` : undefined,
+                  minHeight: !page.isTightened && unifiedLayout.footerHeightMm > 0 ? `${unifiedLayout.footerHeightMm}mm` : undefined,
                   borderTop: pageConfig.showFooterDivider === false ? 'none' : `2px solid ${pal.accentBorder}`,
                   transform: pageConfig.footerOffsetYmm
                     ? `translateY(${pageConfig.footerOffsetYmm}mm)`
@@ -4379,7 +4902,7 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                           .slice(0, 1)
                           .map((sig) => (
                             <div key={sig.id} className="text-center min-w-[165px]">
-                              <div className="flex items-end justify-center pb-1 font-serif italic text-black text-[10.5pt]" style={{ height: '18mm' }}>
+                              <div className="flex items-end justify-center pb-1 font-serif italic text-black text-[10.5pt]" style={{ height: page.isTightened ? '12mm' : '18mm' }}>
                                 {leaveBlankSignature ? (
                                   <span className="text-[8.5pt] text-[#64748B] print:text-transparent">
                                     Stamp / Signature
@@ -4552,6 +5075,7 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                   </div>
                 )}
               </div>
+              </div>
 
               {/* Independent Static Report Payment QR — moves ONLY the QR (never shifts Page X of Y or footer!) */}
               {(() => {
@@ -4560,7 +5084,10 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                   !hideReportQrThisReport &&
                   Boolean(resolvedReportQr.dataUrl) &&
                   (pageConfig.reportPaymentQrPages === 'every-page' || isLastPage);
-                if (!qrAllowed) return null;
+                const renderedAboveFooter =
+                  qrAllowed &&
+                  pageConfig.reportPaymentQrAnchor !== 'below-tests';
+                if (!qrAllowed || renderedAboveFooter) return null;
 
                 const sheetHmm =
                   pageConfig.pageSize === 'A5'
@@ -4605,19 +5132,36 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                 const offY = pageConfig.reportPaymentQrOffsetYmm || 0;
                 const payeeName = (pageConfig.reportPaymentQrPayeeName || '').trim() || settings.labName;
 
+                // Automatically lift the bottom-pinned QR above any digital letterhead footer banner
+                // OR pre-printed letterhead footer reservation so it never prints over letterhead ink.
+                const hasDigitalFooterBanner =
+                  reportLetterhead?.mode === 'images' && Boolean(reportLetterhead.footerImageDataUrl);
+                const isPreprintedFooter =
+                  reportLetterhead?.mode === 'preprinted' || !pageConfig.showLabHeader;
+                const letterheadFooterClearanceMm = !isBottomPinned
+                  ? 0
+                  : hasDigitalFooterBanner
+                  ? Math.max(0, Math.min(90, reportLetterhead.footerImageHeightMm || unifiedLayout.footerHeightMm)) + 4
+                  : isPreprintedFooter
+                  ? Math.max(0, unifiedLayout.footerHeightMm || 0) + 3
+                  : 0;
+
                 return (
                   <div
-                    className={`relative z-10 w-full flex ${alignClass} ${isBottomPinned ? 'mt-auto pt-2' : 'pt-2'} break-inside-avoid`}
-                    style={{
-                      maxHeight: autoShrink ? `${Math.max(18, Math.round(displayMm + extraTextMm + 4))}mm` : undefined,
-                    }}
+                    className={`relative z-20 w-full flex ${alignClass} ${isBottomPinned ? 'mt-auto pt-2' : 'pt-2'} break-inside-avoid`}
+                    style={
+                      letterheadFooterClearanceMm > 0
+                        ? { paddingBottom: `${letterheadFooterClearanceMm}mm` }
+                        : undefined
+                    }
                   >
                     <div
-                      className="inline-flex flex-col items-center text-center bg-white relative"
+                      className="inline-flex flex-col items-center text-center bg-white relative z-20"
                       style={{
                         border: pageConfig.reportPaymentQrShowBorder !== false ? `1px solid ${pal.qrBorder}` : 'none',
                         borderRadius: '3px',
-                        padding: '3px 5px',
+                        padding: '5px 7px',
+                        backgroundColor: '#FFFFFF',
                         transform: offX || offY ? `translate(${offX}mm, ${offY}mm)` : undefined,
                       }}
                     >
@@ -4642,19 +5186,25 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                       />
                       {pageConfig.reportPaymentQrShowPayeeName !== false && payeeName && (
                         <div
-                          className="font-bold text-black leading-tight whitespace-nowrap"
-                          style={{ fontSize: '5.6pt', maxWidth: `${Math.max(displayMm + 18, 42)}mm`, marginTop: '1px' }}
+                          className="font-bold text-black leading-tight break-words"
+                          style={{ fontSize: '5.6pt', maxWidth: `${Math.max(displayMm + 16, 40)}mm`, marginTop: '1px' }}
                         >
                           {payeeName}
                         </div>
                       )}
                       {pageConfig.reportPaymentQrShowUpiText !== false && pageConfig.reportPaymentQrUpiId && (
-                        <div className="font-mono font-semibold text-black leading-tight whitespace-nowrap" style={{ fontSize: '5.2pt' }}>
+                        <div
+                          className="font-mono font-semibold text-black leading-tight break-all"
+                          style={{ fontSize: '5.2pt', maxWidth: `${Math.max(displayMm + 16, 40)}mm` }}
+                        >
                           {pageConfig.reportPaymentQrUpiId}
                         </div>
                       )}
                       {pageConfig.reportPaymentQrSubtext && (
-                        <div className="font-medium text-black leading-tight whitespace-nowrap" style={{ fontSize: '4.9pt' }}>
+                        <div
+                          className="font-medium text-black leading-tight break-words"
+                          style={{ fontSize: '4.9pt', maxWidth: `${Math.max(displayMm + 16, 40)}mm` }}
+                        >
                           {pageConfig.reportPaymentQrSubtext}
                         </div>
                       )}

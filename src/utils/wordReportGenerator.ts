@@ -29,6 +29,7 @@ import {
   TestParameter,
   TestResultValue,
 } from '../types/pathology';
+import { toEnglishText } from './englishText';
 import { parsePatientAgeYears } from './calculator';
 import { PaginatedReportPage } from './reportPagination';
 import {
@@ -321,10 +322,10 @@ export async function generateWordReportDocx(
   );
   const leftSig =
     activeSigs[0] ||
-    (pageConfig.showTechnician ? { name: technicianName, designation: 'Lab Technologist', qualification: '' } : null);
+    (pageConfig.showTechnician ? { name: toEnglishText(technicianName, technicianName), designation: 'Lab Technologist', qualification: '' } : null);
   const rightSig =
     activeSigs[1] ||
-    (pageConfig.showPathologist ? { name: pathologistName, designation: pathologistDegree, qualification: '' } : null);
+    (pageConfig.showPathologist ? { name: toEnglishText(pathologistName, pathologistName), designation: pathologistDegree, qualification: '' } : null);
 
   const barcodeCfg = getStoredBarcodeConfig();
   const bc = resolveBarcodeValue(
@@ -448,7 +449,7 @@ export async function generateWordReportDocx(
           alignment: AlignmentType.LEFT,
           spacing: { after: 40, line: lineSpacingDocx },
           children: [
-            makeRun(String(settings.labName || 'PATHOLOGY LABORATORY').toUpperCase(), {
+            makeRun(String(toEnglishText(settings.labName, settings.labName) || 'PATHOLOGY LABORATORY').toUpperCase(), {
               bold: true,
               size: halfPt + 8,
               color: hColor(pal.headerTitle),
@@ -460,7 +461,7 @@ export async function generateWordReportDocx(
         children.push(
           new Paragraph({
             spacing: { after: 30 },
-            children: [makeRun(settings.tagline, { bold: true, size: halfPt - 1, color: hColor(pal.headerSub) })],
+            children: [makeRun(toEnglishText(settings.tagline, settings.tagline), { bold: true, size: halfPt - 1, color: hColor(pal.headerSub) })],
           })
         );
       }
@@ -468,7 +469,7 @@ export async function generateWordReportDocx(
         new Paragraph({
           spacing: { after: 30 },
           children: [
-            makeRun(`${settings.address || ''} • Contact: ${settings.phone || ''}`, {
+            makeRun(`${toEnglishText(settings.address, settings.address || '')} • Contact: ${settings.phone || ''}`, {
               size: halfPt - 2,
               color: hColor(pal.headerSub),
             }),
@@ -555,7 +556,7 @@ export async function generateWordReportDocx(
                     children: [
                       makeRun('Ref. Doctor: ', { bold: false, color: '000000' }),
                       makeRun(
-                        capitalizeProperly((patient.referringDoctor || 'Self').replace('/ स्वतः', '').trim() || 'Self'),
+                        capitalizeProperly(toEnglishText(patient.referringDoctor || 'Self', 'Self') || 'Self'),
                         { bold: true, color: '000000' }
                       ),
                     ],
@@ -1468,7 +1469,7 @@ export async function generateWordBillDocx(params: {
   const pidDisplay = invoice.patientId || patient.patientId || '1';
   const showDoctor = billPageSetup?.showDoctorName !== false && !invoice.hideDoctorOnBill;
   const refDoctorText = capitalizeProperly(
-    (invoice.doctorName || patient.referringDoctor || 'Self').replace('/ स्वतः', '').trim() || 'Self'
+    toEnglishText(invoice.doctorName || patient.referringDoctor || 'Self', 'Self') || 'Self'
   );
   const ageGenderText =
     ageSexOverride ||

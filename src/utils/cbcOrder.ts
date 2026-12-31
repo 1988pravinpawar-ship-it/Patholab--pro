@@ -138,6 +138,17 @@ export function getHematologySubSectionHeading(
     return 'BILIRUBIN';
   }
 
+  // Stool Examination structured sub-headings
+  if (idLowerCheck.startsWith('stool-macro-')) return 'MACROSCOPIC EXAMINATION';
+  if (idLowerCheck.startsWith('stool-chem-')) return 'CHEMICAL EXAMINATION';
+  if (idLowerCheck.startsWith('stool-micro-')) return 'MICROSCOPIC EXAMINATION';
+
+  // Semen Analysis structured sub-headings
+  if (idLowerCheck.startsWith('semen-gen-')) return 'GENERAL EXAMINATION';
+  if (idLowerCheck.startsWith('semen-chem-')) return 'CHEMICAL EXAMINATION';
+  if (idLowerCheck.startsWith('semen-micro-')) return 'MICROSCOPIC EXAMINATION';
+  if (idLowerCheck.startsWith('semen-other-')) return 'OTHER CONSTITUENTS';
+
   const catLower = String(category || '').toLowerCase();
   if (
     !catLower.includes('cbc') &&
