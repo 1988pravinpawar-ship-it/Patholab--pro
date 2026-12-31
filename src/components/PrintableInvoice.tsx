@@ -1621,6 +1621,11 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
                 setShowAddPaymentModal(true);
               }}
               className="pl-btn-tactile pl-toolbar-btn bg-[#166534] hover:bg-emerald-800 text-white border border-[#14532D]"
+              title={
+                isMr
+                  ? 'रुग्णाकडून मिळालेले बाकी पैसे जमा करा आणि नवीन पावती तयार करा'
+                  : 'Collect remaining balance payment and generate a receipt'
+              }
             >
               <Plus className="w-4 h-4" />
               <span>{isMr ? '+ हप्ता जमा' : '+ Payment'}</span>
@@ -1634,7 +1639,11 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
                 type="button"
                 onClick={() => setShowBadDebtModal(true)}
                 className="pl-btn-tactile pl-toolbar-btn bg-[#1D4ED8] hover:bg-[#1E40AF] text-white border border-[#1E3A8A]"
-                title={isMr ? 'मालकाच्या मंजुरीने बुडीत बाकी नोंदवा' : 'Bad Debt Write-off'}
+                title={
+                  isMr
+                    ? 'पैसे कधीच मिळणार नसतील तरच मालकाच्या मंजुरीने बुडीत बाकी नोंदवा'
+                    : 'Write off unrecoverable balance as approved bad debt loss'
+                }
               >
                 <AlertTriangle className="w-4 h-4" />
                 <span>{isMr ? 'बुडीत बाकी' : 'Bad Debt'}</span>
@@ -1662,6 +1671,11 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
                 setShowCancelModal(true);
               }}
               className="pl-btn-tactile pl-toolbar-btn bg-[#FEE2E2] hover:bg-red-200 text-[#991B1B] border border-red-500"
+              title={
+                isMr
+                  ? 'हे बिल रद्द करा किंवा रुग्णाचे पैसे परत केल्याची नोंद करा'
+                  : 'Cancel this bill or record a patient refund'
+              }
             >
               <Ban className="w-4 h-4" />
               <span>{isMr ? 'रद्द / रिफंड' : 'Cancel / Refund'}</span>
@@ -1674,8 +1688,8 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
             className="pl-btn-tactile pl-toolbar-btn bg-[#FEF3C7] hover:bg-amber-200 text-[#78350F] border border-[#B45309]"
             title={
               isMr
-                ? 'अडकलेली प्रिंट स्थिती रिसेट करा'
-                : 'Reset Stuck Print / Clear Windows Queue'
+                ? 'प्रिंटर किंवा प्रिंट काम अडकल्यास ते रिसेट करा'
+                : 'Reset stuck print job or clear Windows print queue'
             }
           >
             <RotateCcw className="w-4 h-4" />
@@ -1708,12 +1722,17 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
             type="button"
             onClick={activeReceiptToPrint ? handleTriggerReceiptDuplicatePrint : handlePrint}
             className="pl-btn-tactile pl-toolbar-btn bg-[#0F766E] hover:bg-[#115E59] text-white border border-[#0A4F49]"
+            title={
+              isMr
+                ? 'सध्याचे बिल किंवा पावती प्रिंटरवर प्रिंट करा'
+                : 'Print the current bill or payment receipt'
+            }
           >
             <Printer className="w-4 h-4" />
             <span>
               {activeReceiptToPrint
                 ? isMr
-                  ? 'पावती प्रिंट करा (Receipt)'
+                  ? 'पावती प्रिंट करा'
                   : 'Print Receipt'
                 : activeRefundToPrint
                 ? isMr
@@ -2831,7 +2850,7 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
           >
             <div className="bg-[#17324D] text-white p-4 flex items-center justify-between">
               <h3 className="font-bold text-lg">
-                {isMr ? 'बाकी पैसे माफ / नुकसान नोंद (Bad Debt)' : 'Bad Debt Write-Off (Owner Approval)'}
+                {isMr ? 'बाकी पैसे माफ / नुकसान नोंद' : 'Bad Debt Write-Off (Owner Approval)'}
               </h3>
               <button
                 type="button"
@@ -2845,7 +2864,7 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
             <div className="p-5 space-y-4">
               <div className="p-3 bg-amber-50 border border-amber-300 rounded-xl text-xs sm:text-sm font-semibold text-[#78350F] leading-snug">
                 {isMr
-                  ? 'पेशंटचे बाकी पैसे कधीच मिळणार नसतील (नुकसान / माफ करायचे असतील) तरच येथे नोंद करा. पैसे नंतर मिळणार असतील तर Cancel दाबा आणि पैसे आल्यावर ₹ Pay मधून जमा करा.'
+                  ? 'पेशंटचे बाकी पैसे कधीच मिळणार नसतील (नुकसान / माफ करायचे असतील) तरच येथे नोंद करा. पैसे नंतर मिळणार असतील तर रद्द करा दाबा आणि पैसे आल्यावर हप्ता जमा मधून नोंदवा.'
                   : 'Use only if this unpaid balance will never be recovered (approved loss). If the patient will pay later, click Cancel and collect payment via Pay.'}
               </div>
               <div className="p-3 bg-[#EFF6FF] border border-blue-300 rounded-xl font-bold text-[#1D4ED8] text-base">
@@ -2891,7 +2910,7 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
                   onClick={() => setShowBadDebtModal(false)}
                   className="min-h-[44px] px-4 py-2 bg-[#F3F6F8] border border-[#CBD5E1] rounded-xl text-sm sm:text-base font-bold cursor-pointer"
                 >
-                  {isMr ? 'रद्द करा (Cancel)' : 'Cancel'}
+                  {isMr ? 'रद्द करा' : 'Cancel'}
                 </button>
                 <button
                   type="submit"

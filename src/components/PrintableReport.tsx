@@ -1740,7 +1740,7 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
               type="button"
               onClick={handlePrepareWhatsAppReport}
               className="pl-btn-tactile pl-toolbar-btn bg-[#166534] hover:bg-emerald-800 text-white border border-[#14532D]"
-              title={isMr ? 'WhatsApp वर संपूर्ण रिपोर्ट पाठवा (Text / PDF)' : 'Share Full Report on WhatsApp'}
+              title={isMr ? 'WhatsApp वर संपूर्ण रिपोर्ट पाठवा' : 'Share full report on WhatsApp'}
             >
               <MessageCircle className="w-4 h-4" />
               <span>WhatsApp</span>
@@ -1749,18 +1749,17 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
             <select
               value={reportStatus}
               onChange={(e) => handleStatusChange(e.target.value as any)}
+              title={isMr ? 'रिपोर्टची सध्याची स्थिती बदला' : 'Change current report status'}
               className="min-h-[36px] px-2.5 py-1 bg-white border border-[#64748B] rounded-lg text-xs sm:text-sm font-extrabold text-[#152230] cursor-pointer"
             >
-              <option value="Result Pending">Result Pending</option>
-              <option value="Draft">Draft</option>
-              <option value="Verification Pending">Verification Pending</option>
-              <option value="Recheck Required">
-                {isMr ? 'Recheck Required (पुन्हा तपासा)' : 'Recheck Required'}
-              </option>
-              <option value="Approved">{isMr ? 'Approved (मंजूर)' : 'Approved'}</option>
-              <option value="Printed">Printed</option>
-              <option value="Delivered">Delivered</option>
-              <option value="Cancelled">{isMr ? 'Cancelled (रद्द)' : 'Cancelled'}</option>
+              <option value="Result Pending">{isMr ? 'निकाल बाकी' : 'Result Pending'}</option>
+              <option value="Draft">{isMr ? 'मसुदा' : 'Draft'}</option>
+              <option value="Verification Pending">{isMr ? 'तपासणी बाकी' : 'Verification Pending'}</option>
+              <option value="Recheck Required">{isMr ? 'पुन्हा तपासा' : 'Recheck Required'}</option>
+              <option value="Approved">{isMr ? 'मंजूर' : 'Approved'}</option>
+              <option value="Printed">{isMr ? 'प्रिंट झाले' : 'Printed'}</option>
+              <option value="Delivered">{isMr ? 'दिला आहे' : 'Delivered'}</option>
+              <option value="Cancelled">{isMr ? 'रद्द' : 'Cancelled'}</option>
             </select>
 
             <button
@@ -1786,7 +1785,7 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
               <QrCode className={`w-4 h-4 ${pageConfig.reportPaymentQrEnabled && !hideReportQrThisReport ? 'text-amber-200' : 'text-[#B45309]'}`} />
               <span>
                 {isMr ? 'पेमेंट QR सेटिंग्ज' : 'Payment QR'}
-                {pageConfig.reportPaymentQrEnabled && !hideReportQrThisReport ? ' • ON' : ''}
+                {pageConfig.reportPaymentQrEnabled && !hideReportQrThisReport ? (isMr ? ' • चालू' : ' • ON') : ''}
               </span>
             </button>
 
@@ -1848,27 +1847,44 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
               }`}
               title={
                 isMr
-                  ? 'दुसरी प्रत / DUPLICATE COPY लेबल सुरू/बंद करा'
-                  : 'Toggle DUPLICATE COPY badge'
+                  ? 'रिपोर्टवर दुसरी प्रत हे लेबल सुरू किंवा बंद करा'
+                  : 'Toggle DUPLICATE COPY badge on the report'
               }
             >
-              <span>{isDuplicateCopy ? '✓ DUPLICATE COPY' : '+ DUPLICATE'}</span>
+              <span>
+                {isMr
+                  ? isDuplicateCopy
+                    ? '✓ दुसरी प्रत'
+                    : '+ दुसरी प्रत'
+                  : isDuplicateCopy
+                  ? '✓ DUPLICATE COPY'
+                  : '+ DUPLICATE'}
+              </span>
             </button>
 
             <button
               type="button"
               onClick={() => setShowRevisionModal(true)}
               className="pl-btn-tactile pl-toolbar-btn bg-white hover:bg-[#EFF6FF] text-[#1D4ED8] border border-[#1D4ED8]"
+              title={
+                isMr
+                  ? 'या रिपोर्टमध्ये दुरुस्तीची नोंद करा आणि कारण लिहा'
+                  : 'Create a tracked revision of this report with a reason'
+              }
             >
               <Edit3 className="w-4 h-4" />
-              <span>{isMr ? 'दुरुस्ती (Revise)' : 'Revise'}</span>
+              <span>{isMr ? 'दुरुस्ती' : 'Revise'}</span>
             </button>
 
             <button
               type="button"
               onClick={handleResetPrintState}
               className="pl-btn-tactile pl-toolbar-btn bg-[#FEF3C7] hover:bg-amber-200 text-[#78350F] border border-[#B45309]"
-              title={isMr ? 'अडकलेली प्रिंट जॉब रिसेट करा' : 'Reset Stuck Print / Clear Windows Queue'}
+              title={
+                isMr
+                  ? 'प्रिंटर किंवा प्रिंट काम अडकल्यास ते रिसेट करा'
+                  : 'Reset stuck print job or clear Windows print queue'
+              }
             >
               <RotateCcw className="w-4 h-4" />
               <span>{isMr ? 'प्रिंट रिसेट' : 'Reset Print'}</span>

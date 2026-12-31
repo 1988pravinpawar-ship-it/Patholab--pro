@@ -53,7 +53,7 @@ const LAB_PROFILES: LabProfileMeta[] = [
     id: 'bilirubin',
     shortLabel: 'Bilirubin',
     titleEn: 'Bilirubin Profile',
-    titleMr: 'बिलिरुबिन प्रोफाइल (Bilirubin)',
+    titleMr: 'बिलिरुबिन प्रोफाइल',
     summaryEn: 'Total & Direct → Indirect Bilirubin',
     summaryMr: 'Total आणि Direct टाका → Indirect आपोआप निघेल',
     routine: true,
@@ -93,7 +93,7 @@ const LAB_PROFILES: LabProfileMeta[] = [
     id: 'lipid',
     shortLabel: 'Lipid',
     titleEn: 'Lipid Profile (Friedewald)',
-    titleMr: 'लिपिड प्रोफाइल (Lipid)',
+    titleMr: 'लिपिड प्रोफाइल',
     summaryEn: 'Chol, TG, HDL → LDL, VLDL, Non-HDL & Ratios',
     summaryMr: 'Chol, TG, HDL टाका → LDL, VLDL, Non-HDL व रेशो निघतील',
     routine: true,
@@ -153,7 +153,7 @@ const LAB_PROFILES: LabProfileMeta[] = [
     id: 'iron',
     shortLabel: 'Iron / TIBC',
     titleEn: 'Iron Studies (TSAT %)',
-    titleMr: 'आयर्न प्रोफाइल (Iron / TIBC)',
+    titleMr: 'आयर्न प्रोफाइल',
     summaryEn: 'Iron, TIBC, UIBC → TSAT %, Transferrin',
     summaryMr: 'Iron व TIBC/UIBC टाका → TSAT % व Transferrin निघेल',
     routine: true,
@@ -1328,6 +1328,7 @@ export const CalculatorPanel: React.FC<CalculatorPanelProps> = ({ language }) =>
           role="tab"
           aria-selected={mode === 'regular'}
           onClick={() => setMode('regular')}
+          title={isMr ? 'बेरीज, वजाबाकी, गुणाकार, भागाकारासाठी साधे कॅल्क्युलेटर' : 'Open standard calculator for everyday arithmetic'}
           className={`pl-btn-tactile min-h-[42px] px-2 py-1.5 rounded-lg text-xs sm:text-sm font-extrabold flex items-center justify-center gap-1.5 border cursor-pointer ${
             mode === 'regular'
               ? 'bg-[#0F766E] text-white border-[#0A4F49]'
@@ -1335,7 +1336,7 @@ export const CalculatorPanel: React.FC<CalculatorPanelProps> = ({ language }) =>
           }`}
         >
           <Calculator className="w-4 h-4 shrink-0" />
-          <span className="truncate">{isMr ? 'साधे (Casio)' : 'Regular (Casio)'}</span>
+          <span className="truncate">{isMr ? 'साधे कॅल्क्युलेटर' : 'Regular Calculator'}</span>
         </button>
 
         <button
@@ -1343,6 +1344,7 @@ export const CalculatorPanel: React.FC<CalculatorPanelProps> = ({ language }) =>
           role="tab"
           aria-selected={mode === 'lab'}
           onClick={() => setMode('lab')}
+          title={isMr ? 'लॅब चाचण्यांसाठी ऑटोमॅटिक सूत्र कॅल्क्युलेटर उघडा' : 'Open profile-based laboratory formula calculator'}
           className={`pl-btn-tactile min-h-[42px] px-2 py-1.5 rounded-lg text-xs sm:text-sm font-extrabold flex items-center justify-center gap-1.5 border cursor-pointer ${
             mode === 'lab'
               ? 'bg-[#1D4ED8] text-white border-[#1E3A8A]'
@@ -1350,7 +1352,7 @@ export const CalculatorPanel: React.FC<CalculatorPanelProps> = ({ language }) =>
           }`}
         >
           <FlaskConical className="w-4 h-4 shrink-0" />
-          <span className="truncate">{isMr ? 'लॅब कॅल्क्युलेशन' : 'Lab Formulas'}</span>
+          <span className="truncate">{isMr ? 'लॅब सूत्रे' : 'Lab Formulas'}</span>
         </button>
       </div>
 
@@ -1532,11 +1534,20 @@ export const CalculatorPanel: React.FC<CalculatorPanelProps> = ({ language }) =>
                   type="button"
                   tabIndex={-1}
                   onClick={() => setShowAllProfiles((prev) => !prev)}
+                  title={
+                    showAllProfiles
+                      ? isMr
+                        ? 'फक्त नेहमी लागणारे १२ प्रोफाइल दाखवा'
+                        : 'Show only the 12 routine lab profiles'
+                      : isMr
+                      ? 'सर्व लॅब सूत्र प्रोफाइल दाखवा'
+                      : 'Show all available lab formula profiles'
+                  }
                   className="min-h-[32px] px-2.5 py-1 rounded-lg text-[11px] font-extrabold border border-dashed border-[#0F766E] text-[#0F766E] bg-[#F0FDFA] hover:bg-[#CCFBF1] cursor-pointer"
                 >
                   {showAllProfiles
                     ? isMr
-                      ? 'फक्त रुटीन दाखवा'
+                      ? 'फक्त नेहमीचे दाखवा'
                       : 'Routine Only'
                     : isMr
                       ? `+ सर्व (${LAB_PROFILES.length})`
@@ -1567,6 +1578,7 @@ export const CalculatorPanel: React.FC<CalculatorPanelProps> = ({ language }) =>
               <button
                 type="button"
                 onClick={clearSelectedProfile}
+                title={isMr ? 'या प्रोफाइलमधील भरलेले सर्व आकडे साफ करा' : 'Clear all entered values in this profile'}
                 className="shrink-0 px-2 py-1 rounded-lg bg-white hover:bg-rose-50 border border-[#94A3B8] hover:border-rose-300 text-[11px] font-extrabold text-[#334155] hover:text-[#991B1B] flex items-center gap-1 cursor-pointer"
               >
                 <RotateCcw className="w-3 h-3" />

@@ -3296,6 +3296,11 @@ export default function App() {
                   setWorkflowStage(1);
                   setCurrentStep(1);
                 }}
+                title={
+                  isMr
+                    ? 'रुग्णाची माहिती, चाचण्या निवडणे आणि बिलिंग विभाग उघडा'
+                    : 'Open patient entry, test selection, and billing screen'
+                }
                 className={`min-h-[36px] md:min-h-[32px] md:flex-1 flex items-center justify-between gap-1 px-2 sm:px-2.5 py-1 rounded-lg text-[11px] sm:text-xs font-extrabold transition cursor-pointer min-w-0 ${
                   !isResultsView
                     ? 'bg-[#0F766E] text-white shadow-xs'
@@ -3325,6 +3330,11 @@ export default function App() {
                   setWorkflowStage(3);
                   setCurrentStep(5);
                 }}
+                title={
+                  isMr
+                    ? 'चाचण्यांचे निकाल भरण्यासाठी आणि रिपोर्ट पाहण्यासाठी क्लिक करा'
+                    : 'Open test results entry and report preview'
+                }
                 className={`min-h-[36px] md:min-h-[32px] md:flex-1 flex items-center justify-between gap-1 px-2 sm:px-2.5 py-1 rounded-lg text-[11px] sm:text-xs font-extrabold transition cursor-pointer min-w-0 ${
                   isResultsView
                     ? 'bg-[#0F766E] text-white shadow-xs'
@@ -3348,7 +3358,11 @@ export default function App() {
                 type="button"
                 onClick={handleStartNewPatientScreen}
                 className="pl-btn-tactile min-h-[36px] md:min-h-[34px] flex items-center justify-center gap-1.5 px-2 sm:px-3 py-1 bg-white hover:bg-[#F1F5F9] text-[#152230] border border-[#64748B] rounded-lg text-[11px] sm:text-xs font-extrabold cursor-pointer whitespace-nowrap"
-                title="F3"
+                title={
+                  isMr
+                    ? 'नवीन रुग्णाची नोंदणी सुरू करा (F3)'
+                    : 'Start a new patient registration (F3)'
+                }
               >
                 <UserPlus className="w-3.5 h-3.5 text-[#0F766E] shrink-0" />
                 <span className="truncate">{isMr ? 'नवीन' : 'New'}</span>
@@ -3358,7 +3372,11 @@ export default function App() {
                 type="button"
                 onClick={() => handleSaveReport()}
                 className="pl-btn-tactile min-h-[36px] md:min-h-[34px] flex items-center justify-center gap-1.5 px-2 sm:px-3 py-1 bg-[#0F766E] hover:bg-[#115E59] text-white border border-[#0A4F49] rounded-lg text-[11px] sm:text-xs font-extrabold cursor-pointer whitespace-nowrap"
-                title="F2"
+                title={
+                  isMr
+                    ? 'सध्याची रुग्णाची माहिती व निकाल सेव्ह करा (F2)'
+                    : 'Save current patient details and test results (F2)'
+                }
               >
                 <Save className="w-3.5 h-3.5 shrink-0" />
                 <span className="truncate">{isMr ? 'सेव्ह' : 'Save'}</span>
@@ -3368,7 +3386,11 @@ export default function App() {
                 type="button"
                 onClick={handleOpenPrintInvoice}
                 className="pl-btn-tactile min-h-[36px] md:min-h-[34px] flex items-center justify-center gap-1.5 px-2 sm:px-3 py-1 bg-[#1D4ED8] hover:bg-[#1E40AF] text-white border border-[#1E3A8A] rounded-lg text-[11px] sm:text-xs font-extrabold cursor-pointer whitespace-nowrap"
-                title="F10"
+                title={
+                  isMr
+                    ? 'बिल / पावती प्रिव्ह्यू व प्रिंट स्क्रीन उघडा (F10)'
+                    : 'Open bill and receipt preview screen (F10)'
+                }
               >
                 <Receipt className="w-3.5 h-3.5 shrink-0" />
                 <span className="truncate">{isMr ? 'पावती' : 'Bill'}</span>
@@ -3403,7 +3425,11 @@ export default function App() {
                 type="button"
                 onClick={handleOpenPrintReport}
                 className="pl-btn-tactile min-h-[36px] md:min-h-[34px] flex items-center justify-center gap-1.5 px-2 sm:px-3 py-1 bg-[#334155] hover:bg-[#1E293B] text-white border border-[#0F172A] rounded-lg text-[11px] sm:text-xs font-extrabold cursor-pointer whitespace-nowrap"
-                title="F9"
+                title={
+                  isMr
+                    ? 'अंतिम रिपोर्ट प्रिव्ह्यू आणि प्रिंट स्क्रीन उघडा (F9)'
+                    : 'Open final report preview and print screen (F9)'
+                }
               >
                 <Printer className="w-3.5 h-3.5 shrink-0" />
                 <span className="truncate">{isMr ? 'प्रिंट' : 'Print'}</span>
@@ -3458,7 +3484,7 @@ export default function App() {
                   <div className="bg-white rounded-xl border border-[#D4DEE6] p-2 space-y-1 shadow-2xs">
                     <div className="flex items-center justify-between gap-2 border-b border-[#E9EEF2] pb-1">
                       <span className="text-xs font-extrabold text-[#17324D]">
-                        {isMr ? 'आजचे अलीकडील रुग्ण (Today)' : "Today's Recent Patients"}
+                        {isMr ? 'आजचे अलीकडील रुग्ण' : "Today's Recent Patients"}
                       </span>
                       <button
                         type="button"

@@ -819,14 +819,14 @@ export const PatientForm: React.FC<PatientFormProps> = ({
                       {isOverrideOn
                         ? hasRealDoc
                           ? isMr
-                            ? 'कमिशन बंद (ON)'
-                            : 'No Comm. (ON)'
+                            ? 'कमिशन बंद'
+                            : 'No Comm. ON'
                           : compactProMode
                             ? isMr
-                              ? 'स्वतः ON'
+                              ? 'स्वतः चालू'
                               : 'Self ON'
                             : isMr
-                              ? 'स्वतः चालू (ON)'
+                              ? 'स्वतः चालू'
                               : 'Self ON'
                         : isZeroCommActive
                           ? compactProMode
@@ -834,14 +834,14 @@ export const PatientForm: React.FC<PatientFormProps> = ({
                               ? 'स्वतः'
                               : 'Self'
                             : isMr
-                              ? 'स्वतः (Self)'
+                              ? 'स्वतः'
                               : 'Self Patient'
                           : compactProMode
                             ? isMr
                               ? '+ स्वतः'
                               : '+ Self'
                             : isMr
-                              ? '+ स्वतः (Self)'
+                              ? '+ स्वतः'
                               : '+ Self Patient'}
                     </span>
                     <span
@@ -2142,6 +2142,19 @@ export const PatientForm: React.FC<PatientFormProps> = ({
                           type="button"
                           tabIndex={-1}
                           onClick={() => setSelectionCatalogFilter(tab.id)}
+                          title={
+                            tab.id === 'all'
+                              ? isMr
+                                ? 'सर्व पॅकेजेस आणि चाचण्या दाखवा'
+                                : 'Show all packages and individual tests'
+                              : tab.id === 'packages'
+                              ? isMr
+                                ? 'फक्त चाचणी पॅकेजेस दाखवा'
+                                : 'Show test packages only'
+                              : isMr
+                              ? 'फक्त स्वतंत्र चाचण्या दाखवा'
+                              : 'Show individual tests only'
+                          }
                           className={`px-1.5 py-0.5 rounded text-[11px] font-bold transition cursor-pointer whitespace-nowrap shrink-0 ${
                             selectionCatalogFilter === tab.id
                               ? 'bg-[#17324D] text-white shadow-2xs'
@@ -2192,6 +2205,11 @@ export const PatientForm: React.FC<PatientFormProps> = ({
                         setActiveTestMatchIdx(0);
                       }}
                       onFocus={() => setShowTestQuickDropdown(true)}
+                      title={
+                        isMr
+                          ? 'कोणत्याही चाचणीचे किंवा पॅकेजचे नाव शोधून पटकन जोडा (F6)'
+                          : 'Search any test or package by name to add quickly (F6)'
+                      }
                       onKeyDown={(e) => {
                         if (quickSearchMatches.length > 0 && showTestQuickDropdown) {
                           if (e.key === 'ArrowDown') {

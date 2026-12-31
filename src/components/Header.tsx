@@ -817,7 +817,7 @@ export const Header: React.FC<HeaderProps> = ({
                   {/* Quick Secondary Tools Grid */}
                   <div className="space-y-1.5 pb-3 border-b border-white/15">
                     <div className="text-[11px] font-bold uppercase tracking-wider text-teal-200">
-                      {isMr ? 'जलद टूल्स (एकत्रित)' : 'Quick Tools'}
+                      {isMr ? 'जलद साधने' : 'Quick Tools'}
                     </div>
                     <div className="grid grid-cols-2 gap-2">
                       <button
@@ -826,10 +826,11 @@ export const Header: React.FC<HeaderProps> = ({
                           setShowDisplayMenu(false);
                           setShowEditLabModal(true);
                         }}
+                        title={isMr ? 'लॅबचे नाव, पत्ता, फोन आणि डॉक्टर माहिती बदला' : 'Edit lab name, address, phone, and doctor info'}
                         className="min-h-[36px] flex items-center gap-1.5 px-2.5 py-1.5 bg-[#1E3F60] hover:bg-[#264F77] rounded-xl text-xs font-bold border border-[#35618C] cursor-pointer"
                       >
                         <Edit3 className="w-3.5 h-3.5 text-teal-300 shrink-0" />
-                        <span className="truncate">{isMr ? 'लॅब नाव बदला' : 'Edit Lab Info'}</span>
+                        <span className="truncate">{isMr ? 'लॅब माहिती बदला' : 'Edit Lab Info'}</span>
                       </button>
 
                       {onOpenBarcodeStudio && (
@@ -839,6 +840,7 @@ export const Header: React.FC<HeaderProps> = ({
                             setShowDisplayMenu(false);
                             onOpenBarcodeStudio();
                           }}
+                          title={isMr ? 'सॅम्पल ट्यूबसाठी बारकोड स्टिकर्स तयार व प्रिंट करा' : 'Generate and print barcode labels for sample tubes'}
                           className="min-h-[36px] flex items-center gap-1.5 px-2.5 py-1.5 bg-[#1E3F60] hover:bg-[#264F77] rounded-xl text-xs font-bold border border-[#35618C] cursor-pointer"
                         >
                           <ScanLine className="w-3.5 h-3.5 text-sky-300 shrink-0" />
@@ -848,7 +850,7 @@ export const Header: React.FC<HeaderProps> = ({
 
                       <UserGuideModal
                         language={language}
-                        triggerLabel={isMr ? 'यूझर गाईड' : 'User Guide'}
+                        triggerLabel={isMr ? 'वापरकर्ता मार्गदर्शिका' : 'User Guide'}
                         triggerClassName="min-h-[36px] flex items-center gap-1.5 px-2.5 py-1.5 bg-[#1E3F60] hover:bg-[#264F77] rounded-xl text-xs font-bold border border-[#35618C] cursor-pointer text-white w-full"
                       />
 
@@ -858,10 +860,11 @@ export const Header: React.FC<HeaderProps> = ({
                           setShowDisplayMenu(false);
                           exportFullBackup();
                         }}
+                        title={isMr ? 'सर्व रुग्ण, बिल व रिपोर्ट्सचा सुरक्षित बॅकअप डाउनलोड करा' : 'Download a full backup file of all lab data'}
                         className="min-h-[36px] flex items-center gap-1.5 px-2.5 py-1.5 bg-[#1E3F60] hover:bg-[#264F77] rounded-xl text-xs font-bold border border-[#35618C] cursor-pointer"
                       >
                         <Save className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
-                        <span className="truncate">{isMr ? 'JSON बॅकअप' : 'JSON Backup'}</span>
+                        <span className="truncate">{isMr ? 'डेटा बॅकअप' : 'JSON Backup'}</span>
                       </button>
 
                       {onToggleDesktopView && (
@@ -871,12 +874,13 @@ export const Header: React.FC<HeaderProps> = ({
                             onToggleDesktopView();
                             setShowDisplayMenu(false);
                           }}
+                          title={isMr ? 'संगणक किंवा मोबाईल स्क्रीनप्रमाणे मांडणी बदला' : 'Toggle desktop or compact screen layout'}
                           className={`min-h-[36px] flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-bold border cursor-pointer ${
                             isDesktopView ? 'bg-[#0F766E] border-teal-300' : 'bg-[#1E3F60] border-[#35618C]'
                           }`}
                         >
                           <MonitorDown className="w-3.5 h-3.5 shrink-0" />
-                          <span className="truncate">{isMr ? 'डेस्कटॉप व्ह्यू' : 'Desktop View'}</span>
+                          <span className="truncate">{isMr ? 'संगणक दृश्य' : 'Desktop View'}</span>
                         </button>
                       )}
 
@@ -886,10 +890,19 @@ export const Header: React.FC<HeaderProps> = ({
                           toggleFullscreen();
                           setShowDisplayMenu(false);
                         }}
+                        title={isMr ? 'सॉफ्टवेअर पूर्ण स्क्रीनवर उघडा किंवा बंद करा' : 'Toggle fullscreen mode'}
                         className="min-h-[36px] flex items-center gap-1.5 px-2.5 py-1.5 bg-[#1E3F60] hover:bg-[#264F77] rounded-xl text-xs font-bold border border-[#35618C] cursor-pointer"
                       >
                         {isFullscreen ? <Minimize2 className="w-3.5 h-3.5 shrink-0" /> : <Maximize2 className="w-3.5 h-3.5 shrink-0" />}
-                        <span className="truncate">{isFullscreen ? 'Exit Full' : 'Fullscreen'}</span>
+                        <span className="truncate">
+                          {isFullscreen
+                            ? isMr
+                              ? 'लहान स्क्रीन'
+                              : 'Exit Full'
+                            : isMr
+                            ? 'पूर्ण स्क्रीन'
+                            : 'Fullscreen'}
+                        </span>
                       </button>
                     </div>
                   </div>
@@ -913,13 +926,13 @@ export const Header: React.FC<HeaderProps> = ({
                       className="text-xs px-2 py-0.5 rounded bg-[#102438] hover:bg-white/15 text-teal-200 font-bold flex items-center gap-1 cursor-pointer"
                     >
                       <RotateCcw className="w-3 h-3" />
-                      <span>Reset</span>
+                      <span>{isMr ? 'मूळ आकार' : 'Reset'}</span>
                     </button>
                   </div>
 
                   <div className="space-y-1">
                     <div className="flex items-center justify-between text-xs font-bold">
-                      <span>{isMr ? 'स्क्रीन साईज / झूम (65%–135%):' : 'Screen Size / Zoom:'}</span>
+                      <span>{isMr ? 'स्क्रीन आकार / झूम:' : 'Screen Size / Zoom:'}</span>
                       <span className="font-mono text-teal-300">{zoomPct}%</span>
                     </div>
                     <div className="flex items-center gap-2">
@@ -951,7 +964,7 @@ export const Header: React.FC<HeaderProps> = ({
 
                   <div className="space-y-1">
                     <div className="flex items-center justify-between text-xs font-bold">
-                      <span>{isMr ? 'अक्षरांची साईज (12–22px):' : 'Text Font Size (px):'}</span>
+                      <span>{isMr ? 'अक्षरांचा आकार:' : 'Text Font Size (px):'}</span>
                       <span className="font-mono text-teal-300">{fontSizePx}px</span>
                     </div>
                     <div className="flex items-center gap-2">
@@ -983,7 +996,7 @@ export const Header: React.FC<HeaderProps> = ({
 
                   <div className="space-y-1">
                     <div className="flex items-center justify-between text-xs font-bold">
-                      <span>{isMr ? 'ओळींमधील अंतर (Line Space):' : 'Line Spacing:'}</span>
+                      <span>{isMr ? 'ओळींमधील अंतर:' : 'Line Spacing:'}</span>
                       <span className="font-mono text-teal-300">{lineHeight.toFixed(2)}x</span>
                     </div>
                     <div className="flex items-center gap-2">
@@ -1023,7 +1036,7 @@ export const Header: React.FC<HeaderProps> = ({
 
                   <label className="flex items-center justify-between gap-2 bg-[#102438] px-3 py-2 rounded-xl border border-white/15 cursor-pointer">
                     <span className="text-xs font-bold">
-                      {isMr ? 'लहान सुटसुटीत टेस्ट नावे (Hb, RBC, WBC...)' : 'Short Test Names (Hb, RBC, WBC...)'}
+                      {isMr ? 'लहान सुटसुटीत चाचणी नावे' : 'Short Test Names (Hb, RBC, WBC...)'}
                     </span>
                     <input
                       type="checkbox"
@@ -1036,7 +1049,7 @@ export const Header: React.FC<HeaderProps> = ({
                   {/* Windows Setup & Updates Section (merged here so header stays clean) */}
                   <div className="pt-2.5 border-t border-white/15 space-y-2">
                     <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-teal-200">
-                      <span>{isMr ? 'Windows Setup व अपडेट्स' : 'Windows Setup & Updates'}</span>
+                      <span>{isMr ? 'संगणक इन्स्टॉल व अपडेट्स' : 'Windows Setup & Updates'}</span>
                       <span className="font-mono text-white/80">v{APP_VERSION}</span>
                     </div>
                     <div className="grid grid-cols-2 gap-2">
@@ -1052,10 +1065,11 @@ export const Header: React.FC<HeaderProps> = ({
                             'exe'
                           )
                         }
+                        title={isMr ? 'संगणकासाठी इन्स्टॉल फाईल डाउनलोड करा' : 'Download Windows installer (Setup.exe)'}
                         className="min-h-[36px] flex items-center justify-center gap-1.5 px-2.5 py-1.5 bg-[#0F766E] hover:bg-[#115E59] disabled:opacity-60 rounded-xl text-xs font-bold cursor-pointer"
                       >
                         <MonitorDown className="w-3.5 h-3.5 shrink-0" />
-                        <span className="truncate">{isMr ? 'Setup.exe' : 'Setup.exe'}</span>
+                        <span className="truncate">{isMr ? 'सेटअप फाईल' : 'Setup.exe'}</span>
                       </button>
                       <button
                         type="button"
@@ -1069,10 +1083,11 @@ export const Header: React.FC<HeaderProps> = ({
                             'zip'
                           )
                         }
+                        title={isMr ? 'जुन्या संगणकासाठी संकलित सेटअप फाईल डाउनलोड करा' : 'Download packaged Windows 7 Setup ZIP'}
                         className="min-h-[36px] flex items-center justify-center gap-1.5 px-2.5 py-1.5 bg-[#1E3F60] hover:bg-[#264F77] disabled:opacity-60 rounded-xl text-xs font-bold border border-[#35618C] cursor-pointer"
                       >
                         <Download className="w-3.5 h-3.5 text-teal-300 shrink-0" />
-                        <span className="truncate">{isMr ? 'Setup ZIP' : 'Setup ZIP'}</span>
+                        <span className="truncate">{isMr ? 'सेटअप झिप' : 'Setup ZIP'}</span>
                       </button>
                       <button
                         type="button"
@@ -1081,6 +1096,7 @@ export const Header: React.FC<HeaderProps> = ({
                           setShowDisplayMenu(false);
                           checkForUpdate(true);
                         }}
+                        title={isMr ? 'नवीन आवृत्ती उपलब्ध आहे का ते तपासा' : 'Check if a newer software version is available'}
                         className="min-h-[36px] flex items-center justify-center gap-1.5 px-2.5 py-1.5 bg-[#1E3F60] hover:bg-[#264F77] text-teal-200 rounded-xl text-xs font-bold border border-[#35618C] cursor-pointer"
                       >
                         <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${isCheckingUpdate ? 'animate-spin' : ''}`} />
@@ -1092,9 +1108,10 @@ export const Header: React.FC<HeaderProps> = ({
                           setShowDisplayMenu(false);
                           setShowInstallModal(true);
                         }}
+                        title={isMr ? 'संगणकावर सॉफ्टवेअर इन्स्टॉल करण्याची माहिती पहा' : 'View step-by-step installation guide'}
                         className="min-h-[36px] flex items-center justify-center gap-1.5 px-2.5 py-1.5 bg-[#1D4ED8] hover:bg-blue-700 rounded-xl text-xs font-bold cursor-pointer"
                       >
-                        <span className="truncate">{isMr ? 'इन्स्टॉल गाईड' : 'Install Guide'}</span>
+                        <span className="truncate">{isMr ? 'इन्स्टॉल माहिती' : 'Install Guide'}</span>
                       </button>
                     </div>
                   </div>
@@ -1106,11 +1123,11 @@ export const Header: React.FC<HeaderProps> = ({
           <button
             onClick={() => setLanguage(language === 'mr' ? 'en' : 'mr')}
             type="button"
-            title={isMr ? 'इंग्रजी भाषेत बदला' : 'मराठी भाषेत बदला'}
+            title={isMr ? 'संपूर्ण सॉफ्टवेअर इंग्रजी भाषेत बदला' : 'Switch full app language to Marathi'}
             className="pl-btn-tactile min-h-[36px] flex items-center gap-1.5 px-3 py-1 bg-white hover:bg-[#F1F5F9] text-[#152230] text-xs font-extrabold rounded-lg border border-[#64748B] cursor-pointer whitespace-nowrap shrink-0"
           >
             <Languages className="w-4 h-4 text-[#0F766E]" />
-            <span>{language === 'mr' ? 'EN' : 'मराठी'}</span>
+            <span>{language === 'mr' ? 'English' : 'मराठी'}</span>
           </button>
 
           {onLockScreen && settings.enableLoginLock && (
