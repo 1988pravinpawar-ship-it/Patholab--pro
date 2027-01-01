@@ -21,10 +21,15 @@ import {
   Lock,
   Search,
   ScanLine,
+  Cloud,
+  CloudOff,
 } from 'lucide-react';
 import { LabSettings } from '../types/pathology';
 import { UserGuideModal } from './UserGuideModal';
 import { WindowsInstallGuide } from './WindowsInstallGuide';
+import { CloudSyncModal } from './CloudSyncModal';
+import { PWAInstallButton } from './PWAInstallButton';
+import { useCloudSync } from '../contexts/CloudSyncContext';
 import { triggerSafeDownload, DownloadExpectedKind } from '../utils/downloadHelper';
 import {
   exportFullBackup,
@@ -114,6 +119,8 @@ export const Header: React.FC<HeaderProps> = ({
   const [showDesktopUpdateModal, setShowDesktopUpdateModal] = useState(false);
   const [isInstallingDesktopUpdate, setIsInstallingDesktopUpdate] = useState(false);
   const [dismissedUpdateVersion, setDismissedUpdateVersion] = useState<string | null>(null);
+  const [showCloudSyncModal, setShowCloudSyncModal] = useState(false);
+  const { user: cloudUser, status: cloudStatus, accessPolicy } = useCloudSync();
 
   const isMr = language === 'mr';
   const zoomPct = Math.min(135, Math.max(65, Number(settings.uiZoomPct ?? 100)));
@@ -126,17 +133,18 @@ export const Header: React.FC<HeaderProps> = ({
   };
 
   useEffect(() => {
-    if (!showDisplayMenu && !showEditLabModal && !showInstallModal && !showDesktopUpdateModal) return;
+    if (!showDisplayMenu && !showEditLabModal && !showInstallModal && !showDesktopUpdateModal && !showCloudSyncModal) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
-      if (showDisplayMenu) setShowDisplayMenu(false);
+      if (showCloudSyncModal) setShowCloudSyncModal(false);
+      else if (showDisplayMenu) setShowDisplayMenu(false);
       else if (showEditLabModal) setShowEditLabModal(false);
       else if (showInstallModal) setShowInstallModal(false);
       else if (showDesktopUpdateModal) setShowDesktopUpdateModal(false);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [showDisplayMenu, showEditLabModal, showInstallModal, showDesktopUpdateModal]);
+  }, [showDisplayMenu, showEditLabModal, showInstallModal, showDesktopUpdateModal, showCloudSyncModal]);
 
   const formatUpdateErrorMessage = useCallback(
     (raw?: string) => {
@@ -777,6 +785,69 @@ export const Header: React.FC<HeaderProps> = ({
             </span>
           </button>
 
+          {/* Live Multi-Device Cloud Sync (PC + Mobile) */}
+          <button
+            type="button"
+            onClick={() => setShowCloudSyncModal(true)}
+            className={`pl-btn-tactile min-h-[36px] flex items-center gap-1.5 px-2.5 sm:px-3 py-1 text-xs sm:text-sm font-extrabold rounded-lg border cursor-pointer whitespace-nowrap shrink-0 ${
+              cloudUser && cloudStatus.phase === 'live'
+                ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-950 border-emerald-500'
+                : cloudUser && (cloudStatus.phase === 'syncing' || cloudStatus.phase === 'connecting')
+                ? 'bg-sky-50 hover:bg-sky-100 text-sky-950 border-sky-400'
+                : cloudUser && (cloudStatus.phase === 'error' || cloudStatus.phase === 'quota')
+                ? 'bg-amber-50 hover:bg-amber-100 text-amber-950 border-amber-500'
+                : 'bg-white hover:bg-[#F1F5F9] text-[#152230] border-[#64748B]'
+            }`}
+            title={
+              cloudUser
+                ? isMr
+                  ? `ऑनलाइन सिंक चालू (${cloudUser.email}) — व्यवस्थापित करण्यासाठी क्लिक करा`
+                  : `Cloud Sync active (${cloudUser.email}) — click to manage`
+                : isMr
+                ? 'मोबाईल + कॉम्प्युटर लाइव्ह ऑनलाइन सिंक सुरू करा'
+                : 'Enable live Mobile + PC cloud sync'
+            }
+          >
+            {cloudUser ? (
+              <Cloud
+                className={`w-3.5 h-3.5 shrink-0 ${
+                  cloudStatus.phase === 'live'
+                    ? 'text-emerald-700'
+                    : cloudStatus.phase === 'syncing' || cloudStatus.phase === 'connecting'
+                    ? 'text-sky-700 animate-pulse'
+                    : 'text-amber-700'
+                }`}
+              />
+            ) : (
+              <CloudOff className="w-3.5 h-3.5 shrink-0 text-[#0F766E]" />
+            )}
+            <span>
+              {cloudUser
+                ? cloudStatus.phase === 'live'
+                  ? isMr
+                    ? 'लाइव्ह'
+                    : 'Live'
+                  : cloudStatus.phase === 'syncing'
+                  ? isMr
+                    ? 'सिंक...'
+                    : 'Syncing...'
+                  : isMr
+                  ? 'सिंक'
+                  : 'Sync'
+                : isMr
+                ? 'ऑनलाइन सिंक'
+                : 'Cloud Sync'}
+            </span>
+            {accessPolicy.lockEnabled && (
+              <Lock
+                className="w-3 h-3 shrink-0 text-[#0F766E] opacity-85"
+                aria-label={isMr ? 'ईमेल लॉक चालू' : 'Email lock enabled'}
+              />
+            )}
+          </button>
+
+          <PWAInstallButton language={language} variant="header" />
+
           {/* Single Unified Tools, Display & Setup Dropdown (zero features deleted, much slimmer header) */}
           <div className="relative">
             <button
@@ -847,6 +918,12 @@ export const Header: React.FC<HeaderProps> = ({
                           <span className="truncate">{isMr ? 'बारकोड स्टुडिओ' : 'Barcode Studio'}</span>
                         </button>
                       )}
+
+                      <PWAInstallButton
+                        language={language}
+                        variant="menu"
+                        onActionDone={() => setShowDisplayMenu(false)}
+                      />
 
                       <UserGuideModal
                         language={language}
@@ -1561,6 +1638,12 @@ export const Header: React.FC<HeaderProps> = ({
           </div>
         </div>
       )}
+
+      <CloudSyncModal
+        isOpen={showCloudSyncModal}
+        onClose={() => setShowCloudSyncModal(false)}
+        language={language}
+      />
     </header>
   );
 };

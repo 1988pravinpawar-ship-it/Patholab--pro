@@ -125,6 +125,8 @@ import {
 } from './utils/workspaceCardLayout';
 import { useBarcodeScanner } from './hooks/useBarcodeScanner';
 import { formatPatientBarcode, getStoredBarcodeConfig } from './utils/barcodeEngine';
+import { useCloudSync, CLOUD_SYNC_REMOTE_EVENT, RemoteAppliedPayload } from './contexts/CloudSyncContext';
+import { OfflineIndicator } from './components/OfflineIndicator';
 
 const PrintableReport = lazy(() =>
   import('./components/PrintableReport').then((m) => ({ default: m.PrintableReport }))
@@ -233,6 +235,38 @@ export default function App() {
   const [inventory, setInventory] = useState<ReagentItem[]>(getStoredInventory);
   const [doctorProfiles, setDoctorProfiles] = useState<DoctorProfile[]>(getStoredDoctorProfiles);
   const [language, setLanguage] = useState<'mr' | 'en'>(getStoredLanguage);
+  const { user: cloudUser, notifyLocalChange: notifyCloudChange } = useCloudSync();
+  const isRemoteHydratingRef = useRef(false);
+
+  // Pull live updates arriving from the other device (Mobile <-> PC) into React state
+  useEffect(() => {
+    const onRemoteApplied = (ev: Event) => {
+      const detail = (ev as CustomEvent<RemoteAppliedPayload>).detail;
+      if (!detail) return;
+      isRemoteHydratingRef.current = true;
+      try {
+        if (detail.collections.includes('reports')) setReports(getStoredReports());
+        if (detail.collections.includes('tests')) setTestMasters(getStoredTests());
+        if (detail.collections.includes('profiles')) setProfiles(getStoredProfiles());
+        if (detail.collections.includes('expenses')) setExpenses(getStoredExpenses());
+        if (detail.collections.includes('inventory')) setInventory(getStoredInventory());
+        if (detail.collections.includes('doctors')) setDoctorProfiles(getStoredDoctorProfiles());
+        if (detail.metaKeys.includes('settings')) setSettings(getStoredSettings());
+      } finally {
+        window.setTimeout(() => {
+          isRemoteHydratingRef.current = false;
+        }, 120);
+      }
+    };
+    window.addEventListener(CLOUD_SYNC_REMOTE_EVENT, onRemoteApplied);
+    return () => window.removeEventListener(CLOUD_SYNC_REMOTE_EVENT, onRemoteApplied);
+  }, []);
+
+  // Push local mutations (debounced, diff-checked inside CloudSyncContext) when signed in
+  useEffect(() => {
+    if (!cloudUser || isRemoteHydratingRef.current) return;
+    notifyCloudChange();
+  }, [cloudUser, reports, testMasters, profiles, expenses, inventory, doctorProfiles, settings, notifyCloudChange]);
 
   const [activeTab, setActiveTab] = useState<
     | 'dashboard'
@@ -4416,6 +4450,8 @@ export default function App() {
           <span>{toastMessage}</span>
         </div>
       )}
+
+      <OfflineIndicator language={language} />
 
       <div
         className="patholab-workspace-zoom flex-1 flex flex-col min-h-0"

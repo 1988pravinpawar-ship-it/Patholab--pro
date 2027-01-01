@@ -1,0 +1,277 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Pillar 0: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------- Global Security Primitives ----------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isLabOwnerDoc(labId) {
+      return exists(/databases/$(database)/documents/labs/$(labId)) &&
+        get(/databases/$(database)/documents/labs/$(labId)).data.ownerId == request.auth.uid;
+    }
+
+    function isValidLabWorkspace(data, labId) {
+      return data.keys().hasAll(['ownerId', 'ownerEmail', 'labName', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'ownerEmail', 'labName', 'createdAt', 'updatedAt']) &&
+        data.ownerId is string &&
+        data.ownerId == request.auth.uid &&
+        data.ownerId == labId &&
+        data.ownerId.size() <= 128 &&
+        data.ownerId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.ownerEmail is string &&
+        data.ownerEmail.size() >= 3 &&
+        data.ownerEmail.size() <= 254 &&
+        data.labName is string &&
+        data.labName.size() >= 1 &&
+        data.labName.size() <= 160 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSyncRecord(data, labId, recordId, expectedEntityType) {
+      return data.keys().hasAll([
+          'ownerId', 'recordId', 'entityType', 'deleted',
+          'updatedAtMs', 'updatedByDevice', 'data', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'recordId', 'entityType', 'deleted',
+          'updatedAtMs', 'updatedByDevice', 'data', 'createdAt', 'updatedAt'
+        ]) &&
+        data.ownerId is string &&
+        data.ownerId == request.auth.uid &&
+        data.ownerId == labId &&
+        data.ownerId.size() <= 128 &&
+        data.recordId is string &&
+        data.recordId == recordId &&
+        isValidId(data.recordId) &&
+        data.entityType is string &&
+        data.entityType == expectedEntityType &&
+        data.deleted is bool &&
+        data.updatedAtMs is number &&
+        data.updatedAtMs >= 0 &&
+        data.updatedByDevice is string &&
+        data.updatedByDevice.size() >= 1 &&
+        data.updatedByDevice.size() <= 64 &&
+        data.data is map &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMetaConfig(data, labId, metaKey) {
+      return data.keys().hasAll([
+          'ownerId', 'metaKey', 'updatedAtMs', 'updatedByDevice',
+          'data', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'metaKey', 'updatedAtMs', 'updatedByDevice',
+          'data', 'createdAt', 'updatedAt'
+        ]) &&
+        data.ownerId is string &&
+        data.ownerId == request.auth.uid &&
+        data.ownerId == labId &&
+        data.ownerId.size() <= 128 &&
+        data.metaKey is string &&
+        data.metaKey == metaKey &&
+        data.metaKey in ['settings', 'printPageSettings', 'billPageSettings', 'signatories'] &&
+        data.updatedAtMs is number &&
+        data.updatedAtMs >= 0 &&
+        data.updatedByDevice is string &&
+        data.updatedByDevice.size() >= 1 &&
+        data.updatedByDevice.size() <= 64 &&
+        data.data is map &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isPrimaryOwnerEmail() {
+      return isVerifiedUser() &&
+        request.auth.token.email is string &&
+        request.auth.token.email.lower() == '1988pravinpawar@gmail.com';
+    }
+
+    function isAccessPolicyAuthorized(policyData) {
+      return isPrimaryOwnerEmail() || (
+        isVerifiedUser() &&
+        request.auth.token.email is string &&
+        policyData.allowedEmail is string &&
+        request.auth.token.email.lower() == policyData.allowedEmail.lower()
+      );
+    }
+
+    function isCurrentAccessPolicyAdmin() {
+      return isPrimaryOwnerEmail() || (
+        exists(/databases/$(database)/documents/appConfig/accessPolicy) &&
+        isAccessPolicyAuthorized(get(/databases/$(database)/documents/appConfig/accessPolicy).data)
+      );
+    }
+
+    function isValidAccessPolicy(data) {
+      return data.keys().hasAll(['lockEnabled', 'allowedEmail', 'updatedByUid', 'updatedAt']) &&
+        data.keys().hasOnly(['lockEnabled', 'allowedEmail', 'updatedByUid', 'updatedAt']) &&
+        data.lockEnabled is bool &&
+        data.allowedEmail is string &&
+        data.allowedEmail.size() >= 5 &&
+        data.allowedEmail.size() <= 254 &&
+        data.allowedEmail.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$') &&
+        data.updatedByUid is string &&
+        data.updatedByUid == request.auth.uid &&
+        isValidId(data.updatedByUid) &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidAccessGate(data) {
+      return data.keys().hasAll(['lockEnabled', 'updatedByUid', 'updatedAt']) &&
+        data.keys().hasOnly(['lockEnabled', 'updatedByUid', 'updatedAt']) &&
+        data.lockEnabled is bool &&
+        data.updatedByUid is string &&
+        data.updatedByUid == request.auth.uid &&
+        isValidId(data.updatedByUid) &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time;
+    }
+
+    // ---------- App Email Access Lock Configuration (Zero-Leak) ----------
+    match /appConfig/{configId} {
+      // accessGate holds NO email/PII (only lockEnabled bool).
+      // accessPolicy holds allowedEmail and is strictly unreadable by non-authorized accounts.
+      allow get: if isVerifiedUser() && (
+        configId == 'accessGate' ||
+        (configId == 'accessPolicy' && (resource == null || isAccessPolicyAuthorized(existing())))
+      );
+      allow list: if false;
+
+      allow create: if isCurrentAccessPolicyAdmin() && (
+        (configId == 'accessPolicy' && isValidAccessPolicy(incoming())) ||
+        (configId == 'accessGate' && isValidAccessGate(incoming()))
+      );
+
+      allow update: if isCurrentAccessPolicyAdmin() && (
+        (configId == 'accessPolicy' && isValidAccessPolicy(incoming())) ||
+        (configId == 'accessGate' && isValidAccessGate(incoming()))
+      );
+
+      allow delete: if false;
+    }
+
+    // ---------- Lab Root Workspace ----------
+    match /labs/{labId} {
+      allow get: if isVerifiedUser() && isValidId(labId) && labId == request.auth.uid && (resource == null || existing().ownerId == request.auth.uid);
+      allow list: if false;
+
+      allow create: if isVerifiedUser() &&
+        isValidId(labId) &&
+        isValidLabWorkspace(incoming(), labId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser() &&
+        isValidId(labId) &&
+        isValidLabWorkspace(incoming(), labId) &&
+        existing().ownerId == request.auth.uid &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['labName', 'ownerEmail', 'updatedAt']);
+
+      allow delete: if false;
+
+      // ---------- Subcollection Rules Helper Pattern (Master Gate + Strict Schema) ----------
+      match /reports/{recordId} {
+        allow get: if isVerifiedUser() && isValidId(labId) && isValidId(recordId) && labId == request.auth.uid && (resource == null || existing().ownerId == request.auth.uid) && isLabOwnerDoc(labId);
+        allow list: if isVerifiedUser() && labId == request.auth.uid && existing().ownerId == request.auth.uid && isLabOwnerDoc(labId);
+        allow create: if isVerifiedUser() && isValidId(labId) && isValidId(recordId) && isValidSyncRecord(incoming(), labId, recordId, 'report') && incoming().createdAt == request.time && incoming().updatedAt == request.time && isLabOwnerDoc(labId);
+        allow update: if isVerifiedUser() && isValidId(labId) && isValidId(recordId) && isValidSyncRecord(incoming(), labId, recordId, 'report') && existing().ownerId == request.auth.uid && incoming().ownerId == existing().ownerId && incoming().recordId == existing().recordId && incoming().entityType == existing().entityType && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['deleted', 'updatedAtMs', 'updatedByDevice', 'data', 'updatedAt']) && isLabOwnerDoc(labId);
+        allow delete: if isVerifiedUser() && isValidId(labId) && isValidId(recordId) && labId == request.auth.uid && existing().ownerId == request.auth.uid && isLabOwnerDoc(labId);
+      }
+
+      match /invoices/{recordId} {
+        allow get: if isVerifiedUser() && isValidId(labId) && isValidId(recordId) && labId == request.auth.uid && (resource == null || existing().ownerId == request.auth.uid) && isLabOwnerDoc(labId);
+        allow list: if isVerifiedUser() && labId == request.auth.uid && existing().ownerId == request.auth.uid && isLabOwnerDoc(labId);
+        allow create: if isVerifiedUser() && isValidId(labId) && isValidId(recordId) && isValidSyncRecord(incoming(), labId, recordId, 'invoice') && incoming().createdAt == request.time && incoming().updatedAt == request.time && isLabOwnerDoc(labId);
+        allow update: if isVerifiedUser() && isValidId(labId) && isValidId(recordId) && isValidSyncRecord(incoming(), labId, recordId, 'invoice') && existing().ownerId == request.auth.uid && incoming().ownerId == existing().ownerId && incoming().recordId == existing().recordId && incoming().entityType == existing().entityType && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['deleted', 'updatedAtMs', 'updatedByDevice', 'data', 'updatedAt']) && isLabOwnerDoc(labId);
+        allow delete: if isVerifiedUser() && isValidId(labId) && isValidId(recordId) && labId == request.auth.uid && existing().ownerId == request.auth.uid && isLabOwnerDoc(labId);
+      }
+
+      match /doctors/{recordId} {
+        allow get: if isVerifiedUser() && isValidId(labId) && isValidId(recordId) && labId == request.auth.uid && (resource == null || existing().ownerId == request.auth.uid) && isLabOwnerDoc(labId);
+        allow list: if isVerifiedUser() && labId == request.auth.uid && existing().ownerId == request.auth.uid && isLabOwnerDoc(labId);
+        allow create: if isVerifiedUser() && isValidId(labId) && isValidId(recordId) && isValidSyncRecord(incoming(), labId, recordId, 'doctor') && incoming().createdAt == request.time && incoming().updatedAt == request.time && isLabOwnerDoc(labId);
+        allow update: if isVerifiedUser() && isValidId(labId) && isValidId(recordId) && isValidSyncRecord(incoming(), labId, recordId, 'doctor') && existing().ownerId == request.auth.uid && incoming().ownerId == existing().ownerId && incoming().recordId == existing().recordId && incoming().entityType == existing().entityType && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['deleted', 'updatedAtMs', 'updatedByDevice', 'data', 'updatedAt']) && isLabOwnerDoc(labId);
+        allow delete: if isVerifiedUser() && isValidId(labId) && isValidId(recordId) && labId == request.auth.uid && existing().ownerId == request.auth.uid && isLabOwnerDoc(labId);
+      }
+
+      match /doctorPayments/{recordId} {
+        allow get: if isVerifiedUser() && isValidId(labId) && isValidId(recordId) && labId == request.auth.uid && (resource == null || existing().ownerId == request.auth.uid) && isLabOwnerDoc(labId);
+        allow list: if isVerifiedUser() && labId == request.auth.uid && existing().ownerId == request.auth.uid && isLabOwnerDoc(labId);
+        allow create: if isVerifiedUser() && isValidId(labId) && isValidId(recordId) && isValidSyncRecord(incoming(), labId, recordId, 'doctorPayment') && incoming().createdAt == request.time && incoming().updatedAt == request.time && isLabOwnerDoc(labId);
+        allow update: if isVerifiedUser() && isValidId(labId) && isValidId(recordId) && isValidSyncRecord(incoming(), labId, recordId, 'doctorPayment') && existing().ownerId == request.auth.uid && incoming().ownerId == existing().ownerId && incoming().recordId == existing().recordId && incoming().entityType == existing().entityType && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['deleted', 'updatedAtMs', 'updatedByDevice', 'data', 'updatedAt']) && isLabOwnerDoc(labId);
+        allow delete: if isVerifiedUser() && isValidId(labId) && isValidId(recordId) && labId == request.auth.uid && existing().ownerId == request.auth.uid && isLabOwnerDoc(labId);
+      }
+
+      match /expenses/{recordId} {
+        allow get: if isVerifiedUser() && isValidId(labId) && isValidId(recordId) && labId == request.auth.uid && (resource == null || existing().ownerId == request.auth.uid) && isLabOwnerDoc(labId);
+        allow list: if isVerifiedUser() && labId == request.auth.uid && existing().ownerId == request.auth.uid && isLabOwnerDoc(labId);
+        allow create: if isVerifiedUser() && isValidId(labId) && isValidId(recordId) && isValidSyncRecord(incoming(), labId, recordId, 'expense') && incoming().createdAt == request.time && incoming().updatedAt == request.time && isLabOwnerDoc(labId);
+        allow update: if isVerifiedUser() && isValidId(labId) && isValidId(recordId) && isValidSyncRecord(incoming(), labId, recordId, 'expense') && existing().ownerId == request.auth.uid && incoming().ownerId == existing().ownerId && incoming().recordId == existing().recordId && incoming().entityType == existing().entityType && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['deleted', 'updatedAtMs', 'updatedByDevice', 'data', 'updatedAt']) && isLabOwnerDoc(labId);
+        allow delete: if isVerifiedUser() && isValidId(labId) && isValidId(recordId) && labId == request.auth.uid && existing().ownerId == request.auth.uid && isLabOwnerDoc(labId);
+      }
+
+      match /inventory/{recordId} {
+        allow get: if isVerifiedUser() && isValidId(labId) && isValidId(recordId) && labId == request.auth.uid && (resource == null || existing().ownerId == request.auth.uid) && isLabOwnerDoc(labId);
+        allow list: if isVerifiedUser() && labId == request.auth.uid && existing().ownerId == request.auth.uid && isLabOwnerDoc(labId);
+        allow create: if isVerifiedUser() && isValidId(labId) && isValidId(recordId) && isValidSyncRecord(incoming(), labId, recordId, 'inventory') && incoming().createdAt == request.time && incoming().updatedAt == request.time && isLabOwnerDoc(labId);
+        allow update: if isVerifiedUser() && isValidId(labId) && isValidId(recordId) && isValidSyncRecord(incoming(), labId, recordId, 'inventory') && existing().ownerId == request.auth.uid && incoming().ownerId == existing().ownerId && incoming().recordId == existing().recordId && incoming().entityType == existing().entityType && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['deleted', 'updatedAtMs', 'updatedByDevice', 'data', 'updatedAt']) && isLabOwnerDoc(labId);
+        allow delete: if isVerifiedUser() && isValidId(labId) && isValidId(recordId) && labId == request.auth.uid && existing().ownerId == request.auth.uid && isLabOwnerDoc(labId);
+      }
+
+      match /tests/{recordId} {
+        allow get: if isVerifiedUser() && isValidId(labId) && isValidId(recordId) && labId == request.auth.uid && (resource == null || existing().ownerId == request.auth.uid) && isLabOwnerDoc(labId);
+        allow list: if isVerifiedUser() && labId == request.auth.uid && existing().ownerId == request.auth.uid && isLabOwnerDoc(labId);
+        allow create: if isVerifiedUser() && isValidId(labId) && isValidId(recordId) && isValidSyncRecord(incoming(), labId, recordId, 'test') && incoming().createdAt == request.time && incoming().updatedAt == request.time && isLabOwnerDoc(labId);
+        allow update: if isVerifiedUser() && isValidId(labId) && isValidId(recordId) && isValidSyncRecord(incoming(), labId, recordId, 'test') && existing().ownerId == request.auth.uid && incoming().ownerId == existing().ownerId && incoming().recordId == existing().recordId && incoming().entityType == existing().entityType && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['deleted', 'updatedAtMs', 'updatedByDevice', 'data', 'updatedAt']) && isLabOwnerDoc(labId);
+        allow delete: if isVerifiedUser() && isValidId(labId) && isValidId(recordId) && labId == request.auth.uid && existing().ownerId == request.auth.uid && isLabOwnerDoc(labId);
+      }
+
+      match /profiles/{recordId} {
+        allow get: if isVerifiedUser() && isValidId(labId) && isValidId(recordId) && labId == request.auth.uid && (resource == null || existing().ownerId == request.auth.uid) && isLabOwnerDoc(labId);
+        allow list: if isVerifiedUser() && labId == request.auth.uid && existing().ownerId == request.auth.uid && isLabOwnerDoc(labId);
+        allow create: if isVerifiedUser() && isValidId(labId) && isValidId(recordId) && isValidSyncRecord(incoming(), labId, recordId, 'profile') && incoming().createdAt == request.time && incoming().updatedAt == request.time && isLabOwnerDoc(labId);
+        allow update: if isVerifiedUser() && isValidId(labId) && isValidId(recordId) && isValidSyncRecord(incoming(), labId, recordId, 'profile') && existing().ownerId == request.auth.uid && incoming().ownerId == existing().ownerId && incoming().recordId == existing().recordId && incoming().entityType == existing().entityType && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['deleted', 'updatedAtMs', 'updatedByDevice', 'data', 'updatedAt']) && isLabOwnerDoc(labId);
+        allow delete: if isVerifiedUser() && isValidId(labId) && isValidId(recordId) && labId == request.auth.uid && existing().ownerId == request.auth.uid && isLabOwnerDoc(labId);
+      }
+
+      match /meta/{metaKey} {
+        allow get: if isVerifiedUser() && isValidId(labId) && isValidId(metaKey) && labId == request.auth.uid && (resource == null || existing().ownerId == request.auth.uid) && isLabOwnerDoc(labId);
+        allow list: if isVerifiedUser() && labId == request.auth.uid && existing().ownerId == request.auth.uid && isLabOwnerDoc(labId);
+        allow create: if isVerifiedUser() && isValidId(labId) && isValidId(metaKey) && isValidMetaConfig(incoming(), labId, metaKey) && incoming().createdAt == request.time && incoming().updatedAt == request.time && isLabOwnerDoc(labId);
+        allow update: if isVerifiedUser() && isValidId(labId) && isValidId(metaKey) && isValidMetaConfig(incoming(), labId, metaKey) && existing().ownerId == request.auth.uid && incoming().ownerId == existing().ownerId && incoming().metaKey == existing().metaKey && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['updatedAtMs', 'updatedByDevice', 'data', 'updatedAt']) && isLabOwnerDoc(labId);
+        allow delete: if false;
+      }
+    }
+  }
+}

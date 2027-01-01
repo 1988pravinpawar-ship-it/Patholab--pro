@@ -1,0 +1,258 @@
+{
+  "entities": {
+    "LabWorkspace": {
+      "title": "Lab Workspace",
+      "description": "Root ownership document for a pathology laboratory's cloud-synced workspace.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the lab owner.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerEmail": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified email address of the lab owner.",
+          "maxLength": 254
+        },
+        "labName": {
+          "type": "string",
+          "description": "Display name of the pathology laboratory.",
+          "maxLength": 160
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the workspace was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest workspace update."
+        }
+      },
+      "required": ["ownerId", "ownerEmail", "labName", "createdAt", "updatedAt"]
+    },
+    "SyncRecord": {
+      "title": "Synced Laboratory Record",
+      "description": "Individual document stored in a per-entity subcollection (reports, invoices, doctors, doctorPayments, expenses, inventory, tests, profiles) enabling simultaneous multi-device edits without overwriting.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID owning this record.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "recordId": {
+          "type": "string",
+          "description": "Sanitized document identifier matching the Firestore doc ID.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "entityType": {
+          "type": "string",
+          "description": "Logical collection type for validation.",
+          "enum": [
+            "report",
+            "invoice",
+            "doctor",
+            "doctorPayment",
+            "expense",
+            "inventory",
+            "test",
+            "profile"
+          ]
+        },
+        "deleted": {
+          "type": "boolean",
+          "description": "Soft-delete tombstone flag so deletions propagate safely across devices."
+        },
+        "updatedAtMs": {
+          "type": "number",
+          "description": "Client logical revision epoch ms for deterministic conflict ordering."
+        },
+        "updatedByDevice": {
+          "type": "string",
+          "description": "Short random device identifier.",
+          "maxLength": 64
+        },
+        "data": {
+          "type": "object",
+          "description": "Native structured Firestore map holding the record payload."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "ownerId",
+        "recordId",
+        "entityType",
+        "deleted",
+        "updatedAtMs",
+        "updatedByDevice",
+        "data",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MetaConfig": {
+      "title": "Lab Configuration Document",
+      "description": "Compact configuration document (settings, printPageSettings, billPageSettings, signatories) synced across devices.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID owning this configuration.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "metaKey": {
+          "type": "string",
+          "description": "Fixed configuration key.",
+          "enum": ["settings", "printPageSettings", "billPageSettings", "signatories"]
+        },
+        "updatedAtMs": {
+          "type": "number",
+          "description": "Client revision epoch ms."
+        },
+        "updatedByDevice": {
+          "type": "string",
+          "description": "Short device identifier.",
+          "maxLength": 64
+        },
+        "data": {
+          "type": "object",
+          "description": "Native Firestore map containing configuration values."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "ownerId",
+        "metaKey",
+        "updatedAtMs",
+        "updatedByDevice",
+        "data",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AccessPolicy": {
+      "title": "App Email Access Policy",
+      "description": "Owner-only email lock configuration controlling which verified Google email can open the app and manage the lock.",
+      "type": "object",
+      "properties": {
+        "lockEnabled": {
+          "type": "boolean",
+          "description": "When true, only the allowedEmail (or recovery owner) may open the app."
+        },
+        "allowedEmail": {
+          "type": "string",
+          "format": "email",
+          "description": "Lowercase verified Google email allowed to access the app.",
+          "maxLength": 254
+        },
+        "updatedByUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the user who last updated the policy.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last update."
+        }
+      },
+      "required": ["lockEnabled", "allowedEmail", "updatedByUid", "updatedAt"]
+    },
+    "AccessGate": {
+      "title": "App Lock Flag",
+      "description": "Non-PII lock status flag checked after sign-in without exposing the authorized email address.",
+      "type": "object",
+      "properties": {
+        "lockEnabled": {
+          "type": "boolean",
+          "description": "Whether the app email lock is currently enabled."
+        },
+        "updatedByUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the admin who updated the flag.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last update."
+        }
+      },
+      "required": ["lockEnabled", "updatedByUid", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/labs/{labId}": {
+      "schema": { "$ref": "LabWorkspace" },
+      "description": "Root document for each lab owner's synced workspace."
+    },
+    "/labs/{labId}/reports/{recordId}": {
+      "schema": { "$ref": "SyncRecord" },
+      "description": "Individual patient laboratory reports synced live across mobile and PC."
+    },
+    "/labs/{labId}/invoices/{recordId}": {
+      "schema": { "$ref": "SyncRecord" },
+      "description": "Individual lab billing invoices synced live across devices."
+    },
+    "/labs/{labId}/doctors/{recordId}": {
+      "schema": { "$ref": "SyncRecord" },
+      "description": "Referring doctor master profiles synced live across devices."
+    },
+    "/labs/{labId}/doctorPayments/{recordId}": {
+      "schema": { "$ref": "SyncRecord" },
+      "description": "Doctor payment and adjustment ledger entries synced live."
+    },
+    "/labs/{labId}/expenses/{recordId}": {
+      "schema": { "$ref": "SyncRecord" },
+      "description": "Lab expense records synced live across devices."
+    },
+    "/labs/{labId}/inventory/{recordId}": {
+      "schema": { "$ref": "SyncRecord" },
+      "description": "Reagent and consumable stock records synced live."
+    },
+    "/labs/{labId}/tests/{recordId}": {
+      "schema": { "$ref": "SyncRecord" },
+      "description": "Master test parameter definitions synced live."
+    },
+    "/labs/{labId}/profiles/{recordId}": {
+      "schema": { "$ref": "SyncRecord" },
+      "description": "Test profile packages synced live."
+    },
+    "/labs/{labId}/meta/{metaKey}": {
+      "schema": { "$ref": "MetaConfig" },
+      "description": "Lab settings, print page settings, bill page settings, and signatories."
+    },
+    "/appConfig/{configId}": {
+      "schema": { "$ref": "AccessPolicy" },
+      "description": "Owner-controlled email access lock configuration (accessPolicy and non-PII accessGate)."
+    }
+  }
+}

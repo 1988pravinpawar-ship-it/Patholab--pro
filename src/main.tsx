@@ -21,6 +21,8 @@ import {
   recordOfflineError,
 } from './core/offlineErrorQueue';
 import { safeCopyText } from './utils/safeClipboard';
+import { CloudSyncProvider } from './contexts/CloudSyncContext';
+import { AppAccessGate } from './components/AppAccessGate';
 
 // Hydrate 100% of settings, tests, profiles, shortcuts, doctors & reports BEFORE React reads localStorage
 hydrateLocalStorageFromDesktopVaultSync();
@@ -173,7 +175,11 @@ const rootElement = document.getElementById('root');
 if (rootElement) {
   createRoot(rootElement).render(
     <ErrorBoundary>
-      <App />
+      <CloudSyncProvider>
+        <AppAccessGate>
+          <App />
+        </AppAccessGate>
+      </CloudSyncProvider>
     </ErrorBoundary>
   );
 }
