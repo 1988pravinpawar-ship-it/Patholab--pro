@@ -15,10 +15,13 @@ import {
 import {
   buildDoctorMonthlySheetData,
   buildDoctorMonthlyCSV,
+  buildDoctorCopyPasteTSV,
   exportDoctorExcelFile,
   exportDoctorAnnualExcelFile,
+  AnnualMonthMeta,
   DoctorLedgerEntryLike,
 } from '../utils/doctorExcelExport';
+import { toEnglishText } from '../utils/englishText';
 import { 
   Stethoscope, 
   UserPlus, 
@@ -42,7 +45,8 @@ import {
   ShieldAlert,
   Trash2,
   Pencil,
-  Check
+  Check,
+  Copy
 } from 'lucide-react';
 
 interface DoctorStatementModalProps {
@@ -429,28 +433,112 @@ export const DoctorStatementModal: React.FC<DoctorStatementModalProps> = ({
     setTimeout(() => setPrintToast(null), 4000);
   };
 
-  // Annual 12-Month Unlocked Excel Workbook (one tab per month: 01.01.YYYY .. 01.12.YYYY)
+  // Annual 12-Month Unlocked Excel Workbook (Sheet 1: Summary YYYY + 12 unlocked monthly tabs)
   const handleExportAnnualExcel = () => {
     if (!currentDoctor) return;
-    const yearNum = parseInt((selectedMonth || '').slice(0, 4), 10) || new Date().getFullYear();
-    const monthlyEntriesByMonth: Record<string, DoctorLedgerEntryLike[]> = {};
-    for (let m = 1; m <= 12; m++) {
-      const mStr = `${yearNum}-${String(m).padStart(2, '0')}`;
-      const mLedger = computeDoctorMonthlyLedger(currentDoctor.name, mStr, reports, doctorPayments);
-      monthlyEntriesByMonth[mStr] = mLedger.monthEntries;
+    let yearNum = parseInt((selectedMonth || '').slice(0, 4), 10) || new Date().getFullYear();
+
+    const collectYearData = (targetYear: number) => {
+      const entriesByMonth: Record<string, DoctorLedgerEntryLike[]> = {};
+      const metaByMonth: Record<string, AnnualMonthMeta> = {};
+      let patientCount = 0;
+      let activeMonths = 0;
+      for (let m = 1; m <= 12; m++) {
+        const mStr = `${targetYear}-${String(m).padStart(2, '0')}`;
+        const mLedger = computeDoctorMonthlyLedger(currentDoctor.name, mStr, reports, doctorPayments);
+        const typedEntries: DoctorLedgerEntryLike[] = mLedger.monthEntries;
+        entriesByMonth[mStr] = typedEntries;
+        metaByMonth[mStr] = {
+          openingBalance: mLedger.openingBalance,
+          totalPaymentsMade: mLedger.totalPaymentsMade,
+          closingBalance: mLedger.closingBalance,
+        };
+        const pCnt = typedEntries.filter(
+          (e) =>
+            (e.entryKind === 'patient' || (!e.entryKind && !e.patientName.startsWith('['))) &&
+            !e.isCancelled &&
+            !e.isFullyRefunded &&
+            e.statusNote !== 'Cancelled'
+        ).length;
+        patientCount += pCnt;
+        if (pCnt > 0 || mLedger.totalPaymentsMade > 0) activeMonths += 1;
+      }
+      return { entriesByMonth, metaByMonth, patientCount, activeMonths };
+    };
+
+    let yearBundle = collectYearData(yearNum);
+    let autoSwitched = false;
+
+    // Smart protection (especially on New Year rollover e.g. Jan 2027):
+    // if selected year has 0 patients/payments, automatically export the latest year that HAS data!
+    if (yearBundle.patientCount === 0 && yearBundle.activeMonths === 0) {
+      const candidateYears = new Set<number>();
+      reports.forEach((r) => {
+        if (r.patient?.skipDoctorCommission) return;
+        if (doesDoctorNameMatch(currentDoctor.name, r.patient?.referringDoctor)) {
+          const y = parseInt(normalizeLedgerDate(r.patient?.reportDate || r.createdAt).slice(0, 4), 10);
+          if (y > 2000 && y !== yearNum) candidateYears.add(y);
+        }
+      });
+      doctorPayments.forEach((p) => {
+        if (p.doctorId === currentDoctor.id || doesDoctorNameMatch(currentDoctor.name, p.doctorName)) {
+          const y = parseInt(normalizeLedgerDate(p.paymentDate).slice(0, 4), 10);
+          if (y > 2000 && y !== yearNum) candidateYears.add(y);
+        }
+      });
+      const latestDataYear = Array.from(candidateYears).sort((a, b) => b - a)[0];
+      if (latestDataYear) {
+        yearNum = latestDataYear;
+        yearBundle = collectYearData(yearNum);
+        autoSwitched = true;
+      }
     }
+
     const fileName = exportDoctorAnnualExcelFile({
       doctor: currentDoctor,
       year: yearNum,
-      monthlyEntriesByMonth,
+      monthlyEntriesByMonth: yearBundle.entriesByMonth,
+      monthlyLedgerMeta: yearBundle.metaByMonth,
       settings,
     });
     setPrintToast(
       isMr
-        ? `वार्षिक Excel फाईल (${fileName}) तयार — 12 महिन्यांचे अनलॉक शीट्स (01.01.${yearNum} ते 01.12.${yearNum})!`
-        : `Annual Excel (${fileName}) downloaded with 12 unlocked monthly tabs!`
+        ? `${autoSwitched ? `निवडलेल्या वर्षात नोंदी नव्हत्या म्हणून ${yearNum} वापरले! ` : ''}वार्षिक Excel (${fileName}) तयार — "Summary ${yearNum}" + 12 शीट्स (${yearBundle.patientCount} रुग्ण, ${yearBundle.activeMonths} सक्रिय महिने).`
+        : `${autoSwitched ? `Auto-selected ${yearNum} (latest year with data). ` : ''}Annual Excel (${fileName}) ready — Summary ${yearNum} + 12 sheets (${yearBundle.patientCount} patients, ${yearBundle.activeMonths} active months).`
     );
-    setTimeout(() => setPrintToast(null), 4500);
+    setTimeout(() => setPrintToast(null), 6000);
+  };
+
+  // 1-Click Copy Table (for Excel / Google Sheets / WhatsApp) — ZERO duplicate downloaded files!
+  const handleCopyExcelTable = async () => {
+    const tsv = buildDoctorCopyPasteTSV({
+      doctor: currentDoctor,
+      sheet: monthlySheetData,
+      settings,
+    });
+    try {
+      await navigator.clipboard.writeText(tsv);
+      setPrintToast(
+        isMr
+          ? 'टेबल कॉपी झाले! थेट Excel / Google Sheets किंवा WhatsApp मध्ये Paste करा (डुप्लिकेट फाईल तयार होणार नाही).'
+          : 'Table copied! Paste directly into Excel, Google Sheets, or WhatsApp.'
+      );
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = tsv;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+      setPrintToast(
+        isMr
+          ? 'टेबल कॉपी झाले! थेट Excel / Google Sheets मध्ये Paste करा.'
+          : 'Table copied! Paste directly into Excel or Google Sheets.'
+      );
+    }
+    setTimeout(() => setPrintToast(null), 4000);
   };
 
   return (
@@ -459,7 +547,17 @@ export const DoctorStatementModal: React.FC<DoctorStatementModalProps> = ({
         @media print {
           @page {
             size: A4 portrait;
-            margin: 10mm;
+            margin: 12mm;
+          }
+          html, body {
+            background: #ffffff !important;
+            height: auto !important;
+            overflow: visible !important;
+            margin: 0 !important;
+            padding: 0 !important;
+          }
+          body > #root > *:not(.doctor-statement-print-overlay) {
+            display: none !important;
           }
           body > #root > div > *:not(.doctor-statement-print-overlay) {
             display: none !important;
@@ -469,51 +567,197 @@ export const DoctorStatementModal: React.FC<DoctorStatementModalProps> = ({
             inset: auto !important;
             display: block !important;
             background: #ffffff !important;
+            backdrop-filter: none !important;
             padding: 0 !important;
             margin: 0 !important;
             overflow: visible !important;
             width: 100% !important;
             height: auto !important;
-            zoom: 1 !important;
-            transform: none !important;
+            z-index: auto !important;
           }
           .doctor-statement-print-modal {
-            max-width: 100% !important;
-            width: 100% !important;
-            max-height: none !important;
-            height: auto !important;
-            border: none !important;
-            border-radius: 0 !important;
-            box-shadow: none !important;
-            overflow: visible !important;
-          }
-          .doctor-statement-print-body {
-            overflow: visible !important;
-            max-height: none !important;
-            padding: 0 !important;
-          }
-          .doctor-statement-print-body .max-h-80,
-          .doctor-statement-print-body .max-h-96,
-          .doctor-statement-print-body .overflow-y-auto,
-          .doctor-statement-print-body .overflow-x-auto {
-            max-height: none !important;
-            overflow: visible !important;
-          }
-          .doctor-statement-print-body table {
-            width: 100% !important;
-            border-collapse: collapse !important;
-            font-size: 9.5pt !important;
-          }
-          .doctor-statement-print-body tr {
-            break-inside: avoid !important;
-            page-break-inside: avoid !important;
-          }
-          .doctor-statement-print-body button {
             display: none !important;
+          }
+          .doctor-statement-a4-sheet {
+            display: block !important;
+            width: 100% !important;
+            background: #ffffff !important;
+            color: #000000 !important;
+            font-family: Arial, Helvetica, sans-serif !important;
           }
         }
       `}</style>
-      <div className="doctor-statement-print-modal bg-white w-full max-w-6xl rounded-2xl shadow-2xl border border-slate-300 flex flex-col max-h-[94vh] overflow-hidden animate-in fade-in text-slate-900">
+
+      {/* Dedicated Clean A4 Printable Doctor Account Statement (Hidden on screen, ONLY element printed!) */}
+      <div className="doctor-statement-a4-sheet hidden print:block bg-white text-black">
+        <div style={{ borderBottom: '2px solid #000000', paddingBottom: '8px', marginBottom: '12px' }}>
+          <div style={{ fontSize: '18pt', fontWeight: 900, color: '#000000', textTransform: 'uppercase' }}>
+            {toEnglishText(settings.labName, settings.labName || 'Pathology Laboratory')}
+          </div>
+          {settings.address && (
+            <div style={{ fontSize: '9pt', color: '#333333', marginTop: '2px' }}>
+              {toEnglishText(settings.address, settings.address)}
+              {settings.phone ? ` • Contact: ${settings.phone}` : ''}
+            </div>
+          )}
+        </div>
+
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '12px', fontSize: '10pt' }}>
+          <div>
+            <div style={{ fontSize: '12pt', fontWeight: 800, color: '#000000', textTransform: 'uppercase' }}>
+              {activeReportTab === 'all-doctors-summary'
+                ? 'All Doctors Monthly Account Summary'
+                : 'Doctor Account Statement'}
+            </div>
+            {activeReportTab !== 'all-doctors-summary' && (
+              <div style={{ marginTop: '3px', fontWeight: 700, color: '#000000' }}>
+                Doctor: {toEnglishText(currentDoctor?.name, currentDoctor?.name || 'Doctor')} ({monthlySheetData.commissionRate}%)
+              </div>
+            )}
+          </div>
+          <div style={{ textAlign: 'right', fontSize: '9.5pt', color: '#000000' }}>
+            <div><strong>Period:</strong> {monthlySheetData.rangeLabel}</div>
+            <div><strong>Printed On:</strong> {formatLedgerDateDMY(todayStr)}</div>
+          </div>
+        </div>
+
+        {activeReportTab === 'all-doctors-summary' ? (
+          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '9.5pt' }}>
+            <thead>
+              <tr style={{ backgroundColor: '#e6e6e6', color: '#000000' }}>
+                <th style={{ border: '1px solid #000000', padding: '6px', textAlign: 'left' }}>Doctor Name</th>
+                <th style={{ border: '1px solid #000000', padding: '6px', textAlign: 'right' }}>Patients</th>
+                <th style={{ border: '1px solid #000000', padding: '6px', textAlign: 'right' }}>Opening (Rs)</th>
+                <th style={{ border: '1px solid #000000', padding: '6px', textAlign: 'right' }}>Charges (Rs)</th>
+                <th style={{ border: '1px solid #000000', padding: '6px', textAlign: 'right' }}>Paid (Rs)</th>
+                <th style={{ border: '1px solid #000000', padding: '6px', textAlign: 'right' }}>Closing (Rs)</th>
+              </tr>
+            </thead>
+            <tbody>
+              {allDoctorsSummary.map((d, i) => (
+                <tr key={d.doctor.id} style={{ backgroundColor: i % 2 === 1 ? '#f7f7f7' : '#ffffff' }}>
+                  <td style={{ border: '1px solid #a6a6a6', padding: '5px 6px', fontWeight: 600 }}>{toEnglishText(d.doctor.name, d.doctor.name)}</td>
+                  <td style={{ border: '1px solid #a6a6a6', padding: '5px 6px', textAlign: 'right' }}>{d.patientCount}</td>
+                  <td style={{ border: '1px solid #a6a6a6', padding: '5px 6px', textAlign: 'right' }}>{d.openingBalance.toFixed(2)}</td>
+                  <td style={{ border: '1px solid #a6a6a6', padding: '5px 6px', textAlign: 'right', fontWeight: 700 }}>{d.totalValidCharges.toFixed(2)}</td>
+                  <td style={{ border: '1px solid #a6a6a6', padding: '5px 6px', textAlign: 'right' }}>{d.totalPaymentsMade.toFixed(2)}</td>
+                  <td style={{ border: '1px solid #a6a6a6', padding: '5px 6px', textAlign: 'right', fontWeight: 700 }}>{d.closingBalance.toFixed(2)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        ) : (
+          <>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '8px', marginBottom: '12px', fontSize: '9pt' }}>
+              <div style={{ border: '1px solid #000000', padding: '6px 8px', background: '#ffffff' }}>
+                <div style={{ color: '#333333', fontWeight: 700, textTransform: 'uppercase' }}>Opening Balance</div>
+                <div style={{ fontSize: '12pt', fontWeight: 800, color: '#000000' }}>Rs. {ledger.openingBalance.toFixed(2)}</div>
+              </div>
+              <div style={{ border: '1px solid #000000', padding: '6px 8px', background: '#f7f7f7' }}>
+                <div style={{ color: '#333333', fontWeight: 700, textTransform: 'uppercase' }}>Valid Charges</div>
+                <div style={{ fontSize: '12pt', fontWeight: 800, color: '#000000' }}>Rs. {ledger.totalValidCharges.toFixed(2)}</div>
+              </div>
+              <div style={{ border: '1px solid #000000', padding: '6px 8px', background: '#ffffff' }}>
+                <div style={{ color: '#333333', fontWeight: 700, textTransform: 'uppercase' }}>Payments Made</div>
+                <div style={{ fontSize: '12pt', fontWeight: 800, color: '#000000' }}>Rs. {ledger.totalPaymentsMade.toFixed(2)}</div>
+              </div>
+              <div style={{ border: '1.5px solid #000000', padding: '6px 8px', background: '#e6e6e6' }}>
+                <div style={{ color: '#000000', fontWeight: 700, textTransform: 'uppercase' }}>Closing Balance</div>
+                <div style={{ fontSize: '12pt', fontWeight: 900, color: '#000000' }}>Rs. {ledger.closingBalance.toFixed(2)}</div>
+              </div>
+            </div>
+
+            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '9.5pt' }}>
+              <thead>
+                <tr style={{ backgroundColor: '#e6e6e6', color: '#000000' }}>
+                  <th style={{ border: '1px solid #000000', padding: '6px', textAlign: 'center', width: '52px' }}>DATE</th>
+                  <th style={{ border: '1px solid #000000', padding: '6px', textAlign: 'left' }}>PATIENT NAME</th>
+                  <th style={{ border: '1px solid #000000', padding: '6px', textAlign: 'right', width: '105px' }}>TOTAL (BASE)</th>
+                  <th style={{ border: '1px solid #000000', padding: '6px', textAlign: 'right', width: '85px' }}>BALANCE</th>
+                  <th style={{ border: '1px solid #000000', padding: '6px', textAlign: 'right', width: '85px' }}>DISCOUNT</th>
+                  <th style={{ border: '1px solid #000000', padding: '6px', textAlign: 'right', width: '75px' }}>FREE</th>
+                </tr>
+              </thead>
+              <tbody>
+                {monthlySheetData.rows.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} style={{ border: '1px solid #a6a6a6', padding: '12px', textAlign: 'center', color: '#595959' }}>
+                      No patient entries found for this month.
+                    </td>
+                  </tr>
+                ) : (
+                  monthlySheetData.rows.map((r, i) => (
+                    <tr key={i} style={{ backgroundColor: i % 2 === 1 ? '#f7f7f7' : '#ffffff', breakInside: 'avoid' }}>
+                      <td style={{ border: '1px solid #a6a6a6', padding: '5px 6px', textAlign: 'center', fontWeight: 700 }}>{r.day}</td>
+                      <td style={{ border: '1px solid #a6a6a6', padding: '5px 6px', fontWeight: 600 }}>{r.patientName}</td>
+                      <td style={{ border: '1px solid #a6a6a6', padding: '5px 6px', textAlign: 'right', fontWeight: 700 }}>{r.total > 0 ? r.total.toFixed(2) : ''}</td>
+                      <td style={{ border: '1px solid #a6a6a6', padding: '5px 6px', textAlign: 'right' }}>{r.balance > 0 ? r.balance.toFixed(2) : ''}</td>
+                      <td style={{ border: '1px solid #a6a6a6', padding: '5px 6px', textAlign: 'right' }}>{r.discount > 0 ? r.discount.toFixed(2) : ''}</td>
+                      <td style={{ border: '1px solid #a6a6a6', padding: '5px 6px', textAlign: 'right' }}>{r.free > 0 ? r.free.toFixed(2) : ''}</td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+              <tfoot>
+                <tr style={{ backgroundColor: '#e6e6e6', fontWeight: 800 }}>
+                  <td style={{ borderTop: '1.5px solid #000000', borderBottom: '3px double #000000', borderLeft: '1px solid #808080', borderRight: '1px solid #808080', padding: '6px' }} />
+                  <td style={{ borderTop: '1.5px solid #000000', borderBottom: '3px double #000000', borderLeft: '1px solid #808080', borderRight: '1px solid #808080', padding: '6px' }}>TOTAL ({monthlySheetData.rows.length} Patients)</td>
+                  <td style={{ borderTop: '1.5px solid #000000', borderBottom: '3px double #000000', borderLeft: '1px solid #808080', borderRight: '1px solid #808080', padding: '6px', textAlign: 'right' }}>{monthlySheetData.totalSum.toFixed(2)}</td>
+                  <td style={{ borderTop: '1.5px solid #000000', borderBottom: '3px double #000000', borderLeft: '1px solid #808080', borderRight: '1px solid #808080', padding: '6px', textAlign: 'right' }}>{monthlySheetData.balanceSum.toFixed(2)}</td>
+                  <td style={{ borderTop: '1.5px solid #000000', borderBottom: '3px double #000000', borderLeft: '1px solid #808080', borderRight: '1px solid #808080', padding: '6px', textAlign: 'right' }}>{monthlySheetData.discountSum.toFixed(2)}</td>
+                  <td style={{ borderTop: '1.5px solid #000000', borderBottom: '3px double #000000', borderLeft: '1px solid #808080', borderRight: '1px solid #808080', padding: '6px', textAlign: 'right' }}>{monthlySheetData.freeSum.toFixed(2)}</td>
+                </tr>
+              </tfoot>
+            </table>
+
+            <table style={{ width: '58%', borderCollapse: 'collapse', fontSize: '9.5pt', marginTop: '14px' }}>
+              <tbody>
+                <tr>
+                  <td style={{ border: '1px solid #808080', padding: '5px 8px', fontWeight: 700, color: '#000000' }}>DOCTOR SHARE ({monthlySheetData.commissionRate}%)</td>
+                  <td style={{ border: '1px solid #808080', padding: '5px 8px', textAlign: 'right', fontWeight: 700, color: '#000000' }}>Rs. {monthlySheetData.doctorGrossCommission.toFixed(2)}</td>
+                </tr>
+                {monthlySheetData.directCreditSum > 0 && (
+                  <tr>
+                    <td style={{ border: '1px solid #808080', padding: '5px 8px', fontWeight: 700, color: '#000000' }}>PLUS DIRECT CREDIT / BONUS</td>
+                    <td style={{ border: '1px solid #808080', padding: '5px 8px', textAlign: 'right', fontWeight: 700, color: '#000000' }}>+ Rs. {monthlySheetData.directCreditSum.toFixed(2)}</td>
+                  </tr>
+                )}
+                <tr>
+                  <td style={{ border: '1px solid #808080', padding: '5px 8px', fontWeight: 700, color: '#000000' }}>MINUS BALANCE (FROM DOCTOR)</td>
+                  <td style={{ border: '1px solid #808080', padding: '5px 8px', textAlign: 'right', fontWeight: 700, color: '#000000' }}>- Rs. {monthlySheetData.balanceSum.toFixed(2)}</td>
+                </tr>
+                <tr style={{ backgroundColor: '#d9d9d9' }}>
+                  <td style={{ border: '1.5px solid #000000', padding: '6px 8px', fontWeight: 900, color: '#000000' }}>PAY FOR DOCTOR (NET)</td>
+                  <td style={{ border: '1.5px solid #000000', padding: '6px 8px', textAlign: 'right', fontWeight: 900, color: '#000000' }}>Rs. {monthlySheetData.netPayForDoctor.toFixed(2)}</td>
+                </tr>
+                <tr>
+                  <td style={{ border: '1px solid #bfbfbf', padding: '4px 8px', color: '#333333' }}>Info: Total Balance</td>
+                  <td style={{ border: '1px solid #bfbfbf', padding: '4px 8px', textAlign: 'right', color: '#333333' }}>Rs. {monthlySheetData.balanceSum.toFixed(2)}</td>
+                </tr>
+                <tr>
+                  <td style={{ border: '1px solid #bfbfbf', padding: '4px 8px', color: '#333333' }}>Info: Total Discount Patient</td>
+                  <td style={{ border: '1px solid #bfbfbf', padding: '4px 8px', textAlign: 'right', color: '#333333' }}>Rs. {monthlySheetData.discountSum.toFixed(2)}</td>
+                </tr>
+                <tr>
+                  <td style={{ border: '1px solid #bfbfbf', padding: '4px 8px', color: '#333333' }}>Info: Total Free</td>
+                  <td style={{ border: '1px solid #bfbfbf', padding: '4px 8px', textAlign: 'right', color: '#333333' }}>Rs. {monthlySheetData.freeSum.toFixed(2)}</td>
+                </tr>
+              </tbody>
+            </table>
+          </>
+        )}
+
+        <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: '48px', fontSize: '9.5pt', color: '#000000' }}>
+          <div style={{ borderTop: '1px solid #000000', paddingTop: '4px', minWidth: '170px', textAlign: 'center' }}>
+            Prepared By (Lab)
+          </div>
+          <div style={{ borderTop: '1px solid #000000', paddingTop: '4px', minWidth: '170px', textAlign: 'center' }}>
+            Doctor Signature / Verified
+          </div>
+        </div>
+      </div>
+
+      <div className="doctor-statement-print-modal print:hidden bg-white w-full max-w-6xl rounded-2xl shadow-2xl border border-slate-300 flex flex-col max-h-[94vh] overflow-hidden animate-in fade-in text-slate-900">
         {/* Header */}
         <div className="no-print p-3 sm:p-4 pl-chrome-bar flex items-center justify-between border-b-2">
           <div className="flex items-center gap-2.5">
@@ -730,6 +974,18 @@ export const DoctorStatementModal: React.FC<DoctorStatementModalProps> = ({
                 onChange={(e) => setSelectedMonth(e.target.value)}
                 className="min-w-[145px] px-2 py-1 bg-white border border-slate-300 rounded-lg text-xs font-bold font-mono"
               />
+              {latestPatientMonthHint && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedMonth(latestPatientMonthHint.month)}
+                  className="px-2 py-1 bg-amber-100 hover:bg-amber-200 border border-amber-300 text-amber-950 font-bold rounded-lg text-[11px] cursor-pointer transition"
+                  title={isMr ? 'रुग्ण असलेल्या महिन्यावर थेट जा' : 'Jump to latest month with patients'}
+                >
+                  {isMr
+                    ? `${latestPatientMonthHint.month} (${latestPatientMonthHint.count} रुग्ण)`
+                    : `${latestPatientMonthHint.month} (${latestPatientMonthHint.count})`}
+                </button>
+              )}
 
               <button
                 type="button"
@@ -799,9 +1055,18 @@ export const DoctorStatementModal: React.FC<DoctorStatementModalProps> = ({
 
               <button
                 type="button"
+                onClick={handleCopyExcelTable}
+                className="flex items-center gap-1 px-2.5 py-1.5 bg-indigo-700 hover:bg-indigo-600 text-white font-bold rounded-lg transition cursor-pointer"
+                title={isMr ? 'डुप्लिकेट फाईलशिवाय टेबल कॉपी करा आणि Excel / Sheets / WhatsApp मध्ये Paste करा' : 'Copy live table to paste into Excel/Sheets without duplicate files'}
+              >
+                <Copy className="w-3.5 h-3.5" />
+                <span>{isMr ? 'कॉपी' : 'Copy'}</span>
+              </button>
+              <button
+                type="button"
                 onClick={handleExportExcel}
                 className="flex items-center gap-1 px-2.5 py-1.5 bg-teal-700 hover:bg-teal-600 text-white font-bold rounded-lg transition cursor-pointer"
-                title={isMr ? 'प्रिंट-रेडी Excel (.xlsx) फाईल डाउनलोड करा' : 'Download Print-Ready Excel (.xlsx)'}
+                title={isMr ? 'सुंदर फॉरमॅट केलेली अनलॉक Excel (.xlsx) फाईल डाउनलोड करा (रोजचे पाहण्यासाठी वरचे कॉपी किंवा टॅब ३ वापरा)' : 'Download Styled Unlocked Excel (.xlsx)'}
               >
                 <FileSpreadsheet className="w-3.5 h-3.5" />
                 <span>Excel</span>
@@ -811,7 +1076,7 @@ export const DoctorStatementModal: React.FC<DoctorStatementModalProps> = ({
                   type="button"
                   onClick={handleExportAnnualExcel}
                   className="flex items-center gap-1 px-2.5 py-1.5 bg-emerald-700 hover:bg-emerald-600 text-white font-bold rounded-lg transition cursor-pointer"
-                  title={isMr ? 'एका वर्षाची 12 महिन्यांची अनलॉक Excel फाईल डाउनलोड करा' : 'Download 12-Month Unlocked Annual Excel (.xlsx)'}
+                  title={isMr ? 'वार्षिक Summary + 12 महिन्यांचे अनलॉक Excel शीट्स डाउनलोड करा' : 'Download Annual Summary + 12-Month Unlocked Excel (.xlsx)'}
                 >
                   <FileSpreadsheet className="w-3.5 h-3.5" />
                   <span>{isMr ? 'वार्षिक Excel' : '12M Excel'}</span>
@@ -821,7 +1086,7 @@ export const DoctorStatementModal: React.FC<DoctorStatementModalProps> = ({
                 type="button"
                 onClick={handleExportCSV}
                 className="flex items-center gap-1 px-2 py-1.5 bg-slate-800 hover:bg-slate-700 text-white font-bold rounded-lg transition cursor-pointer"
-                title={isMr ? 'CSV फाईल डाउनलोड करा' : 'Export CSV'}
+                title={isMr ? 'CSV फक्त कच्चा डेटा बॅकअप / Tally इम्पोर्टसाठी (रंगीत अकाउंटसाठी Excel वापरा)' : 'Raw CSV data backup for Tally / Sheets import (use Excel for formatted sheet)'}
               >
                 <Download className="w-3.5 h-3.5" />
                 <span className="text-[11px]">CSV</span>
@@ -830,7 +1095,7 @@ export const DoctorStatementModal: React.FC<DoctorStatementModalProps> = ({
                 type="button"
                 onClick={handlePrintAndLogStatement}
                 className="flex items-center gap-1 px-2.5 py-1.5 bg-sky-600 hover:bg-sky-500 text-white font-bold rounded-lg transition cursor-pointer"
-                title={isMr ? "स्टेटमेंट प्रिंट करा व ९.१३ इतिहासात जतन करा" : "Print Statement & Log History (9.13)"}
+                title={isMr ? 'स्वच्छ A4 डॉक्टर अकाउंट स्टेटमेंट प्रिंट करा' : 'Print clean A4 Doctor Account Statement'}
               >
                 <Printer className="w-3.5 h-3.5" />
                 <span>{isMr ? 'प्रिंट व नोंद' : 'Print'}</span>
@@ -1416,20 +1681,20 @@ export const DoctorStatementModal: React.FC<DoctorStatementModalProps> = ({
 
               {patientListViewMode === 'sheet' ? (
                 <div className="p-3 space-y-3">
-                  <div className="overflow-x-auto border border-slate-300 rounded-lg">
-                    <table className="w-full text-left text-xs border-collapse font-mono">
+                  <div className="overflow-x-auto border border-slate-300 rounded-lg select-text">
+                    <table className="w-full text-left text-xs border-collapse font-mono select-text">
                       <thead>
-                        <tr className="bg-slate-100 border-b border-slate-300 text-[11px] font-black text-slate-900">
+                        <tr className="bg-teal-50 border-b border-teal-200 text-[11px] font-black text-teal-950">
                           <th colSpan={6} className="py-1.5 px-3 tracking-wide">
-                            {monthlySheetData.rangeLabel}
+                            {monthlySheetData.rangeLabel} — {toEnglishText(currentDoctor?.name, currentDoctor?.name || 'Doctor')} ({monthlySheetData.commissionRate}%)
                           </th>
                         </tr>
-                        <tr className="bg-slate-50 border-b-2 border-slate-400 text-[11px] font-black text-slate-800 uppercase">
-                          <th className="py-2 px-2.5 text-center w-14 border-r border-slate-200">DATE</th>
-                          <th className="py-2 px-2.5 border-r border-slate-200">PATIENT NAME</th>
-                          <th className="py-2 px-2.5 text-right w-24 border-r border-slate-200">TOTAL</th>
-                          <th className="py-2 px-2.5 text-right w-24 border-r border-slate-200">BALANCE</th>
-                          <th className="py-2 px-2.5 text-right w-24 border-r border-slate-200">DISCOUNT</th>
+                        <tr className="bg-teal-700 border-b-2 border-teal-900 text-[11px] font-black text-white uppercase">
+                          <th className="py-2 px-2.5 text-center w-14 border-r border-teal-600">DATE</th>
+                          <th className="py-2 px-2.5 border-r border-teal-600">PATIENT NAME</th>
+                          <th className="py-2 px-2.5 text-right w-28 border-r border-teal-600">TOTAL (BASE)</th>
+                          <th className="py-2 px-2.5 text-right w-24 border-r border-teal-600">BALANCE</th>
+                          <th className="py-2 px-2.5 text-right w-24 border-r border-teal-600">DISCOUNT</th>
                           <th className="py-2 px-2.5 text-right w-24">FREE</th>
                         </tr>
                       </thead>
