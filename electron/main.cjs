@@ -1132,12 +1132,33 @@ async function checkGithubReleaseApiFallback(manual = false) {
       res.on('end', resolve);
       res.on('error', reject);
     });
+    if (status === 404) {
+      sendUpdateStatus({
+        status: 'up-to-date',
+        version: app.getVersion(),
+        manual,
+        percent: 100,
+        error: undefined,
+      });
+      return {
+        status: 'up-to-date',
+        version: app.getVersion(),
+        currentVersion: app.getVersion(),
+      };
+    }
     if (status < 200 || status >= 300) {
       throw new Error(`HTTP ${status} from GitHub Releases API.`);
     }
     const data = JSON.parse(Buffer.concat(chunks).toString('utf8'));
     const remoteVer = String(data?.tag_name || '').replace(/^v/i, '').trim();
     const releasePageUrl = String(data?.html_url || releasePageFallback);
+    const releasedAt = String(data?.published_at || '').slice(0, 10) || undefined;
+    const rawBody = String(data?.body || data?.name || '')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/\r\n/g, '\n')
+      .trim()
+      .slice(0, 1200);
+    const notes = rawBody || undefined;
     const assets = Array.isArray(data?.assets) ? data.assets : [];
     const exeAsset =
       assets.find((a) => /patholab.*setup.*\.exe$/i.test(String(a?.name || ''))) ||
@@ -1150,6 +1171,8 @@ async function checkGithubReleaseApiFallback(manual = false) {
       sendUpdateStatus({
         status: 'available',
         version: remoteVer,
+        notes,
+        releasedAt,
         manual,
         percent: 0,
         downloadUrl,
@@ -1159,6 +1182,8 @@ async function checkGithubReleaseApiFallback(manual = false) {
       return {
         status: 'available',
         version: remoteVer,
+        notes,
+        releasedAt,
         currentVersion: app.getVersion(),
         downloadUrl,
         releasePageUrl,
@@ -1168,6 +1193,8 @@ async function checkGithubReleaseApiFallback(manual = false) {
     sendUpdateStatus({
       status: 'up-to-date',
       version: remoteVer || app.getVersion(),
+      notes,
+      releasedAt,
       manual,
       percent: 100,
       releasePageUrl,
@@ -1176,6 +1203,8 @@ async function checkGithubReleaseApiFallback(manual = false) {
     return {
       status: 'up-to-date',
       version: remoteVer || app.getVersion(),
+      notes,
+      releasedAt,
       currentVersion: app.getVersion(),
       releasePageUrl,
     };
@@ -1264,9 +1293,21 @@ function initAutoUpdater() {
     });
 
     autoUpdater.on('update-available', (info) => {
+      const rawNotes = Array.isArray(info?.releaseNotes)
+        ? info.releaseNotes.map((n) => (typeof n === 'string' ? n : n?.note || '')).join('\n')
+        : typeof info?.releaseNotes === 'string'
+        ? info.releaseNotes
+        : '';
+      const notes = rawNotes
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/\r\n/g, '\n')
+        .trim()
+        .slice(0, 1200) || undefined;
       sendUpdateStatus({
         status: 'available',
         version: info?.version,
+        notes,
+        releasedAt: info?.releaseDate ? String(info.releaseDate).slice(0, 10) : undefined,
         manual: isManualUpdateCheck,
         percent: 0,
         error: undefined,
@@ -1380,9 +1421,21 @@ ipcMain.handle('patholab:check-updates', async () => {
       const remoteVer = result?.updateInfo?.version;
       const isNewer = Boolean(remoteVer && compareSemverSimple(remoteVer, app.getVersion()) > 0);
       if (isNewer) {
+        const rawNotes = Array.isArray(result?.updateInfo?.releaseNotes)
+          ? result.updateInfo.releaseNotes.map((n) => (typeof n === 'string' ? n : n?.note || '')).join('\n')
+          : typeof result?.updateInfo?.releaseNotes === 'string'
+          ? result.updateInfo.releaseNotes
+          : '';
+        const notes = rawNotes
+          .replace(/<[^>]+>/g, ' ')
+          .replace(/\r\n/g, '\n')
+          .trim()
+          .slice(0, 1200) || undefined;
         return {
           status: 'available',
           version: remoteVer,
+          notes,
+          releasedAt: result?.updateInfo?.releaseDate ? String(result.updateInfo.releaseDate).slice(0, 10) : undefined,
           currentVersion: app.getVersion(),
           releasePageUrl: getLatestReleasesPageUrl(),
         };

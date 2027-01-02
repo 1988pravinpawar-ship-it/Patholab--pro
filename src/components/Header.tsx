@@ -68,6 +68,8 @@ interface DesktopUpdatePayload {
   message?: string;
   downloadUrl?: string;
   releasePageUrl?: string;
+  notes?: string;
+  releasedAt?: string;
 }
 
 interface PatholabDesktopBridge {
@@ -146,6 +148,41 @@ export const Header: React.FC<HeaderProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [showDisplayMenu, showEditLabModal, showInstallModal, showDesktopUpdateModal, showCloudSyncModal]);
 
+  const isNoNewVersionError = useCallback((raw?: string) => {
+    const lower = String(raw || '').toLowerCase();
+    return (
+      lower.includes('404') ||
+      lower.includes('latest.yml') ||
+      lower.includes('cannot find') ||
+      lower.includes('authentication token') ||
+      lower.includes('no published')
+    );
+  }, []);
+
+  const parseUpdateNoteLines = useCallback(
+    (rawNotes?: string, version?: string): string[] => {
+      const cleaned = String(rawNotes || '')
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/\r\n/g, '\n')
+        .split('\n')
+        .map((line) => line.replace(/^[\s#*•\-–—]+/, '').replace(/\*\*/g, '').trim())
+        .filter((line) => line.length > 0);
+      if (cleaned.length > 0) {
+        return cleaned.slice(0, 10);
+      }
+      return isMr
+        ? [
+            `नवीन व्हर्जन v${version || 'latest'} मध्ये कामगिरी सुधारणा, स्थिरता व बग दुरुस्ती समाविष्ट आहे.`,
+            'तुमचे सर्व पेशंट रिपोर्ट्स, बिले, डॉक्टर माहिती व सेटिंग्ज सुरक्षित राहतील.',
+          ]
+        : [
+            `Version v${version || 'latest'} includes performance improvements, stability, and bug fixes.`,
+            'All patient reports, bills, doctor records, and settings remain safely preserved.',
+          ];
+    },
+    [isMr]
+  );
+
   const formatUpdateErrorMessage = useCallback(
     (raw?: string) => {
       const msg = String(raw || '').trim();
@@ -157,8 +194,8 @@ export const Header: React.FC<HeaderProps> = ({
         lower.includes('authentication token')
       ) {
         return isMr
-          ? 'GitHub Release (latest.yml) सापडली नाही (404). कृपया GitHub Repo "Public" ठेवा आणि Actions मध्ये Release तयार झाल्याची खात्री करा.'
-          : 'GitHub Release (latest.yml) not found (404). Make sure the GitHub repo is Public and the latest Release has finished publishing.';
+          ? `नवीन व्हर्जन उपलब्ध नाही — तुमचे सध्याचे व्हर्जन (v${APP_VERSION}) अद्ययावत आहे.`
+          : `New version not available — current version (v${APP_VERSION}) is up to date.`;
       }
       if (
         lower.includes('enotfound') ||
@@ -168,8 +205,8 @@ export const Header: React.FC<HeaderProps> = ({
         lower.includes('network')
       ) {
         return isMr
-          ? 'इंटरनेट किंवा GitHub सर्व्हरशी संपर्क होऊ शकला नाही. इंटरनेट कनेक्शन तपासा.'
-          : 'Could not reach GitHub update server. Please check your internet connection.';
+          ? 'इंटरनेट कनेक्शन नाही किंवा अपडेट सर्व्हरशी संपर्क होऊ शकला नाही.'
+          : 'Could not reach update server. Please check your internet connection.';
       }
       if (
         lower.includes('err_cert_authority_invalid') ||
@@ -179,13 +216,13 @@ export const Header: React.FC<HeaderProps> = ({
         lower.includes('certificate')
       ) {
         return isMr
-          ? 'Windows 7 चे जुने SSL प्रमाणपत्र किंवा संगणकाची चुकीची तारीख/वेळ यामुळे ऑटो-अपडेट अडले आहे. कृपया PC Date/Time तपासा किंवा नवीन Setup ZIP/Offline HTML मॅन्युअली डाउनलोड करा.'
-          : 'Windows 7 SSL certificate or wrong PC Date/Time blocked HTTPS auto-update. Check Date/Time or download the latest Setup ZIP/Offline HTML manually.';
+          ? 'Windows 7 चे जुने SSL प्रमाणपत्र किंवा संगणकाची चुकीची तारीख/वेळ यामुळे ऑटो-अपडेट अडले आहे. कृपया PC Date/Time तपासा.'
+          : 'Windows 7 SSL certificate or wrong PC Date/Time blocked HTTPS auto-update. Please check Date/Time.';
       }
       if (lower.includes('403') || lower.includes('rate limit')) {
         return isMr
-          ? 'GitHub कडून तात्पुरती मर्यादा आली आहे (403). काही मिनिटांनी पुन्हा प्रयत्न करा.'
-          : 'GitHub rate limit reached (403). Please try again in a few minutes.';
+          ? 'अपडेट सर्व्हरकडून तात्पुरती मर्यादा आली आहे (403). काही मिनिटांनी पुन्हा प्रयत्न करा.'
+          : 'Update server rate limit reached (403). Please try again in a few minutes.';
       }
       const singleLine = msg.replace(/\s+/g, ' ').split(/Headers:|"content-security-policy"/i)[0].trim();
       if (!singleLine) {
@@ -218,18 +255,28 @@ export const Header: React.FC<HeaderProps> = ({
           const curVer = res?.currentVersion || APP_VERSION;
           if (res?.status === 'downloaded') {
             setDesktopUpdateState({ ...res, status: 'downloaded', percent: 100 });
-            setAvailableUpdate({ version: res.version || 'latest' });
+            setAvailableUpdate((prev) => ({
+              version: res.version || prev?.version || 'latest',
+              notes: res.notes || prev?.notes,
+              releasedAt: res.releasedAt || prev?.releasedAt,
+              releasePageUrl: res.releasePageUrl || prev?.releasePageUrl,
+            }));
             setShowDesktopUpdateModal(true);
           } else if (res?.status === 'available') {
             setDesktopUpdateState(res);
-            setAvailableUpdate({ version: res.version || 'latest' });
+            setAvailableUpdate({
+              version: res.version || 'latest',
+              notes: res.notes,
+              releasedAt: res.releasedAt,
+              releasePageUrl: res.releasePageUrl,
+            });
             setShowDesktopUpdateModal(true);
             if (manual) {
               setDownloadBanner({
                 ok: true,
                 text: isMr
-                  ? `🆕 नवीन अपडेट (${res.version}) आले आहे! डाउनलोड करण्यासाठी पॉपअपमधून परवानगी द्या.`
-                  : `🆕 Update (${res.version}) is available! Confirm in the popup to download.`,
+                  ? `🆕 नवीन अपडेट (v${res.version}) आले आहे! काय अपडेट होत आहे ते पॉपअपमध्ये पहा.`
+                  : `🆕 Update (v${res.version}) is available! Review what's new in the popup.`,
               });
             }
           } else if (res?.status === 'up-to-date') {
@@ -238,14 +285,21 @@ export const Header: React.FC<HeaderProps> = ({
               setDownloadBanner({
                 ok: true,
                 text: isMr
-                  ? `✅ तुमचे सॉफ्टवेअर पूर्णपणे अद्ययावत आहे (v${curVer})!`
-                  : `✅ PathoLab Pro is up to date (v${curVer})!`,
+                  ? `✅ नवीन व्हर्जन उपलब्ध नाही — तुमचे सध्याचे व्हर्जन (v${curVer}) अद्ययावत आहे!`
+                  : `✅ New version not available — current version (v${curVer}) is up to date!`,
               });
-              setTimeout(() => setDownloadBanner(null), 4000);
+              setTimeout(() => setDownloadBanner(null), 5000);
             }
           } else if (res?.status === 'downloading') {
             setDesktopUpdateState(res);
-            if (res.version) setAvailableUpdate({ version: res.version, releasePageUrl: res.releasePageUrl });
+            if (res.version) {
+              setAvailableUpdate((prev) => ({
+                version: res.version || prev?.version || 'latest',
+                notes: res.notes || prev?.notes,
+                releasedAt: res.releasedAt || prev?.releasedAt,
+                releasePageUrl: res.releasePageUrl || prev?.releasePageUrl,
+              }));
+            }
             if (manual) {
               setDownloadBanner({
                 ok: true,
@@ -257,32 +311,37 @@ export const Header: React.FC<HeaderProps> = ({
           } else if (res?.status === 'unpackaged') {
             if (manual) {
               setDownloadBanner({
-                ok: false,
+                ok: true,
                 text: isMr
-                  ? 'ऑटो-अपडेट फक्त इन्स्टॉल केलेल्या Windows Setup.exe मध्ये चालते.'
-                  : 'Auto-update runs in the installed Windows Setup.exe build.',
+                  ? `✅ सध्याचे व्हर्जन v${curVer} चालू आहे. ऑटो-अपडेट फक्त इन्स्टॉल केलेल्या Windows Setup.exe मध्ये चालते.`
+                  : `✅ Current version v${curVer} is running. Auto-update runs in the installed Windows Setup.exe build.`,
               });
             }
           } else if (manual) {
-            const friendly = formatUpdateErrorMessage(res?.message);
-            const fallbackUrl =
-              res?.downloadUrl || res?.releasePageUrl || `https://github.com/${DEFAULT_GITHUB_REPO}/releases/latest`;
-            setDownloadBanner({
-              ok: false,
-              text: isMr ? `⚠️ ${friendly}` : `⚠️ ${friendly}`,
-              actionUrl: fallbackUrl,
-              actionLabel: isMr ? 'GitHub वरून डाउनलोड करा' : 'Download from GitHub',
-            });
+            if (isNoNewVersionError(res?.message)) {
+              setAvailableUpdate(null);
+              setDownloadBanner({
+                ok: true,
+                text: isMr
+                  ? `✅ नवीन व्हर्जन उपलब्ध नाही — तुमचे सध्याचे व्हर्जन (v${curVer}) अद्ययावत आहे!`
+                  : `✅ New version not available — current version (v${curVer}) is up to date!`,
+              });
+              setTimeout(() => setDownloadBanner(null), 5000);
+            } else {
+              const friendly = formatUpdateErrorMessage(res?.message);
+              setDownloadBanner({
+                ok: false,
+                text: `⚠️ ${friendly}`,
+              });
+            }
           }
         } catch {
           if (manual) {
             setDownloadBanner({
               ok: false,
               text: isMr
-                ? 'GitHub अपडेट सर्व्हरशी संपर्क होऊ शकला नाही.'
-                : 'Could not reach GitHub update server.',
-              actionUrl: `https://github.com/${DEFAULT_GITHUB_REPO}/releases/latest`,
-              actionLabel: isMr ? 'GitHub Release उघडा' : 'Open GitHub Release',
+                ? 'अपडेट सर्व्हरशी संपर्क होऊ शकला नाही. कृपया इंटरनेट तपासा.'
+                : 'Could not reach update server. Please check your internet connection.',
             });
           }
         } finally {
@@ -388,10 +447,10 @@ export const Header: React.FC<HeaderProps> = ({
             setDownloadBanner({
               ok: true,
               text: isMr
-                ? `✅ तुमचे सॉफ्टवेअर पूर्णपणे अद्ययावत आहे (${APP_VERSION})!`
-                : `✅ PathoLab Pro is up to date (${APP_VERSION})!`,
+                ? `✅ नवीन व्हर्जन उपलब्ध नाही — तुमचे सध्याचे व्हर्जन (v${APP_VERSION}) अद्ययावत आहे!`
+                : `✅ New version not available — current version (v${APP_VERSION}) is up to date!`,
             });
-            setTimeout(() => setDownloadBanner(null), 4000);
+            setTimeout(() => setDownloadBanner(null), 5000);
           }
         }
       } catch {
@@ -405,7 +464,7 @@ export const Header: React.FC<HeaderProps> = ({
         setIsCheckingUpdate(false);
       }
     },
-    [formatUpdateErrorMessage, isMr, settings.onlineServerUrl]
+    [formatUpdateErrorMessage, isMr, isNoNewVersionError, settings.onlineServerUrl]
   );
 
   // Subscribe to background GitHub Releases auto-updater events inside Windows Desktop .exe
@@ -423,7 +482,12 @@ export const Header: React.FC<HeaderProps> = ({
 
       if (payload.status === 'available' || payload.status === 'downloading') {
         if (payload.version) {
-          setAvailableUpdate((prev) => ({ version: payload.version || prev?.version || 'latest' }));
+          setAvailableUpdate((prev) => ({
+            version: payload.version || prev?.version || 'latest',
+            notes: payload.notes || prev?.notes,
+            releasedAt: payload.releasedAt || prev?.releasedAt,
+            releasePageUrl: payload.releasePageUrl || prev?.releasePageUrl,
+          }));
         }
         if (payload.status === 'available') {
           let dismissedToday = false;
@@ -443,7 +507,12 @@ export const Header: React.FC<HeaderProps> = ({
           }
         }
       } else if (payload.status === 'downloaded') {
-        setAvailableUpdate({ version: payload.version || 'latest' });
+        setAvailableUpdate((prev) => ({
+          version: payload.version || prev?.version || 'latest',
+          notes: payload.notes || prev?.notes,
+          releasedAt: payload.releasedAt || prev?.releasedAt,
+          releasePageUrl: payload.releasePageUrl || prev?.releasePageUrl,
+        }));
         setShowDesktopUpdateModal(true);
       } else if (payload.status === 'up-to-date') {
         setAvailableUpdate(null);
@@ -451,21 +520,28 @@ export const Header: React.FC<HeaderProps> = ({
           setDownloadBanner({
             ok: true,
             text: isMr
-              ? `✅ तुमचे सॉफ्टवेअर पूर्णपणे अद्ययावत आहे (v${payload.currentVersion || APP_VERSION})!`
-              : `✅ PathoLab Pro is up to date (v${payload.currentVersion || APP_VERSION})!`,
+              ? `✅ नवीन व्हर्जन उपलब्ध नाही — तुमचे सध्याचे व्हर्जन (v${payload.currentVersion || APP_VERSION}) अद्ययावत आहे!`
+              : `✅ New version not available — current version (v${payload.currentVersion || APP_VERSION}) is up to date!`,
           });
-          setTimeout(() => setDownloadBanner(null), 4000);
+          setTimeout(() => setDownloadBanner(null), 5000);
         }
       } else if (payload.status === 'error' && payload.manual) {
-        const friendly = formatUpdateErrorMessage(payload.message);
-        const fallbackUrl =
-          payload.downloadUrl || payload.releasePageUrl || `https://github.com/${DEFAULT_GITHUB_REPO}/releases/latest`;
-        setDownloadBanner({
-          ok: false,
-          text: isMr ? `⚠️ ${friendly}` : `⚠️ ${friendly}`,
-          actionUrl: fallbackUrl,
-          actionLabel: isMr ? 'GitHub वरून डाउनलोड करा' : 'Download from GitHub',
-        });
+        if (isNoNewVersionError(payload.message)) {
+          setAvailableUpdate(null);
+          setDownloadBanner({
+            ok: true,
+            text: isMr
+              ? `✅ नवीन व्हर्जन उपलब्ध नाही — तुमचे सध्याचे व्हर्जन (v${payload.currentVersion || APP_VERSION}) अद्ययावत आहे!`
+              : `✅ New version not available — current version (v${payload.currentVersion || APP_VERSION}) is up to date!`,
+          });
+          setTimeout(() => setDownloadBanner(null), 5000);
+        } else {
+          const friendly = formatUpdateErrorMessage(payload.message);
+          setDownloadBanner({
+            ok: false,
+            text: `⚠️ ${friendly}`,
+          });
+        }
       }
     });
 
@@ -474,7 +550,12 @@ export const Header: React.FC<HeaderProps> = ({
         if (!initial) return;
         setDesktopUpdateState(initial);
         if (initial.status === 'downloaded') {
-          setAvailableUpdate({ version: initial.version || 'latest' });
+          setAvailableUpdate({
+            version: initial.version || 'latest',
+            notes: initial.notes,
+            releasedAt: initial.releasedAt,
+            releasePageUrl: initial.releasePageUrl,
+          });
           setShowDesktopUpdateModal(true);
         }
       }).catch(() => {});
@@ -483,7 +564,7 @@ export const Header: React.FC<HeaderProps> = ({
     return () => {
       unsubscribe();
     };
-  }, [formatUpdateErrorMessage, isMr]);
+  }, [formatUpdateErrorMessage, isMr, isNoNewVersionError]);
 
   // Keep Electron background polling toggle synchronized with Settings
   useEffect(() => {
@@ -1250,7 +1331,7 @@ export const Header: React.FC<HeaderProps> = ({
               rel="noopener noreferrer"
               className="shrink-0 px-2.5 py-0.5 rounded bg-white text-slate-900 hover:bg-slate-100 text-[11px] font-extrabold whitespace-nowrap"
             >
-              {downloadBanner.actionLabel || (isMr ? 'GitHub वरून डाउनलोड करा' : 'Download')}
+              {downloadBanner.actionLabel || (isMr ? 'अपडेट फाईल डाउनलोड करा' : 'Download Update')}
             </a>
           )}
           <button
@@ -1266,40 +1347,62 @@ export const Header: React.FC<HeaderProps> = ({
       {availableUpdate && dismissedUpdateVersion !== availableUpdate.version && (
         <div className="px-3 sm:px-4 py-2 bg-amber-500 text-slate-950 text-xs font-extrabold flex flex-wrap items-center justify-center gap-2 sm:gap-3 border-t border-amber-600">
           {desktopUpdateState?.status === 'downloading' ? (
-            <span>
-              {(() => {
-                const gotMb =
-                  desktopUpdateState.transferredBytes && desktopUpdateState.transferredBytes > 0
-                    ? (desktopUpdateState.transferredBytes / (1024 * 1024)).toFixed(1)
-                    : null;
-                const totMb =
-                  desktopUpdateState.totalBytes && desktopUpdateState.totalBytes > 0
-                    ? (desktopUpdateState.totalBytes / (1024 * 1024)).toFixed(1)
-                    : null;
-                const mbPart = gotMb && totMb ? ` (${gotMb} / ${totMb} MB)` : gotMb ? ` (${gotMb} MB)` : '';
-                const retryPart =
-                  desktopUpdateState.attempt && desktopUpdateState.attempt > 1
-                    ? isMr
-                      ? ` · पुन्हा प्रयत्न ${desktopUpdateState.attempt}/${desktopUpdateState.maxAttempts || 3}`
-                      : ` · Retry ${desktopUpdateState.attempt}/${desktopUpdateState.maxAttempts || 3}`
-                    : '';
-                return isMr
-                  ? `⬇️ नवीन अपडेट (v${availableUpdate.version}) डाउनलोड होत आहे... ${desktopUpdateState.percent ?? 0}%${mbPart}${retryPart} (काम चालू ठेवू शकता)`
-                  : `⬇️ Downloading update (v${availableUpdate.version})... ${desktopUpdateState.percent ?? 0}%${mbPart}${retryPart} (you can keep working)`;
-              })()}
-            </span>
+            <div className="flex flex-wrap items-center justify-center gap-2 text-center">
+              <span>
+                {(() => {
+                  const gotMb =
+                    desktopUpdateState.transferredBytes && desktopUpdateState.transferredBytes > 0
+                      ? (desktopUpdateState.transferredBytes / (1024 * 1024)).toFixed(1)
+                      : null;
+                  const totMb =
+                    desktopUpdateState.totalBytes && desktopUpdateState.totalBytes > 0
+                      ? (desktopUpdateState.totalBytes / (1024 * 1024)).toFixed(1)
+                      : null;
+                  const mbPart = gotMb && totMb ? ` (${gotMb} / ${totMb} MB)` : gotMb ? ` (${gotMb} MB)` : '';
+                  const retryPart =
+                    desktopUpdateState.attempt && desktopUpdateState.attempt > 1
+                      ? isMr
+                        ? ` · पुन्हा प्रयत्न ${desktopUpdateState.attempt}/${desktopUpdateState.maxAttempts || 3}`
+                        : ` · Retry ${desktopUpdateState.attempt}/${desktopUpdateState.maxAttempts || 3}`
+                      : '';
+                  return isMr
+                    ? `⬇️ अपडेट होत आहे: v${APP_VERSION} → v${availableUpdate.version} (${desktopUpdateState.percent ?? 0}%${mbPart}${retryPart})`
+                    : `⬇️ Updating: v${APP_VERSION} → v${availableUpdate.version} (${desktopUpdateState.percent ?? 0}%${mbPart}${retryPart})`;
+                })()}
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowDesktopUpdateModal(true)}
+                className="px-2.5 py-0.5 bg-slate-900 text-white rounded-md text-[11px] font-bold cursor-pointer"
+              >
+                {isMr ? 'अपडेट तपशील पहा' : 'View Changes'}
+              </button>
+            </div>
           ) : (
             <>
               <span className="text-center">
                 {isMr
                   ? desktopUpdateState?.status === 'downloaded'
-                    ? `✅ नवीन अपडेट (v${availableUpdate.version}) तयार आहे! सर्व डेटा सुरक्षित राहील.`
-                    : `नवीन सॉफ्टवेअर अपडेट (${availableUpdate.version}) उपलब्ध आहे! तुमची जुनी Settings जतन करून अपडेट करा:`
+                    ? `✅ नवीन अपडेट v${availableUpdate.version} तयार आहे!`
+                    : `🆕 नवीन अपडेट v${availableUpdate.version} उपलब्ध (सध्याचे: v${APP_VERSION})`
                   : desktopUpdateState?.status === 'downloaded'
-                  ? `✅ Update v${availableUpdate.version} is ready to install! All lab data stays safe.`
-                  : `New Software Update (${availableUpdate.version}) available! Update safely with auto Pre-Update Snapshot:`}
+                  ? `✅ Update v${availableUpdate.version} is ready!`
+                  : `🆕 Update v${availableUpdate.version} available (Current: v${APP_VERSION})`}
+                {availableUpdate.notes ? (
+                  <span className="font-semibold opacity-90">
+                    {' — '}
+                    {parseUpdateNoteLines(availableUpdate.notes, availableUpdate.version)[0]}
+                  </span>
+                ) : null}
               </span>
               <div className="flex flex-wrap items-center justify-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setShowDesktopUpdateModal(true)}
+                  className="px-2.5 py-1 bg-white/90 hover:bg-white text-slate-900 rounded-lg text-[11px] font-bold border border-slate-900/20 cursor-pointer"
+                >
+                  {isMr ? 'काय अपडेट होत आहे?' : "What's New"}
+                </button>
                 <button
                   type="button"
                   disabled={isInstallingDesktopUpdate}
@@ -1317,16 +1420,6 @@ export const Header: React.FC<HeaderProps> = ({
                       : 'Save Snapshot & Update Now'}
                   </span>
                 </button>
-                {(availableUpdate.releasePageUrl || availableUpdate.offlineBundleUrl) && (
-                  <a
-                    href={availableUpdate.releasePageUrl || availableUpdate.offlineBundleUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="px-2.5 py-1 bg-white/90 hover:bg-white text-slate-900 rounded-lg text-[11px] font-bold border border-slate-900/20"
-                  >
-                    {isMr ? `GitHub वर v${availableUpdate.version}` : `Open v${availableUpdate.version}`}
-                  </a>
-                )}
                 <button
                   type="button"
                   onClick={() => setDismissedUpdateVersion(availableUpdate.version)}
@@ -1564,25 +1657,44 @@ export const Header: React.FC<HeaderProps> = ({
                           : isMr ? 'नवीन अपडेट आले आहे!' : 'New Update Available!'}
                       </h3>
                       <p className="text-xs text-teal-200 font-semibold mt-0.5">
-                        PathoLab Pro v{targetVer}
+                        {isMr
+                          ? `सध्याचे: v${APP_VERSION}  →  नवीन: v${targetVer}`
+                          : `Current: v${APP_VERSION}  →  New: v${targetVer}`}
+                        {availableUpdate?.releasedAt ? ` (${availableUpdate.releasedAt})` : ''}
                       </p>
                     </div>
                   </div>
 
-                  <div className="p-5 space-y-4">
+                  <div className="p-5 space-y-3.5">
                     <p className="text-sm text-[#334155] leading-relaxed font-medium">
                       {isReadyToInstall
                         ? isMr
-                          ? 'नवीन अपडेट सुरक्षितपणे डाउनलोड झाले आहे. अपडेट केल्यानंतरही तुमचे सर्व पेशंट रेकॉर्ड, रिपोर्ट्स, बिले आणि सेटिंग्ज १००% सुरक्षित राहतील.'
-                          : 'The latest update has been downloaded. All patient records, reports, bills, and lab settings remain 100% preserved.'
+                          ? 'नवीन अपडेट सुरक्षितपणे डाउनलोड झाले आहे. खालील बदल लागू करण्यासाठी रीस्टार्ट करा.'
+                          : 'The new update has been downloaded. Restart to apply the changes below.'
                         : isDownloadingNow
                         ? isMr
-                          ? 'कृपया थांबा, नवीन अपडेट डाउनलोड होत आहे. तोपर्यंत तुम्ही तुमचे काम सुरू ठेवू शकता.'
-                          : 'Please wait while the update downloads. You can continue working safely.'
+                          ? 'नवीन अपडेट डाउनलोड होत आहे. तोपर्यंत तुम्ही तुमचे काम सुरक्षितपणे चालू ठेवू शकता.'
+                          : 'The new update is downloading. You can safely continue working.'
                         : isMr
-                        ? `GitHub वर नवीन अपडेट (v${targetVer}) आले आहे. तुमचे इंटरनेट डेटा वाचवण्यासाठी आम्ही आपोआप डाउनलोड केलेले नाही — तुम्हाला आत्ता डाउनलोड करायचे आहे का?`
-                        : `A new update (v${targetVer}) is available on GitHub. To save your internet data, nothing was downloaded automatically — would you like to download it now?`}
+                        ? `नवीन अपडेट (v${targetVer}) उपलब्ध आहे. डाउनलोड करण्यापूर्वी यात काय बदल होत आहेत ते खाली पहा:`
+                        : `New update (v${targetVer}) is available. Review what is being updated below before downloading:`}
                     </p>
+
+                    <div className="bg-[#F0F9FF] border border-[#BAE6FD] rounded-xl p-3 space-y-1.5 max-h-40 overflow-y-auto">
+                      <div className="text-xs font-extrabold text-[#0C4A6E]">
+                        {isDownloadingNow
+                          ? isMr ? '📋 या अपडेटमध्ये काय अपडेट होत आहे:' : '📋 Currently Updating:'
+                          : isMr ? '📋 या अपडेटमधील नवीन बदल / माहिती:' : "📋 What's New in This Update:"}
+                      </div>
+                      <ul className="space-y-1 text-xs text-[#1E3A5F] font-semibold list-disc pl-4">
+                        {parseUpdateNoteLines(
+                          desktopUpdateState?.notes || availableUpdate?.notes,
+                          targetVer
+                        ).map((line, idx) => (
+                          <li key={idx} className="leading-snug">{line}</li>
+                        ))}
+                      </ul>
+                    </div>
 
                     {isDownloadingNow && (
                       <div className="w-full h-2.5 bg-[#E2E8F0] rounded-full overflow-hidden">
