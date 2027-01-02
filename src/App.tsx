@@ -27,6 +27,8 @@ import {
   deleteReport,
   getNextSequentialPatientId,
   getNextSequentialUhid,
+  isPidUsedInSameYear,
+  isUhidUsedSinceReset,
   getStoredLanguage,
   saveStoredLanguage,
   checkAndRunDailyAutoBackup,
@@ -1371,21 +1373,28 @@ export default function App() {
       const isExistingSaved = storedReps.some((r) => r.id === draftReportId);
       let safeDraftPatient = draft.patient;
       if (!isExistingSaved) {
-        const pidTaken = storedReps.some(
-          (r) => String(r.patient?.patientId || '').trim() === String(draft.patient?.patientId || '').trim()
+        const pidTaken = isPidUsedInSameYear(
+          storedReps,
+          draft.patient?.patientId,
+          draft.patient?.reportDate,
+          draftReportId
         );
         const draftUhidNorm = formatNumericUhid(draft.patient?.uhid);
         const uhidTaken =
           Boolean(draftUhidNorm) &&
-          storedReps.some(
-            (r) =>
-              formatNumericUhid(r.patient?.uhid) === draftUhidNorm &&
-              !isSamePersonPatient(draft.patient, r.patient)
+          isUhidUsedSinceReset(
+            storedReps,
+            draftUhidNorm,
+            draft.patient || {},
+            isSamePersonPatient,
+            draftReportId
           );
         if (pidTaken || uhidTaken || !draftUhidNorm) {
           safeDraftPatient = {
             ...draft.patient,
-            patientId: pidTaken ? getNextSequentialPatientId(storedReps) : draft.patient.patientId,
+            patientId: pidTaken
+              ? getNextSequentialPatientId(storedReps, undefined, draft.patient?.reportDate)
+              : draft.patient.patientId,
             uhid:
               uhidTaken || !draftUhidNorm
                 ? getNextSequentialUhid(storedReps)
@@ -2737,21 +2746,28 @@ export default function App() {
         .filter((s) => s.reportId !== activeReportId)
         .map((s) => s.patient?.uhid || '')
         .filter(Boolean);
-      const pidCollision =
-        !String(finalPid || '').trim() ||
-        freshStoredList.some((r) => String(r.patient?.patientId || '').trim() === String(finalPid || '').trim());
+      const pidCollision = isPidUsedInSameYear(
+        freshStoredList,
+        finalPid,
+        currentReportObject.patient?.reportDate,
+        activeReportId
+      );
       if (pidCollision) {
-        finalPid = getNextSequentialPatientId(freshStoredList, reservedIds);
+        finalPid = getNextSequentialPatientId(
+          freshStoredList,
+          reservedIds,
+          currentReportObject.patient?.reportDate
+        );
         bumpedIdNotice = true;
       }
       const normFinalUhid = formatNumericUhid(finalUhid);
-      const uhidCollision =
-        !normFinalUhid ||
-        freshStoredList.some(
-          (r) =>
-            formatNumericUhid(r.patient?.uhid) === normFinalUhid &&
-            !isSamePersonPatient(currentReportObject.patient, r.patient)
-        );
+      const uhidCollision = isUhidUsedSinceReset(
+        freshStoredList,
+        normFinalUhid,
+        currentReportObject.patient || {},
+        isSamePersonPatient,
+        activeReportId
+      );
       if (uhidCollision) {
         finalUhid = getNextSequentialUhid(freshStoredList, reservedUhids);
         bumpedIdNotice = true;
@@ -5074,15 +5090,27 @@ export default function App() {
                         onApplyLayouts={handleApplyLayouts}
                         onRevertPreviousLayout={handleRevertPreviousLayout}
                         onNumberingReset={(target, nextVal) => {
-                          if ((target === 'patient' || target === 'both') && !patient.fullName.trim() && results.length === 0) {
-                            const freshPid = getNextSequentialPatientId(reports);
-                            setPatient((prev) => ({ ...prev, patientId: freshPid }));
+                          if (!patient.fullName.trim() && results.length === 0) {
+                            const patch: Partial<PatientInfo> = {};
+                            if (target === 'patient' || target === 'both' || target === 'all') {
+                              patch.patientId = getNextSequentialPatientId(reports, undefined, patient.reportDate);
+                            }
+                            if (target === 'uhid' || target === 'all') {
+                              patch.uhid = getNextSequentialUhid(reports);
+                            }
+                            if (Object.keys(patch).length > 0) {
+                              setPatient((prev) => ({ ...prev, ...patch }));
+                            }
                           }
                           showToast(
                             target === 'bill'
                               ? isMr
                                 ? `✅ पुढील Bill No ${new Date().getFullYear()}/${nextVal} पासून सुरू होईल!`
                                 : `✅ Next Bill No set to start from ${new Date().getFullYear()}/${nextVal}!`
+                              : target === 'uhid'
+                              ? isMr
+                                ? `✅ पुढील UHID ${nextVal} पासून सुरू होईल!`
+                                : `✅ Next UHID set to start from ${nextVal}!`
                               : isMr
                                 ? `✅ पुढील Patient ID #${nextVal} पासून सुरू होईल!`
                                 : `✅ Next Patient ID set to start from #${nextVal}!`

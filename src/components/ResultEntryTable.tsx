@@ -489,13 +489,60 @@ export const ResultEntryTable: React.FC<ResultEntryTableProps> = ({
       );
       setTimeout(() => setAutoCalcToast(null), 3500);
     } else {
-      setAutoCalcToast(
-        isMr
-          ? 'सर्व रेशो आधीच अद्ययावत आहेत.'
-          : 'All derived ratios are already up to date.'
-      );
-      setTimeout(() => setAutoCalcToast(null), 3000);
+      const warnCount = updatedResults.filter((r) => Boolean(r.calculationWarning)).length;
+      if (warnCount > 0) {
+        setAutoCalcToast(
+          isMr
+            ? `⚠️ ${warnCount} रेशोसाठी आवश्यक इनपुट बाकी आहेत (लाल सूचना पहा).`
+            : `⚠️ ${warnCount} ratio(s) need missing input values (see warning below row).`
+        );
+      } else {
+        setAutoCalcToast(
+          isMr
+            ? 'सर्व रेशो आधीच अद्ययावत आहेत.'
+            : 'All derived ratios are already up to date.'
+        );
+      }
+      setTimeout(() => setAutoCalcToast(null), 3500);
     }
+  };
+
+  const handleAddMissingCoagInputs = () => {
+    const existingIds = new Set(results.map((r) => r.testId));
+    const neededIds = ['coag-pt-control', 'coag-isi'].filter((id) => !existingIds.has(id));
+    if (neededIds.length === 0) return;
+    const toInsert: TestResultValue[] = [];
+    neededIds.forEach((id) => {
+      const master = masterMap.get(id);
+      if (!master) return;
+      toInsert.push({
+        testId: master.id,
+        testName: master.name,
+        marathiName: master.marathiName,
+        category: master.category,
+        result: '',
+        numericResult: null,
+        unit: master.unit,
+        normalRange: master.normalRange,
+        status: 'pending',
+        fee: master.defaultFee ?? 0,
+        fieldType: master.fieldType,
+        decimalPlaces: master.decimalPlaces,
+        printIncluded: true,
+        indicationsNotes: master.clinicalNotes,
+      });
+    });
+    if (toInsert.length === 0) return;
+    const ptIdx = results.findIndex((r) => r.testId === 'coag-pt');
+    const insertAt = ptIdx >= 0 ? ptIdx + 1 : results.length;
+    const next = [...results.slice(0, insertAt), ...toInsert, ...results.slice(insertAt)];
+    onBatchUpdateResults(next);
+    setAutoCalcToast(
+      isMr
+        ? '✅ PT Control (MNPT) व ISI जोडले — मूल्य टाकताच PT/INR आपोआप मोजले जाईल!'
+        : '✅ Added PT Control (MNPT) & ISI — enter lot values to auto-calculate PT/INR!'
+    );
+    setTimeout(() => setAutoCalcToast(null), 4000);
   };
 
   const handleMachineImport = (imported: TestResultValue[]) => {
@@ -1531,9 +1578,24 @@ export const ResultEntryTable: React.FC<ResultEntryTableProps> = ({
                                         </div>
                                       )}
                                       {item.calculationWarning && (
-                                        <div className="text-[11px] text-[#B91C1C] font-bold flex items-center gap-1">
-                                          <AlertTriangle className="w-3.5 h-3.5 text-[#B91C1C]" />
-                                          <span>{item.calculationWarning}</span>
+                                        <div className="text-[11px] text-[#B91C1C] font-bold flex flex-wrap items-center gap-1.5">
+                                          <span className="inline-flex items-center gap-1">
+                                            <AlertTriangle className="w-3.5 h-3.5 text-[#B91C1C] shrink-0" />
+                                            <span>{item.calculationWarning}</span>
+                                          </span>
+                                          {(item.testId === 'coag-inr' ||
+                                            item.testId === 'coag-pt-ratio' ||
+                                            item.testId === 'coag-pt-index') &&
+                                            (!results.some((r) => r.testId === 'coag-pt-control') ||
+                                              !results.some((r) => r.testId === 'coag-isi')) && (
+                                              <button
+                                                type="button"
+                                                onClick={handleAddMissingCoagInputs}
+                                                className="px-2 py-0.5 rounded bg-[#1D4ED8] hover:bg-blue-800 text-white text-[10px] font-bold cursor-pointer whitespace-nowrap"
+                                              >
+                                                {isMr ? '+ PT Control & ISI जोडा' : '+ Add PT Control & ISI'}
+                                              </button>
+                                            )}
                                         </div>
                                       )}
                                     </div>

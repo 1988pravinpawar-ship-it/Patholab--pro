@@ -334,8 +334,8 @@ export const UnifiedPrintLetterheadPanel: React.FC<UnifiedPrintLetterheadPanelPr
           </div>
           <div className="text-[11px] text-[#475569] bg-[#FFFBEB] border border-amber-200 rounded-lg px-3 py-1.5">
             {isMr
-              ? 'टीप: छापील पॅडवर (Pre-printed Letterhead) वरच्या पट्टीवर नाव येऊ नये म्हणून "हेडर उंची (mm)" पट्टी मोजून (उदा. 45–60mm) ठेवा. फुटर/तळटीप तळाशी नेण्यासाठी "फुटर उंची" व "किमान कडा" 0mm पर्यंत कमी करू शकता.'
-              : 'Tip: For pre-printed pads, measure the printed header band with a ruler and set Header H (e.g. 45–60mm) so patient details never overlap it. Lower Footer H and Safe Edge down to 0mm if you want disclaimers tight at the bottom.'}
+              ? 'टीप: ही "हेडर उंची" व "फुटर उंची" प्रिंट प्रिव्ह्यू, PDF व Word या तिन्ही ठिकाणी एकसारखी लागू होते. छापील पॅडवर वरच्या पट्टीखाली नाव येण्यासाठी "हेडर उंची (mm)" पट्टी मोजून (उदा. 42–55mm) ठेवा आणि खालील फोटो/टीपेच्या वर फुटर लाईन ठेवण्यासाठी "फुटर उंची (mm)" (उदा. 35–48mm) ठेवा.'
+              : 'Tip: These Header & Footer heights are the single master values synced across Print Preview, PDF & Word. Measure your pre-printed header band (e.g. 42–55mm) and bottom artwork band (e.g. 35–48mm) so text and the footer line never overlap letterhead ink.'}
           </div>
 
           {/* Centralized Color vs B&W independent switches */}

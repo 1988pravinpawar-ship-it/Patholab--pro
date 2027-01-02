@@ -582,8 +582,51 @@ export const ReportPaymentQrModal: React.FC<ReportPaymentQrModalProps> = ({
 
           {/* 4. Text & Style Toggles */}
           <div className="p-3 rounded-xl border border-[#CBD5E1] bg-white space-y-2.5">
-            <div className="font-black text-xs text-[#0F766E] uppercase tracking-wide">
-              {isMr ? '३) मजकूर व प्रिंट स्टाइल' : '3) Labels & Print Style'}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="font-black text-xs text-[#0F766E] uppercase tracking-wide">
+                {isMr ? '३) QR भाषा, मजकूर व प्रिंट स्टाइल' : '3) QR Language, Labels & Print Style'}
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[10.5px] font-bold text-[#475569]">
+                  {isMr ? 'QR भाषा निवडा:' : 'QR Language:'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    patch({
+                      reportPaymentQrTitle: 'Scan & Pay',
+                      reportPaymentQrSubtext: 'GPay • PhonePe • Paytm • BHIM',
+                    })
+                  }
+                  className="px-2 py-0.5 rounded-md border border-[#CBD5E1] bg-[#F8FAFC] hover:bg-[#0F766E] hover:text-white text-[11px] font-bold cursor-pointer"
+                >
+                  English
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    patch({
+                      reportPaymentQrTitle: 'स्कॅन करून पेमेंट करा',
+                      reportPaymentQrSubtext: 'जी-पे • फोन-पे • पेटीएम • भीम',
+                    })
+                  }
+                  className="px-2 py-0.5 rounded-md border border-[#CBD5E1] bg-[#F8FAFC] hover:bg-[#0F766E] hover:text-white text-[11px] font-bold cursor-pointer"
+                >
+                  मराठी
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    patch({
+                      reportPaymentQrTitle: 'Scan & Pay / पेमेंट करा',
+                      reportPaymentQrSubtext: 'GPay • PhonePe • Paytm • BHIM',
+                    })
+                  }
+                  className="px-2 py-0.5 rounded-md border border-[#CBD5E1] bg-[#F8FAFC] hover:bg-[#0F766E] hover:text-white text-[11px] font-bold cursor-pointer"
+                >
+                  {isMr ? 'दोन्ही (EN+MR)' : 'Bilingual'}
+                </button>
+              </div>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <div>

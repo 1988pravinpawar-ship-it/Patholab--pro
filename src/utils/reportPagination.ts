@@ -15,12 +15,13 @@ export interface PaginatedReportPage {
 export function paginateReportResults(
   groupedProfiles: GroupedCategoryBlock[],
   pageConfig: PrintPageSettings,
-  pageShifts?: Record<string, number>
+  pageShifts?: Record<string, number>,
+  resolvedHeights?: { headerHeightMm?: number; footerHeightMm?: number }
 ): PaginatedReportPage[] {
   const isA5 = pageConfig.pageSize === 'A5';
   const customTestsPerPage = Number(pageConfig.testsPerPage || 0);
-  const headerH = Number(pageConfig.headerHeightMm ?? 20);
-  const footerH = Number(pageConfig.footerHeightMm ?? 16);
+  const headerH = Number(resolvedHeights?.headerHeightMm ?? pageConfig.headerHeightMm ?? 20);
+  const footerH = Number(resolvedHeights?.footerHeightMm ?? pageConfig.footerHeightMm ?? 16);
   const heightDelta = Math.max(-16, Math.min(28, 28 - headerH + (24 - footerH)));
   const bonusRows = Math.floor(heightDelta / 6);
 
@@ -146,14 +147,18 @@ export function paginateReportResults(
   }
 
   const assignedPageIdx: number[] = [];
-  let minAllowedPage = 0;
   for (let i = 0; i < flatTests.length; i++) {
     const item = flatTests[i];
     const delta = Number(shifts[item.test.testId] || 0);
-    let targetPage = Math.max(0, item.autoPageIndex + delta);
-    if (targetPage < minAllowedPage) targetPage = minAllowedPage;
+    // Support explicit absolute page pin (<= -100 encodes exact 0-based page index via -(100 + targetIdx))
+    // so users can move ANY profile/test directly to Page 1 in a single click regardless of middle pages.
+    let targetPage: number;
+    if (delta <= -100) {
+      targetPage = Math.max(0, -(delta + 100));
+    } else {
+      targetPage = Math.max(0, item.autoPageIndex + delta);
+    }
     assignedPageIdx.push(targetPage);
-    minAllowedPage = targetPage;
   }
 
   const byPage = new Map<number, Array<{ category: string; test: TestResultValue }>>();
@@ -165,6 +170,13 @@ export function paginateReportResults(
     }
     if (!byPage.has(targetPage)) byPage.set(targetPage, []);
     byPage.get(targetPage)!.push({ category: item.category, test: item.test });
+  });
+
+  // Also tighten any page manually packed beyond the automatic comfortable row limit
+  byPage.forEach((items, pageKey) => {
+    if (items.length > Math.max(autoMaxRows, 18)) {
+      tightenedPages.add(pageKey);
+    }
   });
 
   return Array.from(byPage.keys())
@@ -189,20 +201,127 @@ export function paginateReportResults(
     });
 }
 
+/**
+ * Absolute page-pin encoder: delta <= -100 means "pin directly to 0-based page index".
+ */
+function encodePinnedPage(zeroBasedPageIdx: number): number {
+  return -(100 + Math.max(0, Math.floor(zeroBasedPageIdx)));
+}
+
 export function shiftTestPageAllocation(
-  _currentPages: PaginatedReportPage[],
+  currentPages: PaginatedReportPage[],
   testId: string,
   direction: 'up' | 'down',
   currentShifts: Record<string, number> = {}
 ): Record<string, number> {
   const next = { ...currentShifts };
+  let currPageIdx = -1;
+  for (let i = 0; i < currentPages.length; i++) {
+    const found = currentPages[i].profiles.some((p) => p.tests.some((t) => t.testId === testId));
+    if (found) {
+      currPageIdx = i;
+      break;
+    }
+  }
+  if (currPageIdx >= 0) {
+    const targetIdx = direction === 'up' ? Math.max(0, currPageIdx - 1) : currPageIdx + 1;
+    next[testId] = encodePinnedPage(targetIdx);
+    return next;
+  }
   let val = Number(next[testId] || 0);
+  if (val <= -100) {
+    const pinned = Math.max(0, -(val + 100));
+    next[testId] = encodePinnedPage(direction === 'up' ? Math.max(0, pinned - 1) : pinned + 1);
+    return next;
+  }
   val = direction === 'up' ? val - 1 : val + 1;
-  val = Math.max(-3, Math.min(3, val));
+  val = Math.max(-5, Math.min(5, val));
   if (val === 0) {
     delete next[testId];
   } else {
     next[testId] = val;
   }
+  return next;
+}
+
+/**
+ * Assigns an entire profile/category directly to a chosen 1-based page number in 1 click.
+ */
+export function assignProfileToPage(
+  currentPages: PaginatedReportPage[],
+  category: string,
+  targetPageNumber: number,
+  currentShifts: Record<string, number> = {}
+): Record<string, number> {
+  const next: Record<string, number> = { ...currentShifts };
+  const targetIdx = Math.max(0, targetPageNumber - 1);
+  // Pin all currently rendered tests so moving one profile doesn't cause unrelated pages to drift
+  currentPages.forEach((pg, pgIdx) => {
+    pg.profiles.forEach((prof) => {
+      prof.tests.forEach((t) => {
+        next[t.testId] = encodePinnedPage(prof.category === category ? targetIdx : pgIdx);
+      });
+    });
+  });
+  return next;
+}
+
+/**
+ * Assigns a single test directly to a chosen 1-based page number in 1 click.
+ */
+export function assignTestToPage(
+  currentPages: PaginatedReportPage[],
+  testId: string,
+  targetPageNumber: number,
+  currentShifts: Record<string, number> = {}
+): Record<string, number> {
+  const next: Record<string, number> = { ...currentShifts };
+  const targetIdx = Math.max(0, targetPageNumber - 1);
+  currentPages.forEach((pg, pgIdx) => {
+    pg.profiles.forEach((prof) => {
+      prof.tests.forEach((t) => {
+        next[t.testId] = encodePinnedPage(t.testId === testId ? targetIdx : pgIdx);
+      });
+    });
+  });
+  return next;
+}
+
+/**
+ * Merges every test on `targetPageNumber` (>= 2) onto the previous page in 1 click.
+ */
+export function mergePageIntoPrevious(
+  currentPages: PaginatedReportPage[],
+  targetPageNumber: number,
+  currentShifts: Record<string, number> = {}
+): Record<string, number> {
+  if (targetPageNumber <= 1) return { ...currentShifts };
+  const next: Record<string, number> = { ...currentShifts };
+  const targetZeroIdx = targetPageNumber - 1;
+  currentPages.forEach((pg, pgIdx) => {
+    const destIdx = pgIdx === targetZeroIdx ? targetZeroIdx - 1 : pgIdx > targetZeroIdx ? pgIdx - 1 : pgIdx;
+    pg.profiles.forEach((prof) => {
+      prof.tests.forEach((t) => {
+        next[t.testId] = encodePinnedPage(destIdx);
+      });
+    });
+  });
+  return next;
+}
+
+/**
+ * Packs ALL tests from 2, 3, or more pages onto Page 1 in a single click.
+ */
+export function packAllOntoSinglePage(
+  currentPages: PaginatedReportPage[]
+): Record<string, number> {
+  const next: Record<string, number> = {};
+  currentPages.forEach((pg) => {
+    pg.profiles.forEach((prof) => {
+      prof.tests.forEach((t) => {
+        next[t.testId] = encodePinnedPage(0);
+      });
+    });
+  });
   return next;
 }

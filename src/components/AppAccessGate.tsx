@@ -33,9 +33,9 @@ const AppAccessGateInner: React.FC<AppAccessGateProps> = ({ children }) => {
 
   const [lang, setLang] = useState<'mr' | 'en'>(() => {
     try {
-      return localStorage.getItem('patholab_language_v1') === 'en' ? 'en' : 'mr';
+      return localStorage.getItem('patholab_language_v1') === 'mr' ? 'mr' : 'en';
     } catch {
-      return 'mr';
+      return 'en';
     }
   });
   const isMr = lang === 'mr';

@@ -636,7 +636,7 @@ export function autoComputeMedicalRatios(
       10.0,
       20.0,
       1,
-      bunCreatRatio > 20 ? '>20:1 प्रिरिनल घटक (उदा. डिहायड्रेशन) दर्शवू शकते' : ''
+      bunCreatRatio > 20 ? '>20:1 may indicate prerenal cause (e.g. dehydration)' : ''
     );
   }
 
@@ -684,8 +684,8 @@ export function autoComputeMedicalRatios(
       clearInvalidComputed(
         'kft-egfr',
         ageYears === undefined
-          ? 'CKD-EPI 2021 eGFR साठी रुग्णाचे वय (≥18 वर्षे) आवश्यक आहे'
-          : 'CKD-EPI 2021 केवळ ≥18 वर्षांसाठी लागू (बालरोग्यांसाठी Bedside Schwartz वापरा)'
+          ? 'Patient age (≥18 yrs) required for CKD-EPI 2021 eGFR'
+          : 'CKD-EPI 2021 applies to age ≥18 yrs only (use Bedside Schwartz for pediatrics)'
       );
     }
   }
@@ -837,67 +837,110 @@ export function autoComputeMedicalRatios(
 
   // 8. Coagulation Profile: PT Ratio, PT Index (%), and WHO INR = (Patient PT / Control PT) ^ ISI
   // Never guesses Control PT (MNPT) or ISI — only computes when explicitly entered (> 0).
+  // Shows a clear warning on empty calculated rows so users never see a silent blank "Auto" box,
+  // while NEVER overwriting a manually entered machine INR value.
   const ptTest = getNum('coag-pt', 'pt-patient', 'pt-test');
   const ptControl = getNum('coag-pt-control', 'pt-control', 'coag-mnpt');
   const isiVal = getNum('coag-isi', 'isi');
 
-  if (ptTest !== null && ptTest > 0 && ptControl !== null && ptControl > 0) {
-    const ptRatio = ptTest / ptControl;
-    setOrUpdate(
-      'coag-pt-ratio',
-      'PT Ratio (Test / Control)',
-      'पीटी रेशो (PT Ratio)',
-      'Coagulation Profile',
-      ptRatio,
-      'Ratio',
-      '0.80 - 1.20',
-      0.8,
-      1.2,
-      2,
-      undefined,
-      false
-    );
+  const warnIfNotManual = (id: string, warning: string) => {
+    const existing = map.get(id);
+    if (!existing) return;
+    const hasManualValue =
+      Boolean(existing.result && existing.result.trim() !== '') && existing.isCalculated === false;
+    if (hasManualValue) return;
+    clearInvalidComputed(id, warning);
+  };
 
-    if (hasAny('coag-pt-index')) {
+  if (ptTest !== null && ptTest > 0) {
+    if (ptControl !== null && ptControl > 0) {
+      const ptRatio = ptTest / ptControl;
       setOrUpdate(
-        'coag-pt-index',
-        'PT Index (%)',
-        'पीटी इंडेक्स (%)',
+        'coag-pt-ratio',
+        'PT Ratio (Test / Control)',
+        'पीटी रेशो (PT Ratio)',
         'Coagulation Profile',
-        (ptControl / ptTest) * 100,
-        '%',
-        '70.0 - 120.0',
-        70.0,
-        120.0,
-        1,
-        undefined,
-        false
-      );
-    }
-
-    if (isiVal !== null && isiVal > 0 && hasAny('coag-inr')) {
-      const inrVal = Math.pow(ptRatio, isiVal);
-      const inrRounded = Math.round(inrVal * 100) / 100;
-      const inrNote =
-        inrRounded > 3.5
-          ? 'उच्च रक्तस्राव धोका (>3.5) — तात्काळ डॉक्टर सल्ला घ्या'
-          : inrRounded >= 2.0 && inrRounded <= 3.0
-            ? 'रक्त पातळ करणाऱ्या औषधांची सामान्य पातळी (2.0 - 3.0)'
-            : undefined;
-      setOrUpdate(
-        'coag-inr',
-        'PT / INR (International Normalized Ratio)',
-        'पीटी / आयएनआर (PT / INR)',
-        'Coagulation Profile',
-        inrVal,
+        ptRatio,
         'Ratio',
-        '0.8 - 1.2 (Normal), 2.0 - 3.0 (On Anticoagulant Therapy)',
+        '0.80 - 1.20',
         0.8,
         1.2,
         2,
-        inrNote,
+        undefined,
         false
       );
+
+      if (hasAny('coag-pt-index')) {
+        setOrUpdate(
+          'coag-pt-index',
+          'PT Index (%)',
+          'पीटी इंडेक्स (%)',
+          'Coagulation Profile',
+          (ptControl / ptTest) * 100,
+          '%',
+          '70.0 - 120.0',
+          70.0,
+          120.0,
+          1,
+          undefined,
+          false
+        );
+      }
+
+      if (isiVal !== null && isiVal > 0 && hasAny('coag-inr')) {
+        const inrVal = Math.pow(ptRatio, isiVal);
+        const inrRounded = Math.round(inrVal * 100) / 100;
+        const inrNote =
+          inrRounded > 3.5
+            ? 'High bleeding risk (>3.5) — consult physician immediately'
+            : inrRounded >= 2.0 && inrRounded <= 3.0
+              ? 'Therapeutic anticoagulant range (2.0 - 3.0)'
+              : undefined;
+        setOrUpdate(
+          'coag-inr',
+          'PT / INR (International Normalized Ratio)',
+          'पीटी / आयएनआर (PT / INR)',
+          'Coagulation Profile',
+          inrVal,
+          'Ratio',
+          '0.8 - 1.2 (Normal), 2.0 - 3.0 (On Anticoagulant Therapy)',
+          0.8,
+          1.2,
+          2,
+          inrNote,
+          false
+        );
+      } else if (hasAny('coag-inr')) {
+        warnIfNotManual(
+          'coag-inr',
+          hasAny('coag-isi', 'isi')
+            ? 'Enter ISI Value (reagent lot) to auto-calculate INR, or type machine INR directly'
+            : 'Add ISI Value to auto-calculate INR, or type machine INR directly'
+        );
+      }
+    } else {
+      warnIfNotManual(
+        'coag-pt-ratio',
+        hasAny('coag-pt-control', 'pt-control', 'coag-mnpt')
+          ? 'Enter PT Control (MNPT) to auto-calculate PT Ratio'
+          : 'Add PT Control (MNPT) to auto-calculate PT Ratio'
+      );
+      warnIfNotManual(
+        'coag-pt-index',
+        hasAny('coag-pt-control', 'pt-control', 'coag-mnpt')
+          ? 'Enter PT Control (MNPT) to auto-calculate PT Index'
+          : 'Add PT Control (MNPT) to auto-calculate PT Index'
+      );
+      if (hasAny('coag-inr')) {
+        const missingCtrl = !hasAny('coag-pt-control', 'pt-control', 'coag-mnpt');
+        const missingIsi = !hasAny('coag-isi', 'isi');
+        warnIfNotManual(
+          'coag-inr',
+          missingCtrl || missingIsi
+            ? 'Add PT Control (MNPT) & ISI Value to auto-calculate INR, or type machine INR directly'
+            : 'Enter PT Control (MNPT) & ISI Value to auto-calculate INR, or type machine INR directly'
+        );
+      }
     }
   }
 

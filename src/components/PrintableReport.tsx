@@ -45,7 +45,14 @@ import {
 import { PdfPreviewModal } from './PdfPreviewModal';
 import { getDisplayTestName } from '../utils/testDisplay';
 import { parsePatientAgeYears } from '../utils/calculator';
-import { paginateReportResults, shiftTestPageAllocation } from '../utils/reportPagination';
+import {
+  paginateReportResults,
+  shiftTestPageAllocation,
+  assignProfileToPage,
+  assignTestToPage,
+  mergePageIntoPrevious,
+  packAllOntoSinglePage,
+} from '../utils/reportPagination';
 import {
   getHematologySubSectionHeading,
   getPrintFlagSymbol,
@@ -593,9 +600,23 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
     }));
   }, [activeResults]);
 
+  const paginationUnifiedLayout = useMemo(
+    () =>
+      resolveUnifiedDocumentLayoutMm({
+        target: 'screen',
+        unified: settings.unifiedPrintControl,
+        pageConfig,
+      }),
+    [settings.unifiedPrintControl, pageConfig]
+  );
+
   const pages = useMemo(
-    () => paginateReportResults(profileGroups, pageConfig, pageShifts),
-    [profileGroups, pageConfig, pageShifts]
+    () =>
+      paginateReportResults(profileGroups, pageConfig, pageShifts, {
+        headerHeightMm: paginationUnifiedLayout.headerHeightMm,
+        footerHeightMm: paginationUnifiedLayout.footerHeightMm,
+      }),
+    [profileGroups, pageConfig, pageShifts, paginationUnifiedLayout.headerHeightMm, paginationUnifiedLayout.footerHeightMm]
   );
 
   const totalPages = pages.length;
@@ -637,14 +658,39 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
     }
   }, [activePreviewPage, totalPages]);
 
-  const handleShiftTestPage = (testId: string, direction: 'up' | 'down') => {
-    const next = shiftTestPageAllocation(pages, testId, direction, pageShifts);
+  const applyPageShifts = (next: Record<string, number>) => {
     setPageShifts(next);
     if (onUpdatePageShifts) {
       onUpdatePageShifts(next);
     } else if (report.id) {
       saveSingleReport({ ...report, results: localResults, pageShifts: next });
     }
+  };
+
+  const handleShiftTestPage = (testId: string, direction: 'up' | 'down') => {
+    applyPageShifts(shiftTestPageAllocation(pages, testId, direction, pageShifts));
+  };
+
+  const handleAssignTestToPage = (testId: string, targetPageNumber: number) => {
+    applyPageShifts(assignTestToPage(pages, testId, targetPageNumber, pageShifts));
+  };
+
+  const handleAssignProfileToPage = (category: string, targetPageNumber: number) => {
+    applyPageShifts(assignProfileToPage(pages, category, targetPageNumber, pageShifts));
+  };
+
+  const handleMergePageWithPrev = (targetPageNumber: number) => {
+    applyPageShifts(mergePageIntoPrevious(pages, targetPageNumber, pageShifts));
+  };
+
+  const handleFitAllOnSinglePage = () => {
+    applyPageShifts(packAllOntoSinglePage(pages));
+    setActivePreviewPage(1);
+    setDeliveryToast(
+      isMr
+        ? '✅ सर्व टेस्ट १ पेजवर एकत्र केल्या! (मागील रचना परत हवी असल्यास “पेज शिफ्ट रिसेट” दाबा)'
+        : '✅ Combined all tests onto 1 page! (Click Reset Page Shifts to restore auto layout)'
+    );
   };
 
   /**
@@ -2022,13 +2068,23 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                 {printFontSize} ({printLineSpacing.toFixed(2)}×)
               </strong>
             </span>
+            {totalPages > 1 && (
+              <button
+                type="button"
+                onClick={handleFitAllOnSinglePage}
+                className="pl-btn-tactile min-h-[32px] px-2.5 py-1 rounded-lg bg-[#0F766E] hover:bg-[#115E59] border border-[#0A4F49] text-white text-xs font-extrabold cursor-pointer"
+                title={isMr ? '२–३ पेजवरच्या सर्व टेस्ट एकाच पेजवर एकत्र घ्या' : 'Combine tests from all pages onto 1 single page'}
+              >
+                {isMr ? '⤓ सर्व टेस्ट १ पेजवर आणा' : '⤓ Fit All on 1 Page'}
+              </button>
+            )}
             {activeResults.length > 1 && (
               <button
                 type="button"
                 onClick={() => setShowPageShiftDrawer(!showPageShiftDrawer)}
                 className={`pl-btn-tactile min-h-[32px] px-2.5 py-1 rounded-lg border text-xs font-extrabold cursor-pointer ${
                   showPageShiftDrawer
-                    ? 'bg-[#0F766E] border-[#0A4F49] text-white'
+                    ? 'bg-[#1D4ED8] border-[#1E3A8A] text-white'
                     : 'bg-white hover:bg-[#F1F5F9] border-[#64748B] text-[#152230]'
                 }`}
               >
@@ -2044,7 +2100,7 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                 {isMr ? 'पेज शिफ्ट रिसेट' : 'Reset Page Shifts'}
               </button>
             )}
-            <span className="text-[#DCFCE7] font-bold">Official Print: English</span>
+            <span className="text-[#0F766E] font-bold">Official Print: English</span>
           </div>
         </div>
       </div>
@@ -2493,11 +2549,11 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
 
             <div className="space-y-1.5">
               <label className="text-[15px] font-bold text-[#263746] block">
-                {isMr ? 'फुटर जागा व वर/खाली (Footer Position):' : 'Footer Position (Up / Down):'}
+                {isMr ? 'फुटर जागा व फुटर लाईन (Footer Position):' : 'Footer Line Position:'}
               </label>
               <div className="space-y-1.5">
                 <select
-                  value={pageConfig.footerAnchorPosition || 'below-tests'}
+                  value={pageConfig.footerAnchorPosition || 'bottom'}
                   onChange={(e) =>
                     updatePageConfig({
                       ...pageConfig,
@@ -2506,8 +2562,8 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                   }
                   className="w-full min-h-[36px] px-2.5 py-1 bg-white border border-[#94A3B8] rounded-xl text-xs font-bold text-[#17324D] cursor-pointer"
                 >
-                  <option value="below-tests">{isMr ? 'फुटर: टेस्टखाली (मूळ जागा)' : 'Footer: Below Tests (Default)'}</option>
-                  <option value="bottom">{isMr ? 'फुटर: पानाच्या तळाशी' : 'Footer: Page Bottom'}</option>
+                  <option value="bottom">{isMr ? 'फुटर: पानाच्या तळाशी (शिफारस)' : 'Footer: Page Bottom (Recommended)'}</option>
+                  <option value="below-tests">{isMr ? 'फुटर: टेस्टखाली' : 'Footer: Right Below Tests'}</option>
                 </select>
                 <div className="min-h-[40px] flex items-center gap-2 px-2 bg-[#F3F6F8] rounded-xl border border-[#D4DEE6]">
                   <button
@@ -2515,7 +2571,7 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                     onClick={() =>
                       updatePageConfig({
                         ...pageConfig,
-                        footerOffsetYmm: Math.max(-40, (pageConfig.footerOffsetYmm || 0) - 2),
+                        footerOffsetYmm: Math.max(0, (pageConfig.footerOffsetYmm || 0) - 2),
                       })
                     }
                     className="w-7 h-7 rounded-lg bg-white border border-[#CBD5E1] font-bold text-sm cursor-pointer"
@@ -2525,14 +2581,14 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                   </button>
                   <input
                     type="range"
-                    min={-40}
+                    min={0}
                     max={60}
                     step={1}
-                    value={pageConfig.footerOffsetYmm || 0}
+                    value={Math.max(0, Math.min(60, pageConfig.footerOffsetYmm || 0))}
                     onChange={(e) =>
                       updatePageConfig({
                         ...pageConfig,
-                        footerOffsetYmm: Math.max(-40, Math.min(60, Number(e.target.value) || 0)),
+                        footerOffsetYmm: Math.max(0, Math.min(60, Number(e.target.value) || 0)),
                       })
                     }
                     className="flex-1 cursor-pointer accent-[#0F766E]"
@@ -2546,18 +2602,18 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                       })
                     }
                     className="w-7 h-7 rounded-lg bg-white border border-[#CBD5E1] font-bold text-sm cursor-pointer"
-                    title={isMr ? 'फुटर खाली घ्या' : 'Move footer down'}
+                    title={isMr ? 'फुटर खाली घ्या (वरची जागा वाढवा)' : 'Push footer down (more gap above)'}
                   >
                     ↓
                   </button>
                   <span className="font-mono font-bold text-[#17324D] text-xs w-12 text-right tabular-nums">
-                    {(pageConfig.footerOffsetYmm || 0) > 0 ? `+${pageConfig.footerOffsetYmm}` : pageConfig.footerOffsetYmm || 0}mm
+                    {Math.max(0, pageConfig.footerOffsetYmm || 0)}mm
                   </span>
                 </div>
                 <div className="text-[11px] font-semibold text-[#475569] leading-snug">
                   {isMr
-                    ? 'QR फुटरच्या वर ठेवण्यासाठी खालील पेमेंट QR आकार व जागा मधील वर / खाली वापरा.'
-                    : 'To move the QR independently, use Up / Down inside Payment QR Size & Position below.'}
+                    ? 'टीप: छापील पॅडवरील खालील फोटो/टीपेच्या वर फुटर लाईन ठेवण्यासाठी वरची "फुटर उंची (mm)" वाढवा — यामुळे टेस्टवर ओव्हरलॅप होणार नाही.'
+                    : 'Tip: Increase Footer Height (mm) above to reserve clean bottom space above pre-printed footer artwork — footer never overlaps test rows.'}
                 </div>
               </div>
             </div>
@@ -2739,6 +2795,13 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                   {isMr ? 'लेटरहेड (रिकामे)' : 'Pre-printed'}
                 </button>
               </div>
+              {reportLetterhead && reportLetterhead.mode !== 'default' && (
+                <div className="text-[11px] font-bold text-[#B45309] bg-amber-50 border border-amber-200 rounded-lg px-2 py-1 leading-snug">
+                  {isMr
+                    ? `सेटिंग्जमध्ये सक्रिय मोड: "${reportLetterhead.mode}" — हेडर/फुटर रचना बदलण्यासाठी Settings → डिजिटल लेटरहेड वापरा.`
+                    : `Active letterhead template mode: "${reportLetterhead.mode}" — edit in Settings → Digital Letterhead.`}
+                </div>
+              )}
             </div>
 
             <div className="sm:col-span-2 space-y-1.5">
@@ -3171,31 +3234,17 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                       : 'Lab Limitations & Medico-Legal Disclaimer:'}
                   </label>
                   <div className="flex items-center gap-2 text-xs font-bold text-[#334155]">
-                    <select
-                      value={pageConfig.footerAnchorPosition || 'below-tests'}
-                      onChange={(e) =>
-                        updatePageConfig({
-                          ...pageConfig,
-                          footerAnchorPosition: e.target.value as 'bottom' | 'below-tests',
-                        })
-                      }
-                      className="px-2 py-0.5 bg-white border border-[#94A3B8] rounded text-xs font-bold cursor-pointer"
-                      title={isMr ? 'फुटर जागा' : 'Footer vertical position'}
-                    >
-                      <option value="below-tests">{isMr ? 'फुटर: टेस्टखाली (मूळ जागा)' : 'Footer: Below Tests (Default)'}</option>
-                      <option value="bottom">{isMr ? 'फुटर: पानाच्या तळाशी' : 'Footer: Page Bottom'}</option>
-                    </select>
-                    <span>{isMr ? 'तळटीप वर/खाली (mm):' : 'Disclaimer Y (mm):'}</span>
+                    <span>{isMr ? 'तळटीप बारीक समायोजन (mm):' : 'Disclaimer Fine Y (mm):'}</span>
                     <input
                       type="number"
-                      min={-40}
-                      max={40}
+                      min={0}
+                      max={30}
                       step={1}
-                      value={pageConfig.disclaimerOffsetYmm || 0}
+                      value={Math.max(0, Math.min(30, pageConfig.disclaimerOffsetYmm || 0))}
                       onChange={(e) =>
                         updatePageConfig({
                           ...pageConfig,
-                          disclaimerOffsetYmm: Math.max(-40, Math.min(40, Number(e.target.value) || 0)),
+                          disclaimerOffsetYmm: Math.max(0, Math.min(30, Number(e.target.value) || 0)),
                         })
                       }
                       className="w-14 px-1.5 py-0.5 bg-white border border-[#94A3B8] rounded text-xs font-bold tabular-nums text-right"
@@ -3276,7 +3325,16 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                   : 'Arrange Tests Across Print Pages'}
               </h4>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {totalPages > 1 && (
+                <button
+                  type="button"
+                  onClick={handleFitAllOnSinglePage}
+                  className="px-2.5 py-1 bg-[#0F766E] hover:bg-[#115E59] text-white border border-[#0A4F49] rounded-lg text-xs font-bold cursor-pointer"
+                >
+                  {isMr ? '⤓ सर्व १ पेजवर आणा' : '⤓ Fit All on 1 Page'}
+                </button>
+              )}
               {hasPageShifts && (
                 <button
                   type="button"
@@ -3296,46 +3354,96 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 max-h-[280px] overflow-y-auto pr-1">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 max-h-[340px] overflow-y-auto pr-1">
             {pages.map((p) => (
-              <div key={p.pageNumber} className="bg-[#F8FAFC] border border-[#D4DEE6] rounded-xl p-2.5 space-y-1.5">
-                <div className="text-xs font-black text-[#17324D] border-b border-[#E2E8F0] pb-1 flex items-center justify-between">
-                  <span>Page {p.pageNumber}</span>
-                  <span className="text-[#0F766E]">
-                    {p.testCount} {isMr ? 'चाचण्या' : 'tests'}
+              <div key={p.pageNumber} className="bg-[#F8FAFC] border border-[#D4DEE6] rounded-xl p-2.5 space-y-2">
+                <div className="text-xs font-black text-[#17324D] border-b border-[#E2E8F0] pb-1.5 flex items-center justify-between gap-2">
+                  <span>
+                    Page {p.pageNumber}{' '}
+                    <span className="text-[#0F766E] font-bold">
+                      ({p.testCount} {isMr ? 'चाचण्या' : 'tests'})
+                    </span>
                   </span>
+                  {p.pageNumber > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => handleMergePageWithPrev(p.pageNumber)}
+                      className="px-2 py-0.5 rounded bg-[#0F766E] hover:bg-[#115E59] text-white text-[10.5px] font-bold cursor-pointer"
+                    >
+                      {isMr ? `← पेज ${p.pageNumber - 1} वर जोडा` : `← Merge w/ P${p.pageNumber - 1}`}
+                    </button>
+                  )}
                 </div>
-                <div className="space-y-1">
-                  {p.profiles
-                    .flatMap((grp) => grp.tests)
-                    .map((t) => (
-                      <div
-                        key={t.testId}
-                        className="flex items-center justify-between gap-2 text-xs bg-white px-2.5 py-1.5 rounded-lg border border-[#E2E8F0]"
-                      >
-                        <span className="font-semibold text-[#263746] truncate">
-                          {capitalizeProperly(getDisplayTestName(t.testId, t.testName, useShortNames))}
+
+                {/* Whole-profile 1-click move buttons */}
+                <div className="space-y-1.5">
+                  {p.profiles.map((grp) => (
+                    <div key={`${p.pageNumber}-${grp.category}`} className="bg-white border border-[#CBD5E1] rounded-lg p-2 space-y-1">
+                      <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-slate-100 pb-1">
+                        <span className="text-[11px] font-black text-[#0F4C81] truncate">
+                          {grp.category} ({grp.tests.length})
                         </span>
                         <div className="flex items-center gap-1 shrink-0">
-                          {p.pageNumber > 1 && (
+                          {Array.from({ length: Math.max(totalPages, 2) }, (_, idx) => idx + 1).map((targetP) => (
                             <button
+                              key={targetP}
                               type="button"
-                              onClick={() => handleShiftTestPage(t.testId, 'up')}
-                              className="px-2 py-0.5 rounded bg-[#E0F2FE] hover:bg-[#0284C7] hover:text-white text-[#0369A1] border border-[#7DD3FC] font-bold cursor-pointer"
+                              onClick={() => handleAssignProfileToPage(grp.category, targetP)}
+                              disabled={targetP === p.pageNumber}
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-bold border cursor-pointer ${
+                                targetP === p.pageNumber
+                                  ? 'bg-[#0F766E] text-white border-[#0F766E] opacity-80 cursor-default'
+                                  : 'bg-[#EFF6FF] hover:bg-[#1D4ED8] hover:text-white text-[#1D4ED8] border-blue-300'
+                              }`}
+                              title={isMr ? `हा संपूर्ण प्रोफाईल पेज ${targetP} वर पाठवा` : `Move entire group to Page ${targetP}`}
                             >
-                              {isMr ? 'मागील पेज' : 'Prev Page'}
+                              P{targetP}
                             </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => handleShiftTestPage(t.testId, 'down')}
-                            className="px-2 py-0.5 rounded bg-[#FEF3C7] hover:bg-[#D97706] hover:text-white text-[#92400E] border border-[#FCD34D] font-bold cursor-pointer"
-                          >
-                            {isMr ? 'पुढील पेज' : 'Next Page'}
-                          </button>
+                          ))}
                         </div>
                       </div>
-                    ))}
+                      <div className="space-y-1">
+                        {grp.tests.map((t) => (
+                          <div
+                            key={t.testId}
+                            className="flex items-center justify-between gap-2 text-xs bg-slate-50/70 px-2 py-1 rounded border border-[#E2E8F0]"
+                          >
+                            <span className="font-semibold text-[#263746] truncate">
+                              {capitalizeProperly(getDisplayTestName(t.testId, t.testName, useShortNames))}
+                            </span>
+                            <div className="flex items-center gap-1 shrink-0">
+                              {p.pageNumber > 1 && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleAssignTestToPage(t.testId, 1)}
+                                  className="px-1.5 py-0.5 rounded bg-emerald-50 hover:bg-[#0F766E] hover:text-white text-[#0F766E] border border-emerald-300 font-bold text-[10px] cursor-pointer"
+                                  title={isMr ? 'थेट पेज १ वर आणा' : 'Move straight to Page 1'}
+                                >
+                                  P1
+                                </button>
+                              )}
+                              {p.pageNumber > 1 && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleShiftTestPage(t.testId, 'up')}
+                                  className="px-1.5 py-0.5 rounded bg-[#E0F2FE] hover:bg-[#0284C7] hover:text-white text-[#0369A1] border border-[#7DD3FC] font-bold text-[10px] cursor-pointer"
+                                >
+                                  {isMr ? '↑' : 'Prev'}
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => handleShiftTestPage(t.testId, 'down')}
+                                className="px-1.5 py-0.5 rounded bg-[#FEF3C7] hover:bg-[#D97706] hover:text-white text-[#92400E] border border-[#FCD34D] font-bold text-[10px] cursor-pointer"
+                              >
+                                {isMr ? '↓' : 'Next'}
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
                 </div>
               </div>
             ))}
@@ -3480,6 +3588,7 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                   pageWidthMm: pageWmm,
                   pageHeightMm: pageHmm,
                   config: bcCfg,
+                  headerHeightMm: unifiedLayout.headerHeightMm,
                 });
                 const bc = resolveBarcodeValue(
                   patient,
@@ -3639,6 +3748,16 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                       </>
                     );
                   })()}
+                  {page.pageNumber > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => handleMergePageWithPrev(page.pageNumber)}
+                      className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md border text-[11px] font-bold bg-[#0F766E] hover:bg-[#115E59] text-white border-[#0A4F49] transition cursor-pointer"
+                      title={isMr ? `पेज ${page.pageNumber} वरील सर्व टेस्ट पेज ${page.pageNumber - 1} वर आणा` : `Merge Page ${page.pageNumber} onto Page ${page.pageNumber - 1}`}
+                    >
+                      <span>{isMr ? `← पेज ${page.pageNumber - 1} वर जोडा` : `← Merge w/ P${page.pageNumber - 1}`}</span>
+                    </button>
+                  )}
                   <span className="text-xs font-bold text-[#0F766E]">
                     {page.testCount} {isMr ? 'चाचण्या' : 'tests'}
                   </span>
@@ -3648,9 +3767,15 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
               {/* Lab Letterhead Header */}
               {reportLetterhead?.mode === 'preprinted' ? (
                 <div
-                  className="relative z-10"
+                  className="relative z-10 flex items-end justify-end"
                   style={{ height: `${unifiedLayout.headerHeightMm}mm` }}
-                />
+                >
+                  <span className="no-print w-full h-full border border-dashed border-amber-400/80 bg-amber-50/30 rounded flex items-center justify-center text-[10px] font-bold text-amber-800">
+                    {isMr
+                      ? `छापील लेटरहेड हेडर जागा: ${unifiedLayout.headerHeightMm}mm (प्रिंटमध्ये कोरे राहील)`
+                      : `Pre-printed Header Space: ${unifiedLayout.headerHeightMm}mm (blank on print)`}
+                  </span>
+                </div>
               ) : reportLetterhead?.mode === 'images' && reportLetterhead.headerImageDataUrl ? (
                 <div
                   className="relative z-10 pb-1.5 mb-2 flex items-center justify-center"
@@ -3793,11 +3918,17 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                 </div>
               ) : (
                 <div
-                  className="relative z-10"
+                  className="relative z-10 flex items-center justify-center"
                   style={{
                     height: `${unifiedLayout.headerHeightMm}mm`,
                   }}
-                />
+                >
+                  <span className="no-print w-full h-full border border-dashed border-amber-400/70 bg-amber-50/25 rounded flex items-center justify-center text-[10px] font-bold text-amber-800">
+                    {isMr
+                      ? `छापील पॅड हेडर जागा: ${unifiedLayout.headerHeightMm}mm (प्रिंटमध्ये कोरे राहील)`
+                      : `Pre-printed Header Space: ${unifiedLayout.headerHeightMm}mm (blank on print)`}
+                  </span>
+                </div>
               )}
 
               {/* Status Watermark Badges */}
@@ -4823,11 +4954,18 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                         transform: offX || offY ? `translate(${offX}mm, ${offY}mm)` : undefined,
                       }}
                     >
-                      {(pageConfig.reportPaymentQrTitle ?? 'Scan & Pay') && (
-                        <div className="font-black uppercase leading-tight" style={{ fontSize: '7.5pt', marginBottom: '1px', color: pal.qrTitle }}>
-                          {pageConfig.reportPaymentQrTitle ?? 'Scan & Pay'}
-                        </div>
-                      )}
+                      {(pageConfig.reportPaymentQrTitle ?? 'Scan & Pay') && (() => {
+                        const qrTitleText = pageConfig.reportPaymentQrTitle ?? 'Scan & Pay';
+                        const isAsciiOnly = /^[\x00-\x7F\s•|&\-+.,/()]+$/.test(qrTitleText);
+                        return (
+                          <div
+                            className={`font-black leading-tight ${isAsciiOnly ? 'uppercase' : ''}`}
+                            style={{ fontSize: '7.5pt', marginBottom: '2px', color: pal.qrTitle }}
+                          >
+                            {qrTitleText}
+                          </div>
+                        );
+                      })()}
                       <img
                         src={resolvedReportQr.dataUrl}
                         alt="Payment QR"
@@ -4845,7 +4983,7 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                       {pageConfig.reportPaymentQrShowPayeeName !== false && payeeName && (
                         <div
                           className="font-bold text-black leading-tight break-words"
-                          style={{ fontSize: '5.6pt', maxWidth: `${Math.max(displayMm + 16, 40)}mm`, marginTop: '1px' }}
+                          style={{ fontSize: '6.4pt', maxWidth: `${Math.max(displayMm + 20, 44)}mm`, marginTop: '2px' }}
                         >
                           {payeeName}
                         </div>
@@ -4853,15 +4991,15 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                       {pageConfig.reportPaymentQrShowUpiText !== false && pageConfig.reportPaymentQrUpiId && (
                         <div
                           className="font-mono font-semibold text-black leading-tight break-all"
-                          style={{ fontSize: '5.2pt', maxWidth: `${Math.max(displayMm + 16, 40)}mm` }}
+                          style={{ fontSize: '5.8pt', maxWidth: `${Math.max(displayMm + 20, 44)}mm` }}
                         >
                           {pageConfig.reportPaymentQrUpiId}
                         </div>
                       )}
                       {pageConfig.reportPaymentQrSubtext && (
                         <div
-                          className="font-medium text-black leading-tight break-words"
-                          style={{ fontSize: '4.9pt', maxWidth: `${Math.max(displayMm + 16, 40)}mm` }}
+                          className="font-semibold text-black leading-tight break-words"
+                          style={{ fontSize: '5.6pt', maxWidth: `${Math.max(displayMm + 20, 44)}mm`, marginTop: '1px' }}
                         >
                           {pageConfig.reportPaymentQrSubtext}
                         </div>
@@ -4871,21 +5009,27 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                 );
               })()}
 
-              {/* Footer & Signatories — stays in its original position right below the last test (never shifts Page X of Y!) */}
+              {/* Footer & Signatories — anchored safely in normal layout flow (never slides over test rows!) */}
               <div
                 className={`relative z-10 ${
                   page.isTightened
                     ? 'mt-2 pt-1'
-                    : pageConfig.footerAnchorPosition === 'bottom'
-                    ? 'pt-3'
+                    : (pageConfig.footerAnchorPosition || 'bottom') === 'bottom'
+                    ? 'pt-2.5'
                     : 'mt-5 pt-2'
                 } text-[10pt] text-black break-inside-avoid flex flex-col justify-start`}
                 style={{
-                  minHeight: !page.isTightened && unifiedLayout.footerHeightMm > 0 ? `${unifiedLayout.footerHeightMm}mm` : undefined,
                   borderTop: pageConfig.showFooterDivider === false ? 'none' : `2px solid ${pal.accentBorder}`,
-                  transform: pageConfig.footerOffsetYmm
-                    ? `translateY(${pageConfig.footerOffsetYmm}mm)`
-                    : undefined,
+                  marginTop:
+                    pageConfig.footerOffsetYmm && pageConfig.footerOffsetYmm > 0
+                      ? `${Math.min(60, pageConfig.footerOffsetYmm)}mm`
+                      : undefined,
+                  paddingBottom:
+                    !page.isTightened &&
+                    (!reportLetterhead || reportLetterhead.mode === 'default' || reportLetterhead.mode === 'preprinted') &&
+                    unifiedLayout.footerHeightMm > 0
+                      ? `${unifiedLayout.footerHeightMm}mm`
+                      : undefined,
                 }}
               >
                 <div className="flex items-end justify-between gap-4 mb-2 pt-1">
@@ -4994,9 +5138,10 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                   <div
                     className="text-[7.4pt] font-medium text-[#000000] text-center leading-[1.3] pt-1.5 border-t border-slate-500"
                     style={{
-                      transform: pageConfig.disclaimerOffsetYmm
-                        ? `translateY(${pageConfig.disclaimerOffsetYmm}mm)`
-                        : undefined,
+                      marginTop:
+                        pageConfig.disclaimerOffsetYmm && pageConfig.disclaimerOffsetYmm > 0
+                          ? `${Math.min(30, pageConfig.disclaimerOffsetYmm)}mm`
+                          : undefined,
                     }}
                   >
                     {pageConfig.disclaimerText?.trim()
@@ -5165,11 +5310,18 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                         transform: offX || offY ? `translate(${offX}mm, ${offY}mm)` : undefined,
                       }}
                     >
-                      {(pageConfig.reportPaymentQrTitle ?? 'Scan & Pay') && (
-                        <div className="font-black uppercase leading-tight" style={{ fontSize: '7.5pt', marginBottom: '1px', color: pal.qrTitle }}>
-                          {pageConfig.reportPaymentQrTitle ?? 'Scan & Pay'}
-                        </div>
-                      )}
+                      {(pageConfig.reportPaymentQrTitle ?? 'Scan & Pay') && (() => {
+                        const qrTitleText = pageConfig.reportPaymentQrTitle ?? 'Scan & Pay';
+                        const isAsciiOnly = /^[\x00-\x7F\s•|&\-+.,/()]+$/.test(qrTitleText);
+                        return (
+                          <div
+                            className={`font-black leading-tight ${isAsciiOnly ? 'uppercase' : ''}`}
+                            style={{ fontSize: '7.5pt', marginBottom: '2px', color: pal.qrTitle }}
+                          >
+                            {qrTitleText}
+                          </div>
+                        );
+                      })()}
                       <img
                         src={resolvedReportQr.dataUrl}
                         alt="Payment QR"
@@ -5187,7 +5339,7 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                       {pageConfig.reportPaymentQrShowPayeeName !== false && payeeName && (
                         <div
                           className="font-bold text-black leading-tight break-words"
-                          style={{ fontSize: '5.6pt', maxWidth: `${Math.max(displayMm + 16, 40)}mm`, marginTop: '1px' }}
+                          style={{ fontSize: '6.4pt', maxWidth: `${Math.max(displayMm + 20, 44)}mm`, marginTop: '2px' }}
                         >
                           {payeeName}
                         </div>
@@ -5195,15 +5347,15 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({
                       {pageConfig.reportPaymentQrShowUpiText !== false && pageConfig.reportPaymentQrUpiId && (
                         <div
                           className="font-mono font-semibold text-black leading-tight break-all"
-                          style={{ fontSize: '5.2pt', maxWidth: `${Math.max(displayMm + 16, 40)}mm` }}
+                          style={{ fontSize: '5.8pt', maxWidth: `${Math.max(displayMm + 20, 44)}mm` }}
                         >
                           {pageConfig.reportPaymentQrUpiId}
                         </div>
                       )}
                       {pageConfig.reportPaymentQrSubtext && (
                         <div
-                          className="font-medium text-black leading-tight break-words"
-                          style={{ fontSize: '4.9pt', maxWidth: `${Math.max(displayMm + 16, 40)}mm` }}
+                          className="font-semibold text-black leading-tight break-words"
+                          style={{ fontSize: '5.6pt', maxWidth: `${Math.max(displayMm + 20, 44)}mm`, marginTop: '1px' }}
                         >
                           {pageConfig.reportPaymentQrSubtext}
                         </div>

@@ -440,20 +440,26 @@ export function resolveBarcodeCoordsMm(params: {
   pageWidthMm: number;
   pageHeightMm: number;
   config: BarcodeSystemConfig;
+  headerHeightMm?: number;
 }): { xMm: number; yMm: number; orientation: BarcodeOrientation; widthMm: number; heightMm: number } {
-  const { pageWidthMm, pageHeightMm, config } = params;
+  const { pageWidthMm, pageHeightMm, config, headerHeightMm } = params;
   const scale = Math.max(0.6, Math.min(2.0, config.scale || 1));
   const barThicknessMm = Math.max(6, Math.min(24, (config.barHeightMm || 9) * scale));
   const barLengthMm = Math.max(24, Math.min(68, 36 * scale));
   const isVertical = config.orientation === 'vertical';
   const widthMm = isVertical ? barThicknessMm + (config.showTextLabel ? 4.5 : 1) : barLengthMm;
   const heightMm = isVertical ? barLengthMm : barThicknessMm + (config.showTextLabel ? 4.5 : 1);
+  // Keep vertical margin barcode cleanly below any pre-printed / digital letterhead header band
+  const safeVerticalTopMm = Math.min(
+    pageHeightMm - barLengthMm - 10,
+    Math.max(44, Math.round(Number(headerHeightMm || 0) + 18))
+  );
 
   switch (config.reportPlacement) {
     case 'left-margin-vertical':
       return {
         xMm: 2.5,
-        yMm: Math.min(pageHeightMm - barLengthMm - 8, 42),
+        yMm: safeVerticalTopMm,
         orientation: 'vertical',
         widthMm: barThicknessMm + (config.showTextLabel ? 4.5 : 1),
         heightMm: barLengthMm,
@@ -469,7 +475,7 @@ export function resolveBarcodeCoordsMm(params: {
     case 'below-doctor':
       return {
         xMm: 12,
-        yMm: 50,
+        yMm: Math.max(50, Math.round(Number(headerHeightMm || 0) + 28)),
         orientation: config.orientation,
         widthMm,
         heightMm,
@@ -493,7 +499,7 @@ export function resolveBarcodeCoordsMm(params: {
     case 'custom':
       return {
         xMm: Math.max(1, Math.min(pageWidthMm - 6, Number(config.customPosXMm) || 195)),
-        yMm: Math.max(1, Math.min(pageHeightMm - 6, Number(config.customPosYMm) || 44)),
+        yMm: Math.max(1, Math.min(pageHeightMm - 6, Number(config.customPosYMm) || safeVerticalTopMm)),
         orientation: config.orientation,
         widthMm,
         heightMm,
@@ -502,7 +508,7 @@ export function resolveBarcodeCoordsMm(params: {
     default:
       return {
         xMm: Math.max(4, pageWidthMm - (barThicknessMm + (config.showTextLabel ? 4.5 : 1)) - 2),
-        yMm: Math.min(pageHeightMm - barLengthMm - 8, 44),
+        yMm: safeVerticalTopMm,
         orientation: 'vertical',
         widthMm: barThicknessMm + (config.showTextLabel ? 4.5 : 1),
         heightMm: barLengthMm,

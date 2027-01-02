@@ -390,6 +390,13 @@ export const CloudSyncProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           metaKnownExistsRef.current.add(entry.key);
           metaHashesRef.current[entry.key] = res.fingerprint;
           metaTimestampsRef.current[entry.key] = res.updatedAtMs;
+          try {
+            const raw = JSON.parse(localStorage.getItem('patholab_meta_local_ts_v1') || '{}') as Record<string, number>;
+            raw[entry.key] = res.updatedAtMs;
+            localStorage.setItem('patholab_meta_local_ts_v1', JSON.stringify(raw));
+          } catch {
+            // non-fatal
+          }
         }
 
         setQuotaUpgradeUrl(null);
@@ -631,23 +638,42 @@ export const CloudSyncProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
             isApplyingRemoteRef.current = true;
             try {
-              if (meta.settings && (timestamps.settings || 0) > (metaTimestampsRef.current.settings || 0)) {
+              const localTsRaw = (() => {
+                try {
+                  return JSON.parse(localStorage.getItem('patholab_meta_local_ts_v1') || '{}') as Record<string, number>;
+                } catch {
+                  return {} as Record<string, number>;
+                }
+              })();
+              const getKnownTs = (key: string) =>
+                Math.max(metaTimestampsRef.current[key] || 0, localTsRaw[key] || 0);
+              const setKnownTs = (key: string, ts: number) => {
+                metaTimestampsRef.current[key] = ts;
+                localTsRaw[key] = ts;
+                try {
+                  localStorage.setItem('patholab_meta_local_ts_v1', JSON.stringify(localTsRaw));
+                } catch {
+                  // non-fatal
+                }
+              };
+
+              if (meta.settings && (timestamps.settings || 0) > getKnownTs('settings')) {
                 const current = getStoredSettings();
                 const merged: LabSettings = {
                   ...current,
                   ...meta.settings,
-                  // Preserve device-local large images if cloud copy stripped them
+                  // Preserve device-local unified print settings if cloud copy doesn't have them
                   unifiedPrintControl: meta.settings.unifiedPrintControl || current.unifiedPrintControl,
                 };
                 const fp = computeRecordFingerprint(meta.settings);
                 if (fp !== metaHashesRef.current.settings) {
                   saveSettings(merged);
                   metaHashesRef.current.settings = fp;
-                  metaTimestampsRef.current.settings = timestamps.settings || Date.now();
+                  setKnownTs('settings', timestamps.settings || Date.now());
                   appliedKeys.push('settings');
                 }
               }
-              if (meta.printPageSettings && (timestamps.printPageSettings || 0) > (metaTimestampsRef.current.printPageSettings || 0)) {
+              if (meta.printPageSettings && (timestamps.printPageSettings || 0) > getKnownTs('printPageSettings')) {
                 const current = getStoredPrintPageSettings();
                 const merged: PrintPageSettings = {
                   ...current,
@@ -659,11 +685,11 @@ export const CloudSyncProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                 if (fp !== metaHashesRef.current.printPageSettings) {
                   saveStoredPrintPageSettings(merged);
                   metaHashesRef.current.printPageSettings = fp;
-                  metaTimestampsRef.current.printPageSettings = timestamps.printPageSettings || Date.now();
+                  setKnownTs('printPageSettings', timestamps.printPageSettings || Date.now());
                   appliedKeys.push('printPageSettings');
                 }
               }
-              if (meta.billPageSettings && (timestamps.billPageSettings || 0) > (metaTimestampsRef.current.billPageSettings || 0)) {
+              if (meta.billPageSettings && (timestamps.billPageSettings || 0) > getKnownTs('billPageSettings')) {
                 const current = getStoredBillPageSettings();
                 const merged: BillPageSetup = {
                   ...current,
@@ -677,16 +703,16 @@ export const CloudSyncProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                 if (fp !== metaHashesRef.current.billPageSettings) {
                   saveStoredBillPageSettings(merged);
                   metaHashesRef.current.billPageSettings = fp;
-                  metaTimestampsRef.current.billPageSettings = timestamps.billPageSettings || Date.now();
+                  setKnownTs('billPageSettings', timestamps.billPageSettings || Date.now());
                   appliedKeys.push('billPageSettings');
                 }
               }
-              if (meta.signatories && (timestamps.signatories || 0) > (metaTimestampsRef.current.signatories || 0)) {
+              if (meta.signatories && (timestamps.signatories || 0) > getKnownTs('signatories')) {
                 const fp = computeRecordFingerprint({ items: meta.signatories });
                 if (fp !== metaHashesRef.current.signatories) {
                   saveStoredSignatories(meta.signatories);
                   metaHashesRef.current.signatories = fp;
-                  metaTimestampsRef.current.signatories = timestamps.signatories || Date.now();
+                  setKnownTs('signatories', timestamps.signatories || Date.now());
                   appliedKeys.push('signatories');
                 }
               }

@@ -17,8 +17,10 @@ import {
   restoreFromDailySnapshot,
   getEffectiveScreenLayouts,
   getNextSequentialPatientId,
+  getNextSequentialUhid,
   getNextBillNumber,
   setNextPidOverride,
+  setNextUhidOverride,
   setNextBillOverride,
   getPreV400UpgradeSnapshot,
   getStoredReports,
@@ -95,7 +97,7 @@ interface SettingsModalProps {
     options?: { saveAsAdminDefault?: boolean; allowUserOverride?: boolean }
   ) => void;
   onRevertPreviousLayout?: () => void;
-  onNumberingReset?: (target: 'patient' | 'bill' | 'both', nextVal: number) => void;
+  onNumberingReset?: (target: 'patient' | 'uhid' | 'bill' | 'both' | 'all', nextVal: number) => void;
   onOpenBarcodeStudio?: (tab?: 'stickers' | 'design' | 'log' | 'scanner') => void;
 }
 
@@ -122,6 +124,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [dailyActionStatus, setDailyActionStatus] = useState<string | null>(null);
   const [confirmRestoreDate, setConfirmRestoreDate] = useState<string | null>(null);
   const [nextPidInput, setNextPidInput] = useState<number>(settings.patientIdStartFrom ?? 1);
+  const [nextUhidInput, setNextUhidInput] = useState<number>(settings.uhidStartFrom ?? 0);
   const [nextBillInput, setNextBillInput] = useState<number>(settings.billNumberStartFrom ?? 1);
   const [numberingStatus, setNumberingStatus] = useState<string | null>(null);
   const [, setPreviewTick] = useState(0);
@@ -248,20 +251,29 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   const handleApplyNumbering = (
-    target: 'patient' | 'bill' | 'both',
+    target: 'patient' | 'uhid' | 'bill' | 'both' | 'all',
     customPid?: number,
-    customBill?: number
+    customBill?: number,
+    customUhid?: number
   ) => {
+    const year = new Date().getFullYear();
     const pidVal = Math.max(1, Math.floor(Number(customPid ?? nextPidInput) || 1));
+    const parsedUhid = Number(customUhid ?? nextUhidInput);
+    const uhidVal = Number.isFinite(parsedUhid) ? Math.max(0, Math.floor(parsedUhid)) : 0;
     const billVal = Math.max(1, Math.floor(Number(customBill ?? nextBillInput) || 1));
     const nextSettings: LabSettings = { ...formData };
 
-    if (target === 'patient' || target === 'both') {
-      setNextPidOverride(pidVal);
+    if (target === 'patient' || target === 'both' || target === 'all') {
+      setNextPidOverride(pidVal, year);
       setNextPidInput(pidVal);
       nextSettings.patientIdStartFrom = pidVal;
     }
-    if (target === 'bill' || target === 'both') {
+    if (target === 'uhid' || target === 'all') {
+      setNextUhidOverride(uhidVal);
+      setNextUhidInput(uhidVal);
+      nextSettings.uhidStartFrom = uhidVal;
+    }
+    if (target === 'bill' || target === 'both' || target === 'all') {
       setNextBillOverride(billVal);
       setNextBillInput(billVal);
       nextSettings.billNumberStartFrom = billVal;
@@ -270,24 +282,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setFormData(nextSettings);
     onSaveSettings(nextSettings);
     setPreviewTick((t) => t + 1);
-    onNumberingReset?.(target, target === 'bill' ? billVal : pidVal);
+    onNumberingReset?.(
+      target,
+      target === 'bill' ? billVal : target === 'uhid' ? uhidVal : pidVal
+    );
 
-    const year = new Date().getFullYear();
     const msg =
       target === 'patient'
         ? isMr
-          ? `✅ पुढील Patient ID #${pidVal} पासून सुरू होईल!`
-          : `✅ Next Patient ID set to start from #${pidVal}!`
+          ? `✅ नवीन वर्ष ${year} साठी पुढील Patient ID #${pidVal} पासून सुरू होईल! (जुने रिपोर्ट सुरक्षित आहेत)`
+          : `✅ Next ${year} Patient ID set to start from #${pidVal}! (Older reports stay untouched)`
+        : target === 'uhid'
+        ? isMr
+          ? `✅ पुढील UHID क्रमांक ${uhidVal} पासून सुरू होईल! (जुने पेशंट सुरक्षित आहेत)`
+          : `✅ Next UHID set to start from ${uhidVal}! (Existing patients stay untouched)`
         : target === 'bill'
         ? isMr
           ? `✅ पुढील Bill No ${year}/${billVal} पासून सुरू होईल!`
           : `✅ Next Bill No set to start from ${year}/${billVal}!`
         : isMr
-        ? `✅ Patient ID (#${pidVal}) व Bill No (${year}/${billVal}) लागू झाले!`
-        : `✅ Patient ID (#${pidVal}) & Bill No (${year}/${billVal}) applied!`;
+        ? `✅ Patient ID (#${pidVal}), UHID (${uhidVal}) व Bill No (${year}/${billVal}) लागू झाले!`
+        : `✅ Patient ID (#${pidVal}), UHID (${uhidVal}) & Bill No (${year}/${billVal}) applied!`;
 
     setNumberingStatus(msg);
-    setTimeout(() => setNumberingStatus(null), 4500);
+    setTimeout(() => setNumberingStatus(null), 5000);
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -295,6 +313,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     const updated: LabSettings = {
       ...formData,
       patientIdStartFrom: Math.max(1, Math.floor(Number(nextPidInput) || 1)),
+      uhidStartFrom: Math.max(0, Math.floor(Number(nextUhidInput) || 0)),
       billNumberStartFrom: Math.max(1, Math.floor(Number(nextBillInput) || 1)),
     };
     setFormData(updated);
@@ -1324,9 +1343,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </p>
               </div>
             </div>
-            <div className="flex items-center gap-2 text-xs sm:text-sm font-mono font-bold">
+            <div className="flex flex-wrap items-center gap-2 text-xs sm:text-sm font-mono font-bold">
               <span className="px-2.5 py-1 bg-[#EFF6FF] text-[#1D4ED8] border border-[#BFDBFE] rounded-lg">
-                Next PID: #{getNextSequentialPatientId()}
+                Next PID ({new Date().getFullYear()}): #{getNextSequentialPatientId()}
+              </span>
+              <span className="px-2.5 py-1 bg-[#FEF3C7] text-[#92400E] border border-[#FCD34D] rounded-lg">
+                Next UHID: {getNextSequentialUhid()}
               </span>
               <span className="px-2.5 py-1 bg-[#DCFCE7] text-[#166534] border border-[#86EFAC] rounded-lg">
                 Next Bill: {getNextBillNumber()}
@@ -1334,46 +1356,78 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             <div className="p-4 bg-[#F8FAFC] border border-[#D4DEE6] rounded-xl space-y-2.5">
               <label className="font-bold text-[#263746] text-sm sm:text-base block">
-                {isMr ? 'पुढील Patient ID क्रमांक:' : 'Next Patient ID Start No:'}
+                {isMr ? `पुढील Patient ID (${new Date().getFullYear()}):` : `Next Patient ID (${new Date().getFullYear()}):`}
               </label>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <input
                   type="number"
                   min={1}
                   value={nextPidInput}
                   onChange={(e) => setNextPidInput(Math.max(1, parseInt(e.target.value, 10) || 1))}
-                  className="w-32 min-h-[42px] px-3 py-1.5 bg-white border border-[#CBD5E1] rounded-xl text-base font-mono font-bold text-[#263746]"
+                  className="w-24 min-h-[42px] px-3 py-1.5 bg-white border border-[#CBD5E1] rounded-xl text-base font-mono font-bold text-[#263746]"
                 />
                 <button
                   type="button"
                   onClick={() => handleApplyNumbering('patient', 1)}
-                  className="min-h-[42px] px-3.5 py-1.5 bg-[#1D4ED8] hover:bg-blue-800 text-white text-sm font-bold rounded-xl transition cursor-pointer flex items-center gap-1.5"
+                  className="min-h-[42px] px-3 py-1.5 bg-[#1D4ED8] hover:bg-blue-800 text-white text-xs sm:text-sm font-bold rounded-xl transition cursor-pointer flex items-center gap-1.5"
                 >
                   <RotateCcw className="w-4 h-4" />
-                  <span>{isMr ? 'Patient ID १ पासून सुरू करा' : 'Reset Patient ID to 1'}</span>
+                  <span>{isMr ? 'PID १ पासून सुरू करा' : 'Reset PID to 1'}</span>
                 </button>
               </div>
+              <p className="text-[11px] text-[#475569]">
+                {isMr ? 'नवीन वर्षाला आपोआप १ पासून सुरू होते.' : 'Automatically resets to 1 each calendar year.'}
+              </p>
+            </div>
+
+            <div className="p-4 bg-[#FFFBEB] border border-amber-200 rounded-xl space-y-2.5">
+              <label className="font-bold text-[#263746] text-sm sm:text-base block">
+                {isMr ? 'पुढील UHID क्रमांक (0 पासून):' : 'Next UHID Start No (from 0):'}
+              </label>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="number"
+                  min={0}
+                  value={nextUhidInput}
+                  onChange={(e) => {
+                    const n = parseInt(e.target.value, 10);
+                    setNextUhidInput(Number.isFinite(n) ? Math.max(0, n) : 0);
+                  }}
+                  className="w-24 min-h-[42px] px-3 py-1.5 bg-white border border-amber-300 rounded-xl text-base font-mono font-bold text-[#263746]"
+                />
+                <button
+                  type="button"
+                  onClick={() => handleApplyNumbering('uhid', undefined, undefined, 0)}
+                  className="min-h-[42px] px-3 py-1.5 bg-[#B45309] hover:bg-amber-800 text-white text-xs sm:text-sm font-bold rounded-xl transition cursor-pointer flex items-center gap-1.5"
+                >
+                  <RotateCcw className="w-4 h-4" />
+                  <span>{isMr ? 'UHID ० पासून सुरू करा' : 'Start UHID from 0'}</span>
+                </button>
+              </div>
+              <p className="text-[11px] text-[#78350F]">
+                {isMr ? '०, १, २... अशी नवीन मालिका सुरू होईल (जुने रेकॉर्ड सुरक्षित राहतील).' : 'Starts fresh 0, 1, 2... sequence without deleting old records.'}
+              </p>
             </div>
 
             <div className="p-4 bg-[#F8FAFC] border border-[#D4DEE6] rounded-xl space-y-2.5">
               <label className="font-bold text-[#263746] text-sm sm:text-base block">
                 {isMr ? 'पुढील Bill Number क्रमांक:' : 'Next Bill Number Start No:'}
               </label>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <input
                   type="number"
                   min={1}
                   value={nextBillInput}
                   onChange={(e) => setNextBillInput(Math.max(1, parseInt(e.target.value, 10) || 1))}
-                  className="w-32 min-h-[42px] px-3 py-1.5 bg-white border border-[#CBD5E1] rounded-xl text-base font-mono font-bold text-[#263746]"
+                  className="w-24 min-h-[42px] px-3 py-1.5 bg-white border border-[#CBD5E1] rounded-xl text-base font-mono font-bold text-[#263746]"
                 />
                 <button
                   type="button"
                   onClick={() => handleApplyNumbering('bill', undefined, 1)}
-                  className="min-h-[42px] px-3.5 py-1.5 bg-[#0F766E] hover:bg-[#115E59] text-white text-sm font-bold rounded-xl transition cursor-pointer flex items-center gap-1.5"
+                  className="min-h-[42px] px-3 py-1.5 bg-[#0F766E] hover:bg-[#115E59] text-white text-xs sm:text-sm font-bold rounded-xl transition cursor-pointer flex items-center gap-1.5"
                 >
                   <RotateCcw className="w-4 h-4" />
                   <span>{isMr ? 'Bill No १ पासून सुरू करा' : 'Reset Bill No to 1'}</span>
@@ -1385,16 +1439,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
             <span className="text-xs sm:text-sm text-[#4B5563]">
               {isMr
-                ? 'टीप: जुने सेव्ह केलेले रिपोर्ट सुरक्षित राहतील; फक्त नवीन नोंदी निवडलेल्या क्रमांकापासून सुरू होतील.'
-                : 'Note: Existing saved reports stay untouched; new entries increment from the chosen number.'}
+                ? 'टीप: जुने सेव्ह केलेले सर्व रिपोर्ट, बिले व पेशंट सुरक्षित राहतील; फक्त नवीन नोंदी निवडलेल्या क्रमांकापासून सुरू होतील.'
+                : 'Note: All existing saved reports, bills & patients stay untouched; new entries increment from the chosen numbers.'}
             </span>
             <button
               type="button"
-              onClick={() => handleApplyNumbering('both')}
+              onClick={() => handleApplyNumbering('all')}
               className="min-h-[42px] px-4 py-2 bg-[#17324D] hover:bg-[#102438] text-white text-sm font-bold rounded-xl transition cursor-pointer flex items-center gap-1.5"
             >
               <Check className="w-4 h-4" />
-              <span>{isMr ? 'नंबरिंग लागू करा (Apply Numbering)' : 'Apply Custom Numbering'}</span>
+              <span>{isMr ? 'सर्व नंबरिंग लागू करा' : 'Apply All Numbering'}</span>
             </button>
           </div>
 

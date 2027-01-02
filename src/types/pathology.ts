@@ -979,6 +979,8 @@ export interface LabSettings {
   onlineServerUrl?: string;
   hiddenUiModules?: string[];
   patientIdStartFrom?: number;
+  patientIdYearlyReset?: boolean;
+  uhidStartFrom?: number;
   billNumberStartFrom?: number;
   financialYearMode?: 'calendar' | 'fy-apr-mar';
   dateFormat?: 'DD-MM-YYYY' | 'DD/MM/YYYY' | 'DD MMM YYYY' | 'YYYY-MM-DD';

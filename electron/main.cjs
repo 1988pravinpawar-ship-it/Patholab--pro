@@ -1239,19 +1239,24 @@ function getLastAutoUpdateCheckFile() {
   return path.join(app.getPath('userData'), 'last-update-check.txt');
 }
 
-function hasCheckedUpdateToday() {
+const AUTO_UPDATE_COOLDOWN_MS = 10 * 60 * 1000;
+
+function hasCheckedUpdateRecently() {
   try {
     const file = getLastAutoUpdateCheckFile();
     if (!fs.existsSync(file)) return false;
-    return String(fs.readFileSync(file, 'utf8')).trim() === getTodayIsoDate();
+    const raw = String(fs.readFileSync(file, 'utf8')).trim();
+    const lastTs = /^\d+$/.test(raw) ? parseInt(raw, 10) : 0;
+    if (!lastTs) return false;
+    return Date.now() - lastTs < AUTO_UPDATE_COOLDOWN_MS;
   } catch {
     return false;
   }
 }
 
-function markUpdateCheckedToday() {
+function markUpdateCheckedNow() {
   try {
-    fs.writeFileSync(getLastAutoUpdateCheckFile(), getTodayIsoDate(), 'utf8');
+    fs.writeFileSync(getLastAutoUpdateCheckFile(), String(Date.now()), 'utf8');
   } catch {
     // ignore non-fatal marker write failure
   }
@@ -1260,8 +1265,8 @@ function markUpdateCheckedToday() {
 function runSilentUpdateCheck() {
   if (!app.isPackaged || isUpdateDownloaded || isFallbackDownloading) return;
   if (config.autoCheckUpdates === false) return;
-  if (hasCheckedUpdateToday()) return;
-  markUpdateCheckedToday();
+  if (hasCheckedUpdateRecently()) return;
+  markUpdateCheckedNow();
   if (autoUpdater) {
     autoUpdater.checkForUpdates().catch(() => {
       checkGithubReleaseApiFallback(false).catch(() => {});

@@ -3509,18 +3509,22 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
                 maxWidth: '100%',
               }}
             >
-              {(billPageSetup.paymentQrTitle || 'Scan & Pay via UPI') && (
-                <div
-                  className="font-black uppercase leading-tight"
-                  style={{
-                    fontSize: '0.72em',
-                    marginBottom: `${Math.max(1, Math.round(2 * m.scale))}px`,
-                    color: billPal.qrTitle,
-                  }}
-                >
-                  {billPageSetup.paymentQrTitle || 'Scan & Pay via UPI'}
-                </div>
-              )}
+              {(billPageSetup.paymentQrTitle || 'Scan & Pay via UPI') && (() => {
+                const qrTitle = billPageSetup.paymentQrTitle || 'Scan & Pay via UPI';
+                const isAsciiOnly = /^[\x00-\x7F\s•|&\-+.,/()]+$/.test(qrTitle);
+                return (
+                  <div
+                    className={`font-black leading-tight ${isAsciiOnly ? 'uppercase' : ''}`}
+                    style={{
+                      fontSize: '0.72em',
+                      marginBottom: `${Math.max(1, Math.round(2 * m.scale))}px`,
+                      color: billPal.qrTitle,
+                    }}
+                  >
+                    {qrTitle}
+                  </div>
+                );
+              })()}
               <div
                 className="bg-white"
                 style={{

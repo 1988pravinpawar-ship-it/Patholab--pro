@@ -1483,7 +1483,7 @@ export const Header: React.FC<HeaderProps> = ({
                   type="text"
                   value={labDraft.labNameMarathi}
                   onChange={(e) => setLabDraft({ ...labDraft, labNameMarathi: e.target.value })}
-                  placeholder="उदा. पवार पॅथॉलॉजी लॅबोरेटरी व डायग्नोस्टिक सेंटर"
+                  placeholder={isMr ? 'उदा. पवार पॅथॉलॉजी लॅबोरेटरी व डायग्नोस्टिक सेंटर' : 'e.g. Pawar Pathology Laboratory (in Marathi)'}
                   className="w-full min-h-[44px] px-3.5 py-2 border border-[#CBD5E1] rounded-xl text-base font-semibold text-[#263746] focus:ring-2 focus:ring-[#1D4ED8] focus:outline-none"
                   required
                 />
@@ -1512,7 +1512,7 @@ export const Header: React.FC<HeaderProps> = ({
                     type="text"
                     value={labDraft.technicianName}
                     onChange={(e) => setLabDraft({ ...labDraft, technicianName: e.target.value })}
-                    placeholder="उदा. प्रवीण पवार (DMLT, B.Sc.)"
+                    placeholder={isMr ? 'उदा. प्रवीण पवार (DMLT, B.Sc.)' : 'e.g. Pravin Pawar (DMLT, B.Sc.)'}
                     className="w-full min-h-[44px] px-3.5 py-2 border border-[#CBD5E1] rounded-xl text-base text-[#263746] focus:ring-2 focus:ring-[#1D4ED8] focus:outline-none"
                   />
                 </div>
@@ -1524,7 +1524,7 @@ export const Header: React.FC<HeaderProps> = ({
                     type="text"
                     value={labDraft.pathologistName}
                     onChange={(e) => setLabDraft({ ...labDraft, pathologistName: e.target.value })}
-                    placeholder="उदा. डॉ. प्रवीण पवार / कन्सल्टंट"
+                    placeholder={isMr ? 'उदा. डॉ. प्रवीण पवार / कन्सल्टंट' : 'e.g. Dr. Pravin Pawar / Consultant'}
                     className="w-full min-h-[44px] px-3.5 py-2 border border-[#CBD5E1] rounded-xl text-base text-[#263746] focus:ring-2 focus:ring-[#1D4ED8] focus:outline-none"
                   />
                 </div>
@@ -1539,7 +1539,7 @@ export const Header: React.FC<HeaderProps> = ({
                     type="text"
                     value={labDraft.phone}
                     onChange={(e) => setLabDraft({ ...labDraft, phone: e.target.value })}
-                    placeholder="उदा. +91 98765 43210"
+                    placeholder={isMr ? 'उदा. +91 98765 43210' : 'e.g. +91 98765 43210'}
                     className="w-full min-h-[44px] px-3.5 py-2 border border-[#CBD5E1] rounded-xl text-base text-[#263746] focus:ring-2 focus:ring-[#1D4ED8] focus:outline-none"
                   />
                 </div>
@@ -1565,7 +1565,7 @@ export const Header: React.FC<HeaderProps> = ({
                   type="text"
                   value={labDraft.address}
                   onChange={(e) => setLabDraft({ ...labDraft, address: e.target.value })}
-                  placeholder="उदा. पवार हॉस्पिटल समोर, मेन रोड, महाराष्ट्र"
+                  placeholder={isMr ? 'उदा. पवार हॉस्पिटल समोर, मेन रोड, महाराष्ट्र' : 'e.g. Opp. Pawar Hospital, Main Road, Maharashtra'}
                   className="w-full min-h-[44px] px-3.5 py-2 border border-[#CBD5E1] rounded-xl text-base text-[#263746] focus:ring-2 focus:ring-[#1D4ED8] focus:outline-none"
                 />
               </div>

@@ -1091,16 +1091,13 @@ export async function generateVectorPdfReport(
         pageWidthMm,
         pageHeightMm,
         config: barcodeCfg,
+        headerHeightMm: uLayout.headerHeightMm,
       });
       const isRightMarginVertical =
         (barcodeCfg.reportPlacement || 'right-margin-vertical') === 'right-margin-vertical';
-      const bcTopPx = isRightMarginVertical
-        ? uLayout.marginTopMm * 6
-        : Math.round(coords.yMm * 6);
+      const bcTopPx = Math.round(coords.yMm * 6);
       const rawBarLenPx = Math.round((coords.orientation === 'vertical' ? coords.heightMm : coords.widthMm) * 6);
-      const bcBarLenPx = isRightMarginVertical
-        ? Math.min(rawBarLenPx, Math.max(120, headerHeightPx + 18))
-        : rawBarLenPx;
+      const bcBarLenPx = rawBarLenPx;
       drawRealCode128Canvas(ctx, {
         value: bc.value,
         label: pageConfig.showBarcodeLabel === false || !barcodeCfg.showTextLabel ? undefined : bc.labelPrefix,
@@ -1557,7 +1554,8 @@ export async function generateVectorPdfReport(
     const pageNumBlockH = hasBottomPageNum ? 28 : 0;
 
     // Pre-calculate QR card dimensions so Footer Line -> Page X of Y -> QR Card matches Screen order exactly
-    const qrTitleText = (pageConfig.reportPaymentQrTitle ?? 'Scan & Pay').trim().toUpperCase();
+    const rawQrTitle = (pageConfig.reportPaymentQrTitle ?? 'Scan & Pay').trim();
+    const qrTitleText = /^[\x00-\x7F\s•|&\-+.,/()]+$/.test(rawQrTitle) ? rawQrTitle.toUpperCase() : rawQrTitle;
     const showTitle = Boolean(qrTitleText);
     const payeeText = (pageConfig.reportPaymentQrPayeeName || '').trim() || settings.labName;
     const showPayee = pageConfig.reportPaymentQrShowPayeeName !== false && Boolean(payeeText);
@@ -1606,16 +1604,20 @@ export async function generateVectorPdfReport(
         : sigBlockReservePx) +
       disclaimerReservePx +
       8;
+    const preprintedFooterPadPx =
+      (!reportLh || reportLh.mode === 'default' || reportLh.mode === 'preprinted') && uLayout.footerHeightMm > 0
+        ? Math.round(uLayout.footerHeightMm * 6)
+        : 0;
     const naturalFooterLineY = y + 26 + qrAboveFooterReservePx;
-    const maxFooterLineY = pxH - marginBottomPx - totalBelowFooterLine;
-    const anchorFooterBottom = pageConfig.footerAnchorPosition === 'bottom';
+    const maxFooterLineY = pxH - marginBottomPx - preprintedFooterPadPx - totalBelowFooterLine;
+    const anchorFooterBottom = pageConfig.footerAnchorPosition !== 'below-tests';
     const baseFooterLineY = anchorFooterBottom
       ? Math.max(y + 10 + qrAboveFooterReservePx, maxFooterLineY)
       : Math.max(y + 10 + qrAboveFooterReservePx, Math.min(naturalFooterLineY, maxFooterLineY));
-    const footerOffsetYPx = (Number(pageConfig.footerOffsetYmm) || 0) * 6;
+    const footerOffsetYPx = Math.max(0, Number(pageConfig.footerOffsetYmm) || 0) * 6;
     const footerLineY = Math.max(
       y + 6 + (qrAboveFooterMode ? qrCardH + 14 : 0),
-      Math.min(pxH - marginBottomPx - 12, baseFooterLineY + footerOffsetYPx)
+      Math.min(pxH - marginBottomPx - preprintedFooterPadPx - 12, baseFooterLineY + footerOffsetYPx)
     );
 
     if (pageConfig.showFooterDivider !== false) {

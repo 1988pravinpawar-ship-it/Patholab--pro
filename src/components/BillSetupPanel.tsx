@@ -1328,30 +1328,73 @@ export const BillSetupPanel: React.FC<BillSetupPanelProps> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              <div>
-                <label className="text-[11px] font-bold block mb-1">
-                  {isMr ? 'QR शीर्षक (Title)' : 'QR Title'}
-                </label>
-                <input
-                  type="text"
-                  value={setup.paymentQrTitle ?? 'Scan & Pay via UPI'}
-                  onChange={(e) => onChange({ paymentQrTitle: e.target.value })}
-                  placeholder="Scan & Pay via UPI"
-                  className="w-full min-h-[36px] px-2.5 py-1 border border-[#CBD5E1] rounded-lg text-xs font-semibold"
-                />
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] font-bold text-[#475569]">
+                  {isMr ? 'QR भाषा निवडा:' : 'QR Language:'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onChange({
+                      paymentQrTitle: 'Scan & Pay via UPI',
+                      paymentQrSubtext: 'GPay • PhonePe • Paytm • BHIM',
+                    })
+                  }
+                  className="px-2 py-0.5 rounded-md border border-[#CBD5E1] bg-[#F8FAFC] hover:bg-[#0F766E] hover:text-white text-[11px] font-bold cursor-pointer"
+                >
+                  English
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onChange({
+                      paymentQrTitle: 'स्कॅन करून पेमेंट करा',
+                      paymentQrSubtext: 'जी-पे • फोन-पे • पेटीएम • भीम',
+                    })
+                  }
+                  className="px-2 py-0.5 rounded-md border border-[#CBD5E1] bg-[#F8FAFC] hover:bg-[#0F766E] hover:text-white text-[11px] font-bold cursor-pointer"
+                >
+                  मराठी
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onChange({
+                      paymentQrTitle: 'Scan & Pay / पेमेंट करा',
+                      paymentQrSubtext: 'GPay • PhonePe • Paytm • BHIM',
+                    })
+                  }
+                  className="px-2 py-0.5 rounded-md border border-[#CBD5E1] bg-[#F8FAFC] hover:bg-[#0F766E] hover:text-white text-[11px] font-bold cursor-pointer"
+                >
+                  {isMr ? 'दोन्ही (EN+MR)' : 'Bilingual'}
+                </button>
               </div>
-              <div>
-                <label className="text-[11px] font-bold block mb-1">
-                  {isMr ? 'QR उपशीर्षक (Apps / Subtext)' : 'QR Subtext'}
-                </label>
-                <input
-                  type="text"
-                  value={setup.paymentQrSubtext ?? 'GPay • PhonePe • Paytm • BHIM'}
-                  onChange={(e) => onChange({ paymentQrSubtext: e.target.value })}
-                  placeholder="GPay • PhonePe • Paytm • BHIM"
-                  className="w-full min-h-[36px] px-2.5 py-1 border border-[#CBD5E1] rounded-lg text-xs font-semibold"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label className="text-[11px] font-bold block mb-1">
+                    {isMr ? 'QR शीर्षक (Title)' : 'QR Title'}
+                  </label>
+                  <input
+                    type="text"
+                    value={setup.paymentQrTitle ?? 'Scan & Pay via UPI'}
+                    onChange={(e) => onChange({ paymentQrTitle: e.target.value })}
+                    placeholder="Scan & Pay via UPI"
+                    className="w-full min-h-[36px] px-2.5 py-1 border border-[#CBD5E1] rounded-lg text-xs font-semibold"
+                  />
+                </div>
+                <div>
+                  <label className="text-[11px] font-bold block mb-1">
+                    {isMr ? 'QR उपशीर्षक (Apps / Subtext)' : 'QR Subtext'}
+                  </label>
+                  <input
+                    type="text"
+                    value={setup.paymentQrSubtext ?? 'GPay • PhonePe • Paytm • BHIM'}
+                    onChange={(e) => onChange({ paymentQrSubtext: e.target.value })}
+                    placeholder="GPay • PhonePe • Paytm • BHIM"
+                    className="w-full min-h-[36px] px-2.5 py-1 border border-[#CBD5E1] rounded-lg text-xs font-semibold"
+                  />
+                </div>
               </div>
             </div>
           </div>
@@ -1367,7 +1410,11 @@ export const BillSetupPanel: React.FC<BillSetupPanelProps> = ({
                   setup.paymentQrShowBorder !== false ? 'border-2 border-black' : ''
                 }`}
               >
-                <div className="text-[10px] font-black uppercase text-black leading-tight">
+                <div
+                  className={`text-[10px] font-black text-black leading-tight ${
+                    /^[\x00-\x7F\s•|&\-+.,/()]+$/.test(setup.paymentQrTitle || 'Scan & Pay via UPI') ? 'uppercase' : ''
+                  }`}
+                >
                   {setup.paymentQrTitle || 'Scan & Pay via UPI'}
                 </div>
                 <img

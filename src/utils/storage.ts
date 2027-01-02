@@ -2,6 +2,7 @@ import { expandBilirubinTestIds } from './cbcOrder';
 import { 
   TestParameter, 
   PatientLabReport, 
+  PatientInfo,
   LabSettings, 
   DailyBackupSnapshot,
   ProfilePackage,
@@ -809,6 +810,31 @@ export function saveReports(reports: PatientLabReport[]): void {
   }
 }
 
+function getPidScopeYear(dateStr?: string): number {
+  if (dateStr) {
+    const clean = String(dateStr).trim();
+    const iso = clean.match(/^(\d{4})-\d{1,2}-\d{1,2}/);
+    if (iso) {
+      const y = parseInt(iso[1], 10);
+      if (y >= 2000 && y <= 2100) return y;
+    }
+    const dmy = clean.match(/^\d{1,2}[-/]\d{1,2}[-/](\d{4})$/);
+    if (dmy) {
+      const y = parseInt(dmy[1], 10);
+      if (y >= 2000 && y <= 2100) return y;
+    }
+  }
+  return new Date().getFullYear();
+}
+
+function getReportScopeYear(report: PatientLabReport): number {
+  return getPidScopeYear(report.patient?.reportDate || report.createdAt);
+}
+
+function getYearlyPidSeqKey(year: number): string {
+  return `patholab_last_sequential_pid_${year}`;
+}
+
 export function getNextPidOverride(): number | null {
   try {
     const raw = readStorageWithFallback(STORAGE_KEYS.PID_NEXT_OVERRIDE);
@@ -820,13 +846,42 @@ export function getNextPidOverride(): number | null {
   }
 }
 
-export function setNextPidOverride(nextPid: number): number {
+export function setNextPidOverride(nextPid: number, targetYear?: number): number {
   const clean = Math.max(1, Math.floor(Number(nextPid) || 1));
+  const yr = targetYear && targetYear >= 2000 ? targetYear : new Date().getFullYear();
   try {
     writeStorageAndShadow(STORAGE_KEYS.PID_NEXT_OVERRIDE, String(clean));
+    writeStorageAndShadow(STORAGE_KEYS.PID_NEXT_OVERRIDE_YEAR, String(yr));
+    writeStorageAndShadow(getYearlyPidSeqKey(yr), String(Math.max(0, clean - 1)));
     writeStorageAndShadow('patholab_last_sequential_pid', String(Math.max(0, clean - 1)));
   } catch (e) {
     console.error('Failed to set patient ID start counter:', e);
+  }
+  return clean;
+}
+
+export function getNextUhidOverride(): number | null {
+  try {
+    const raw = readStorageWithFallback(STORAGE_KEYS.UHID_NEXT_OVERRIDE);
+    if (raw === null || raw === '') return null;
+    const val = parseInt(raw, 10);
+    return !isNaN(val) && val >= 0 ? val : null;
+  } catch {
+    return null;
+  }
+}
+
+export function setNextUhidOverride(nextUhid: number): number {
+  const parsed = Number(nextUhid);
+  const clean = Number.isFinite(parsed) ? Math.max(0, Math.floor(parsed)) : 0;
+  try {
+    writeStorageAndShadow(STORAGE_KEYS.UHID_NEXT_OVERRIDE, String(clean));
+    // Record reset moment so future sequential UHIDs count cleanly from `clean` (e.g. 0, 1, 2...)
+    // without deleting or altering any existing saved patient records.
+    writeStorageAndShadow(STORAGE_KEYS.UHID_RESET_AT, new Date().toISOString());
+    writeStorageAndShadow('patholab_last_sequential_uhid', String(clean - 1));
+  } catch (e) {
+    console.error('Failed to set UHID start counter:', e);
   }
   return clean;
 }
@@ -863,14 +918,18 @@ function extractTrailingNumericId(raw?: string): number | null {
 
 export function getNextSequentialPatientId(
   reports?: PatientLabReport[],
-  reservedIds?: string[]
+  reservedIds?: string[],
+  referenceDateStr?: string
 ): string {
   try {
     const list = reports || getStoredReports();
+    const targetYear = getPidScopeYear(referenceDateStr);
+    const sameYearReports = list.filter((r) => getReportScopeYear(r) === targetYear);
+
     const usedNums = new Set<number>();
     let maxId = 0;
 
-    list.forEach((r) => {
+    sameYearReports.forEach((r) => {
       const val = extractTrailingNumericId(r.patient?.patientId);
       if (val !== null) {
         usedNums.add(val);
@@ -888,25 +947,86 @@ export function getNextSequentialPatientId(
       });
     }
 
-    const savedSeq = readStorageWithFallback('patholab_last_sequential_pid');
-    if (savedSeq) {
-      const seqVal = parseInt(savedSeq, 10);
+    const savedYearSeq = readStorageWithFallback(getYearlyPidSeqKey(targetYear));
+    if (savedYearSeq !== null && savedYearSeq !== '') {
+      const seqVal = parseInt(savedYearSeq, 10);
       if (!isNaN(seqVal) && seqVal > maxId && seqVal < 1000000) {
         maxId = seqVal;
       }
     }
 
-    // Never allow a stale PID override to collide with an already-saved or reserved PID
+    // Respect manual PID override for this year (e.g., resetting to #1 for 2027!)
+    // while still avoiding collision with any report ALREADY saved in this same year.
     const override = getNextPidOverride();
-    let candidate = override !== null ? Math.max(override, maxId + 1) : maxId + 1;
+    const overrideYearRaw = readStorageWithFallback(STORAGE_KEYS.PID_NEXT_OVERRIDE_YEAR);
+    const overrideYear = overrideYearRaw ? parseInt(overrideYearRaw, 10) : targetYear;
+
+    let candidate: number;
+    if (override !== null && overrideYear === targetYear) {
+      candidate = override;
+    } else {
+      candidate = maxId + 1;
+    }
+
     while (usedNums.has(candidate)) {
       candidate += 1;
     }
 
     return String(candidate);
   } catch {
-    return String(Date.now()).slice(-6);
+    return '1';
   }
+}
+
+/**
+ * Checks whether a Patient ID is already used in the SAME calendar year
+ * (prevents 2026 #1 from blocking 2027 #1 during draft restore or save!).
+ */
+export function isPidUsedInSameYear(
+  reports: PatientLabReport[],
+  pid: string | undefined,
+  referenceDateStr?: string,
+  excludeReportId?: string
+): boolean {
+  const cleanPid = String(pid || '').trim();
+  if (!cleanPid) return true;
+  const targetYear = getPidScopeYear(referenceDateStr);
+  return reports.some((r) => {
+    if (excludeReportId && r.id === excludeReportId) return false;
+    if (getReportScopeYear(r) !== targetYear) return false;
+    return String(r.patient?.patientId || '').trim() === cleanPid;
+  });
+}
+
+/**
+ * Checks whether a UHID collides with another distinct patient created AT/AFTER
+ * the latest explicit UHID reset (so resetting UHID to 0 starts 0, 1, 2... cleanly
+ * without older pre-reset records overwriting it on save!).
+ */
+export function isUhidUsedSinceReset(
+  reports: PatientLabReport[],
+  rawUhid: string | undefined,
+  patient: Partial<PatientInfo>,
+  isSamePerson: (a: Partial<PatientInfo>, b: Partial<PatientInfo>) => boolean,
+  excludeReportId?: string
+): boolean {
+  const cleanUhid = String(rawUhid || '').trim().replace(/^(uhid[\s\-_:]*|#\s*)/i, '');
+  if (!cleanUhid) return true;
+  const norm = /^\d+$/.test(cleanUhid) ? String(parseInt(cleanUhid, 10)) : cleanUhid;
+  const resetAtIso = readStorageWithFallback(STORAGE_KEYS.UHID_RESET_AT) || '';
+  const resetAtMs = resetAtIso ? Date.parse(resetAtIso) : 0;
+
+  return reports.some((r) => {
+    if (excludeReportId && r.id === excludeReportId) return false;
+    if (resetAtMs > 0) {
+      const repMs = Date.parse(r.createdAt || '') || 0;
+      if (repMs > 0 && repMs < resetAtMs) return false;
+    }
+    const rClean = String(r.patient?.uhid || '').trim().replace(/^(uhid[\s\-_:]*|#\s*)/i, '');
+    if (!rClean) return false;
+    const rNorm = /^\d+$/.test(rClean) ? String(parseInt(rClean, 10)) : rClean;
+    return rNorm === norm && !isSamePerson(patient, r.patient || {});
+  });
 }
 
 export function getNextSequentialUhid(
@@ -915,9 +1035,13 @@ export function getNextSequentialUhid(
 ): string {
   try {
     const list = reports || getStoredReports();
+    const resetAtIso = readStorageWithFallback(STORAGE_KEYS.UHID_RESET_AT) || '';
+    const resetAtMs = resetAtIso ? Date.parse(resetAtIso) : 0;
+    const override = getNextUhidOverride();
+
     const usedNums = new Set<number>();
     const usedExact = new Set<string>();
-    let maxNum = 0;
+    let maxNum = override !== null ? override - 1 : 0;
 
     const registerUhid = (raw?: string) => {
       const clean = (raw || '').trim();
@@ -930,20 +1054,33 @@ export function getNextSequentialUhid(
       }
     };
 
-    list.forEach((r) => registerUhid(r.patient?.uhid));
+    list.forEach((r) => {
+      // After an explicit UHID reset (e.g., start from 0), count only records created at/after reset
+      // so the new sequence increments 0, 1, 2, 3... smoothly without deleting any older records.
+      if (resetAtMs > 0) {
+        const repMs = Date.parse(r.createdAt || '') || 0;
+        if (repMs > 0 && repMs < resetAtMs) return;
+      }
+      registerUhid(r.patient?.uhid);
+    });
     if (Array.isArray(reservedUhids)) {
       reservedUhids.forEach((u) => registerUhid(u));
     }
 
-    const savedSeq = readStorageWithFallback('patholab_last_sequential_uhid');
-    if (savedSeq) {
-      const seqVal = parseInt(savedSeq, 10);
-      if (!isNaN(seqVal) && seqVal > maxNum && seqVal < 1000000) {
-        maxNum = seqVal;
+    let candidate: number;
+    if (override !== null) {
+      candidate = override;
+    } else {
+      const savedSeqRaw = readStorageWithFallback('patholab_last_sequential_uhid');
+      if (savedSeqRaw !== null && savedSeqRaw !== '') {
+        const seqVal = parseInt(savedSeqRaw, 10);
+        if (!isNaN(seqVal) && seqVal > maxNum && seqVal < 1000000) {
+          maxNum = seqVal;
+        }
       }
+      candidate = Math.max(1, maxNum + 1);
     }
 
-    let candidate = maxNum + 1;
     let formatted = String(candidate);
     while (usedNums.has(candidate) || usedExact.has(formatted.toUpperCase())) {
       candidate += 1;
@@ -951,7 +1088,7 @@ export function getNextSequentialUhid(
     }
     return formatted;
   } catch {
-    return String(Date.now()).slice(-6);
+    return '0';
   }
 }
 
@@ -996,23 +1133,37 @@ export function saveSingleReport(
     console.error('Invoice sync warning during report save:', syncErr);
   }
 
+  const isNewReport = index < 0;
   const val = extractTrailingNumericId(savedReport.patient?.patientId);
-  if (val !== null) {
+  const repYear = getReportScopeYear(savedReport);
+  if (isNewReport && val !== null) {
+    const yearSeqKey = getYearlyPidSeqKey(repYear);
+    const currYear = parseInt(readStorageWithFallback(yearSeqKey) || '0', 10) || 0;
+    if (val > currYear) {
+      writeStorageAndShadow(yearSeqKey, String(val));
+    }
     const curr = parseInt(readStorageWithFallback('patholab_last_sequential_pid') || '0', 10) || 0;
-    if (val > curr) {
+    if (val > curr && repYear >= new Date().getFullYear()) {
       writeStorageAndShadow('patholab_last_sequential_pid', String(val));
     }
     const ovr = getNextPidOverride();
-    if (ovr !== null && val >= ovr) {
+    const ovrYearRaw = readStorageWithFallback(STORAGE_KEYS.PID_NEXT_OVERRIDE_YEAR);
+    const ovrYear = ovrYearRaw ? parseInt(ovrYearRaw, 10) : repYear;
+    if (ovr !== null && ovrYear === repYear && val === ovr) {
       writeStorageAndShadow(STORAGE_KEYS.PID_NEXT_OVERRIDE, String(val + 1));
     }
   }
 
   const uhidVal = extractTrailingNumericId(savedReport.patient?.uhid);
-  if (uhidVal !== null) {
-    const currUhid = parseInt(readStorageWithFallback('patholab_last_sequential_uhid') || '0', 10) || 0;
+  if (isNewReport && uhidVal !== null) {
+    const currUhidRaw = readStorageWithFallback('patholab_last_sequential_uhid');
+    const currUhid = currUhidRaw !== null && currUhidRaw !== '' ? parseInt(currUhidRaw, 10) : -1;
     if (uhidVal > currUhid) {
       writeStorageAndShadow('patholab_last_sequential_uhid', String(uhidVal));
+    }
+    const uhidOvr = getNextUhidOverride();
+    if (uhidOvr !== null && uhidVal === uhidOvr) {
+      writeStorageAndShadow(STORAGE_KEYS.UHID_NEXT_OVERRIDE, String(uhidVal + 1));
     }
   }
 
@@ -1074,7 +1225,7 @@ export function getStoredLanguage(): 'mr' | 'en' {
   } catch (e) {
     console.error('Failed to load language preference:', e);
   }
-  return 'mr'; // default Marathi as requested
+  return 'en'; // default English; switch to Marathi when user toggles language
 }
 
 export function saveStoredLanguage(lang: 'mr' | 'en'): void {
@@ -2537,6 +2688,35 @@ export function getStoredProfiles(): ProfilePackage[] {
               }
             }
 
+            // One-time non-destructive sync for Coagulation Profile so PT Control (MNPT), ISI & PT Ratio
+            // are included for WHO INR auto-calculation (preserving any custom tests added by user).
+            const coagSyncKey = resolveTenantStorageKey('patholab_coag_profile_sync_v4_1_21');
+            if (localStorage.getItem(coagSyncKey) !== '1') {
+              const defCoag = DEFAULT_PROFILES.find((d) => d.id === 'prof-coagulation');
+              if (defCoag) {
+                parsed.forEach((prof: ProfilePackage) => {
+                  if (prof.id !== 'prof-coagulation') return;
+                  const prevIds = Array.isArray(prof.testIds) ? prof.testIds : [];
+                  const canonicalSet = new Set(defCoag.testIds);
+                  const customExtras = prevIds.filter((tid) => !canonicalSet.has(tid));
+                  const mergedIds = [...defCoag.testIds, ...customExtras];
+                  if (
+                    mergedIds.length !== prevIds.length ||
+                    mergedIds.some((tid, idx) => prevIds[idx] !== tid)
+                  ) {
+                    prof.testIds = mergedIds;
+                    prof.description = defCoag.description;
+                    changed = true;
+                  }
+                });
+              }
+              try {
+                localStorage.setItem(coagSyncKey, '1');
+              } catch {
+                // ignore quota errors for flag
+              }
+            }
+
             // One-time non-destructive sync for confirmed numbered Profiles 1-12 & clean 13-28 sequence
             // Preserves all user-customized rates and any extra custom profiles (appended safely at end)
             const numberedSyncKey = resolveTenantStorageKey('patholab_profiles_numbered_sync_v4_2_0');
@@ -3444,7 +3624,7 @@ export const DEFAULT_PRINT_PAGE_SETTINGS: PrintPageSettings = {
   reportPaymentQrHighContrast: true,
   reportPaymentQrAutoShrink: true,
   reportPaymentQrAnchor: 'above-footer',
-  footerAnchorPosition: 'below-tests',
+  footerAnchorPosition: 'bottom',
   disclaimerOffsetYmm: 0,
   printColorMode: 'bw',
 };
