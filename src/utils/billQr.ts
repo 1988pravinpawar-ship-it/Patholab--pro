@@ -247,8 +247,8 @@ export function getDefaultBillPageSetupForFormat(
     };
   }
 
-  const preset = BILL_PAGE_PRESETS[format];
-  const isRoll = format === '80mm' || format === '58mm';
+  const preset = BILL_PAGE_PRESETS[format] || BILL_PAGE_PRESETS.A5;
+  const isRoll = preset.format === '80mm' || preset.format === '58mm';
   const effectiveOrientation = isRoll ? 'Portrait' : orientation;
   const widthMm = effectiveOrientation === 'Landscape' ? preset.heightMm : preset.widthMm;
   const heightMm = effectiveOrientation === 'Landscape' ? preset.widthMm : preset.heightMm;

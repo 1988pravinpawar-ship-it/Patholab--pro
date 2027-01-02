@@ -394,8 +394,8 @@ export function getStoredTests(): TestParameter[] {
                 t.name = defT.name;
                 t.marathiName = defT.marathiName;
                 t.fieldType = defT.fieldType;
-                t.defaultFee = defT.defaultFee;
-                t.defaultCost = defT.defaultCost;
+                if (t.defaultFee === undefined || t.defaultFee === null) t.defaultFee = defT.defaultFee;
+                if (t.defaultCost === undefined || t.defaultCost === null) t.defaultCost = defT.defaultCost;
                 t.clinicalNotes = defT.clinicalNotes;
                 t.clinicalNotesMarathi = defT.clinicalNotesMarathi;
                 changed = true;
@@ -451,6 +451,45 @@ export function getStoredTests(): TestParameter[] {
               });
               try {
                 localStorage.setItem(absentPresentSyncKey, '1');
+              } catch {
+                // ignore quota errors
+              }
+            }
+
+            // One-time non-destructive sync for verified clinical standards (WHO 2021, ADA, KDIGO, Thyrocare, Metropolis).
+            // Updates ONLY reference range text/bounds & lft-protein label; NEVER touches fees, costs, custom tests,
+            // profiles, or any previously saved patient reports/bills.
+            const verifiedRangesSyncKey = resolveTenantStorageKey('patholab_verified_clinical_ranges_sync_v4_2_4');
+            if (localStorage.getItem(verifiedRangesSyncKey) !== '1') {
+              const verifiedIds = new Set([
+                'lft-protein',
+                'diab-hba1c',
+                'sero-crp',
+                'sero-vitb12',
+                'card-trop-i',
+                'urine-microalbumin',
+                'lip-hdl-ldl',
+                'semen-micro-count',
+                'semen-micro-motility',
+                'semen-micro-abnormal-morph',
+              ]);
+              working.forEach((t: TestParameter) => {
+                if (!verifiedIds.has(t.id)) return;
+                const defT = DEFAULT_TESTS.find((d) => d.id === t.id);
+                if (!defT) return;
+                if (t.id === 'lft-protein') {
+                  t.name = defT.name;
+                  t.marathiName = defT.marathiName;
+                }
+                t.normalRange = defT.normalRange;
+                if (defT.minNormal !== undefined) t.minNormal = defT.minNormal;
+                else delete t.minNormal;
+                if (defT.maxNormal !== undefined) t.maxNormal = defT.maxNormal;
+                else delete t.maxNormal;
+                changed = true;
+              });
+              try {
+                localStorage.setItem(verifiedRangesSyncKey, '1');
               } catch {
                 // ignore quota errors
               }
@@ -831,6 +870,14 @@ function getReportScopeYear(report: PatientLabReport): number {
   return getPidScopeYear(report.patient?.reportDate || report.createdAt);
 }
 
+/** Returns today's local calendar date (YYYY-MM-DD), safe for IST midnight–5:30AM on Jan 1st. */
+export function getTodayLocalIsoDate(date: Date = new Date()): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
 function getYearlyPidSeqKey(year: number): string {
   return `patholab_last_sequential_pid_${year}`;
 }
@@ -897,10 +944,23 @@ export function getNextBillOverride(): number | null {
   }
 }
 
-export function setNextBillOverride(nextBill: number): number {
+export function getNextBillOverrideForPeriod(expectedPeriod: string): number | null {
+  try {
+    const savedPeriod = readStorageWithFallback(STORAGE_KEYS.BILL_NEXT_OVERRIDE_PERIOD);
+    // Strict rule: if period key is missing or belongs to a prior year/FY, ignore stale override so Jan 1st resets to #1
+    if (!savedPeriod || savedPeriod !== expectedPeriod) return null;
+    return getNextBillOverride();
+  } catch {
+    return null;
+  }
+}
+
+export function setNextBillOverride(nextBill: number, targetPeriod?: string): number {
   const clean = Math.max(1, Math.floor(Number(nextBill) || 1));
+  const period = targetPeriod || formatBillPeriodPrefix(getTodayLocalIsoDate()).prefix;
   try {
     writeStorageAndShadow(STORAGE_KEYS.BILL_NEXT_OVERRIDE, String(clean));
+    writeStorageAndShadow(STORAGE_KEYS.BILL_NEXT_OVERRIDE_PERIOD, period);
   } catch (e) {
     console.error('Failed to set bill number start counter:', e);
   }
@@ -955,14 +1015,14 @@ export function getNextSequentialPatientId(
       }
     }
 
-    // Respect manual PID override for this year (e.g., resetting to #1 for 2027!)
-    // while still avoiding collision with any report ALREADY saved in this same year.
+    // Respect manual PID override ONLY when explicitly scoped to this exact calendar year
+    // (if PID_NEXT_OVERRIDE_YEAR is missing or from a previous year, ignore it so Jan 1st ALWAYS resets to #1!).
     const override = getNextPidOverride();
     const overrideYearRaw = readStorageWithFallback(STORAGE_KEYS.PID_NEXT_OVERRIDE_YEAR);
-    const overrideYear = overrideYearRaw ? parseInt(overrideYearRaw, 10) : targetYear;
+    const overrideYear = overrideYearRaw ? parseInt(overrideYearRaw, 10) : NaN;
 
     let candidate: number;
-    if (override !== null && overrideYear === targetYear) {
+    if (override !== null && !isNaN(overrideYear) && overrideYear === targetYear) {
       candidate = override;
     } else {
       candidate = maxId + 1;
@@ -1148,9 +1208,10 @@ export function saveSingleReport(
     }
     const ovr = getNextPidOverride();
     const ovrYearRaw = readStorageWithFallback(STORAGE_KEYS.PID_NEXT_OVERRIDE_YEAR);
-    const ovrYear = ovrYearRaw ? parseInt(ovrYearRaw, 10) : repYear;
-    if (ovr !== null && ovrYear === repYear && val === ovr) {
+    const ovrYear = ovrYearRaw ? parseInt(ovrYearRaw, 10) : NaN;
+    if (ovr !== null && !isNaN(ovrYear) && ovrYear === repYear && val === ovr) {
       writeStorageAndShadow(STORAGE_KEYS.PID_NEXT_OVERRIDE, String(val + 1));
+      writeStorageAndShadow(STORAGE_KEYS.PID_NEXT_OVERRIDE_YEAR, String(repYear));
     }
   }
 
@@ -2591,9 +2652,20 @@ export function getStoredProfiles(): ProfilePackage[] {
           if (parsed.length === 0) return [];
           if (parsed.length > 0) {
             const existingIds = new Set(parsed.map((p: ProfilePackage) => p.id));
+            const deletedProfileKey = resolveTenantStorageKey('patholab_deleted_profile_ids');
+            let deletedProfileIds = new Set<string>();
+            try {
+              const rawDel = localStorage.getItem(deletedProfileKey);
+              if (rawDel) {
+                const delArr = JSON.parse(rawDel);
+                if (Array.isArray(delArr)) deletedProfileIds = new Set(delArr.filter((x) => typeof x === 'string'));
+              }
+            } catch {
+              // ignore corrupt tombstone list
+            }
             let changed = false;
             DEFAULT_PROFILES.forEach((defP) => {
-              if (!existingIds.has(defP.id)) {
+              if (!existingIds.has(defP.id) && !deletedProfileIds.has(defP.id)) {
                 parsed.push(defP);
                 changed = true;
               }
@@ -2747,6 +2819,7 @@ export function getStoredProfiles(): ProfilePackage[] {
               const nextProfiles: ProfilePackage[] = [];
 
               orderedIds.forEach((id) => {
+                if (deletedProfileIds.has(id)) return;
                 const defP = defById.get(id)!;
                 const existing = existingMap.get(id);
                 if (!existing) {
@@ -2950,12 +3023,44 @@ export function getStoredProfiles(): ProfilePackage[] {
 }
 
 export function resetProfilesToDefault(): ProfilePackage[] {
+  try {
+    localStorage.removeItem(resolveTenantStorageKey('patholab_deleted_profile_ids'));
+  } catch {
+    // ignore
+  }
   saveStoredProfiles(DEFAULT_PROFILES);
   return DEFAULT_PROFILES;
 }
 
 export function saveStoredProfiles(profiles: ProfilePackage[]): void {
   try {
+    const deletedProfileKey = resolveTenantStorageKey('patholab_deleted_profile_ids');
+    const prevRaw = localStorage.getItem(STORAGE_KEYS.PROFILES);
+    if (prevRaw) {
+      try {
+        const prevList = JSON.parse(prevRaw);
+        if (Array.isArray(prevList)) {
+          const nextIds = new Set(profiles.map((p) => p.id));
+          const defaultIds = new Set(DEFAULT_PROFILES.map((d) => d.id));
+          let delSet = new Set<string>();
+          const rawDel = localStorage.getItem(deletedProfileKey);
+          if (rawDel) {
+            const parsedDel = JSON.parse(rawDel);
+            if (Array.isArray(parsedDel)) delSet = new Set(parsedDel.filter((x) => typeof x === 'string'));
+          }
+          // Track newly removed default profiles & un-track any re-added ones
+          prevList.forEach((p: ProfilePackage) => {
+            if (p && defaultIds.has(p.id) && !nextIds.has(p.id)) {
+              delSet.add(p.id);
+            }
+          });
+          nextIds.forEach((id) => delSet.delete(id));
+          localStorage.setItem(deletedProfileKey, JSON.stringify(Array.from(delSet)));
+        }
+      } catch {
+        // ignore tombstone errors
+      }
+    }
     writeStorageAndShadow(STORAGE_KEYS.PROFILES, JSON.stringify(profiles));
   } catch (e) {
     console.error('Failed to save profiles:', e);
@@ -3699,7 +3804,7 @@ export function saveStoredPrintPageSettings(settings: PrintPageSettings): void {
 }
 
 function formatBillPeriodPrefix(dateStr?: string): { prefix: string; numericYear: number } {
-  const cleanDate = dateStr || new Date().toISOString().slice(0, 10);
+  const cleanDate = dateStr || getTodayLocalIsoDate();
   const parsedYear = parseInt(cleanDate.slice(0, 4), 10);
   const year = isNaN(parsedYear) ? new Date().getFullYear() : parsedYear;
   const parsedMonth = parseInt(cleanDate.slice(5, 7), 10);
@@ -3737,7 +3842,7 @@ export function getNextBillNumber(existingInvoices?: LabInvoice[], billDateStr?:
       }
     });
 
-    const override = getNextBillOverride();
+    const override = getNextBillOverrideForPeriod(prefix);
     let candidate = override !== null ? Math.max(override, maxNum + 1) : maxNum + 1;
     while (usedNums.has(candidate)) {
       candidate += 1;
@@ -3804,7 +3909,7 @@ export function syncInvoiceFromReport(
     !getStoredReports().some((r) => r.id === report.id);
   const settings = getStoredSettings();
 
-  const billDate = report.patient.reportDate || new Date().toISOString().slice(0, 10);
+  const billDate = report.patient.reportDate || getTodayLocalIsoDate();
   const calendarYear = parseInt(billDate.slice(0, 4), 10) || new Date().getFullYear();
   const billNo = existingInv
     ? existingInv.billNumber
@@ -3812,10 +3917,11 @@ export function syncInvoiceFromReport(
     ? 'DRAFT'
     : getNextBillNumber(currentInvoices, billDate);
   if (!existingInv && !isUnsavedPreview) {
+    const periodPrefix = formatBillPeriodPrefix(billDate).prefix;
     const assignedTail = extractTrailingNumericId(billNo.split('/').pop());
-    const billOverride = getNextBillOverride();
+    const billOverride = getNextBillOverrideForPeriod(periodPrefix);
     if (billOverride !== null && assignedTail !== null && assignedTail >= billOverride) {
-      setNextBillOverride(assignedTail + 1);
+      setNextBillOverride(assignedTail + 1, periodPrefix);
     }
   }
   const now = new Date();

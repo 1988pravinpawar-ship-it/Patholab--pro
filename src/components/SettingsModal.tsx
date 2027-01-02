@@ -173,6 +173,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setFormData({ ...settings });
     setNextPidInput(settings.patientIdStartFrom ?? 1);
     setNextBillInput(settings.billNumberStartFrom ?? 1);
+    setNextUhidInput(settings.uhidStartFrom ?? 0);
     setSnapshots(getDailySnapshots());
     setBillSetup(getStoredBillPageSettings());
   }, [settings]);

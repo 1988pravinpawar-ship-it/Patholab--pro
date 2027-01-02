@@ -20,6 +20,7 @@ import {
   isOwnerAuthorizedForBadDebt,
   getStoredPrintPageSettings,
   saveStoredPrintPageSettings,
+  saveSettings,
   getStoredBillPageSettings,
   saveStoredBillPageSettings,
   getBillPrintOverride,
@@ -269,15 +270,25 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
     return () => window.clearTimeout(t);
   }, [billArchiveToast]);
 
-  const billPageSettings = useMemo(() => getStoredPrintPageSettings(), []);
+  const billPageSettings = useMemo(
+    () => getStoredPrintPageSettings(),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [settings, billPageSetup]
+  );
   const [billColorMode, setBillColorMode] = useState<PrintColorMode>(
     () => (billPageSettings.printColorMode === 'color' ? 'color' : 'bw')
   );
-  const effectiveBillColorMode: PrintColorMode = settings.unifiedPrintControl
-    ? isTargetBlackAndWhite(settings.unifiedPrintControl, 'bill')
-      ? 'bw'
-      : 'color'
-    : billColorMode;
+  const [localUnifiedBillColor, setLocalUnifiedBillColor] = useState<PrintColorMode | null>(null);
+  useEffect(() => {
+    setLocalUnifiedBillColor(null);
+  }, [settings.unifiedPrintControl?.color?.bill]);
+  const effectiveBillColorMode: PrintColorMode =
+    localUnifiedBillColor ??
+    (settings.unifiedPrintControl
+      ? isTargetBlackAndWhite(settings.unifiedPrintControl, 'bill')
+        ? 'bw'
+        : 'color'
+      : billColorMode);
   const billPal = useMemo(() => getPrintPalette(effectiveBillColorMode), [effectiveBillColorMode]);
   const [billLetterhead, setBillLetterhead] = useState<DigitalLetterheadConfig | null>(null);
   useEffect(() => {
@@ -294,10 +305,23 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
     };
   }, []);
   const toggleBillColorMode = () => {
-    const next: PrintColorMode = billColorMode === 'color' ? 'bw' : 'color';
+    const next: PrintColorMode = effectiveBillColorMode === 'color' ? 'bw' : 'color';
     setBillColorMode(next);
+    setLocalUnifiedBillColor(next);
     const cur = getStoredPrintPageSettings();
     saveStoredPrintPageSettings({ ...cur, printColorMode: next });
+    if (settings.unifiedPrintControl) {
+      saveSettings({
+        ...settings,
+        unifiedPrintControl: {
+          ...settings.unifiedPrintControl,
+          color: {
+            ...settings.unifiedPrintControl.color,
+            bill: next,
+          },
+        },
+      });
+    }
   };
 
   const handleResetPrint = () => {

@@ -1343,12 +1343,18 @@ export async function generateWordReportDocx(
     }
   });
 
-  const footerChildren: Paragraph[] = [];
-  if (pageConfig.showDisclaimer) {
-    footerChildren.push(
-      new Paragraph({
+  const footerOffsetTwip = Math.round(Math.max(0, Number(pageConfig.footerOffsetYmm) || 0) * 56.7);
+  const disclaimerOffsetTwip = Math.round((Number(pageConfig.disclaimerOffsetYmm) || 0) * 56.7);
+  const anchorFooterBottom = pageConfig.footerAnchorPosition !== 'below-tests';
+
+  const disclaimerPara = pageConfig.showDisclaimer
+    ? new Paragraph({
         alignment: AlignmentType.CENTER,
-        spacing: { before: 20, after: 0, line: 200 },
+        spacing: {
+          before: Math.max(0, 20 + disclaimerOffsetTwip),
+          after: footerOffsetTwip > 0 && anchorFooterBottom ? Math.min(footerOffsetTwip, 600) : 0,
+          line: 200,
+        },
         children: [
           makeRun(
             pageConfig.disclaimerText?.trim() || DEFAULT_MEDICO_LEGAL_DISCLAIMER,
@@ -1356,7 +1362,15 @@ export async function generateWordReportDocx(
           ),
         ],
       })
-    );
+    : null;
+
+  const footerChildren: Paragraph[] = [];
+  if (disclaimerPara) {
+    if (anchorFooterBottom) {
+      footerChildren.push(disclaimerPara);
+    } else {
+      children.push(disclaimerPara);
+    }
   }
 
   const doc = new Document({
@@ -1374,6 +1388,7 @@ export async function generateWordReportDocx(
               bottom: Math.round(uWordLayout.marginBottomMm * 56.7),
               left: Math.round(uWordLayout.marginLeftMm * 56.7),
               right: Math.round(uWordLayout.marginRightMm * 56.7),
+              footer: Math.max(0, Math.round(360 + (anchorFooterBottom ? footerOffsetTwip : 0))),
             },
           },
         },

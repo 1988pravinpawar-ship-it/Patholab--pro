@@ -61,6 +61,7 @@ export const BASE_STORAGE_KEYS = {
   UHID_NEXT_OVERRIDE: 'patholab_next_uhid_override_v1',
   UHID_RESET_AT: 'patholab_uhid_reset_at_v1',
   BILL_NEXT_OVERRIDE: 'patholab_next_bill_override_v1',
+  BILL_NEXT_OVERRIDE_PERIOD: 'patholab_next_bill_override_period_v1',
   BILL_PAGE_SETTINGS: 'patholab_bill_page_settings_v1',
   BILL_PRINT_OVERRIDES: 'patholab_bill_print_overrides_v1',
 } as const;

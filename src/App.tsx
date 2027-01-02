@@ -29,6 +29,7 @@ import {
   getNextSequentialUhid,
   isPidUsedInSameYear,
   isUhidUsedSinceReset,
+  getTodayLocalIsoDate,
   getStoredLanguage,
   saveStoredLanguage,
   checkAndRunDailyAutoBackup,
@@ -753,18 +754,30 @@ export default function App() {
   );
 
   const generateNewId = () => {
+    const todayIso = getTodayLocalIsoDate();
+    const curYear = todayIso.slice(0, 4);
+    const sameYearTabIds = workspaceTabs
+      .filter((t) => {
+        const dt = patientSessions[t.id]?.patient?.reportDate || '';
+        return !dt || dt.slice(0, 4) === curYear;
+      })
+      .map((t) => t.patientId || '');
     const reservedIds = [
-      patient?.patientId || '',
-      ...workspaceTabs.map((t) => t.patientId || ''),
-      ...Object.values(patientSessions).map((s) => s.patient?.patientId || ''),
+      !patient?.reportDate || patient.reportDate.slice(0, 4) === curYear ? patient?.patientId || '' : '',
+      ...sameYearTabIds,
+      ...Object.values(patientSessions)
+        .filter((s) => !s.patient?.reportDate || s.patient.reportDate.slice(0, 4) === curYear)
+        .map((s) => s.patient?.patientId || ''),
     ].filter(Boolean);
-    return getNextSequentialPatientId(getStoredReports(), reservedIds);
+    return getNextSequentialPatientId(getStoredReports(), reservedIds, todayIso);
   };
 
   const [activeReportId, setActiveReportId] = useState<string>(`rep-${Date.now()}`);
-  const [patient, setPatient] = useState<PatientInfo>(() => ({
+  const [patient, setPatient] = useState<PatientInfo>(() => {
+    const todayIso = getTodayLocalIsoDate();
+    return {
     id: `pid-${Date.now()}`,
-    patientId: getNextSequentialPatientId(reports),
+    patientId: getNextSequentialPatientId(reports, undefined, todayIso),
     uhid: getNextSequentialUhid(reports),
     isSelfPatient: true,
     skipDoctorCommission: false,
@@ -774,14 +787,15 @@ export default function App() {
     gender: 'Male',
     contact: '',
     referringDoctor: 'Self',
-    sampleCollectionDate: new Date().toISOString().split('T')[0],
-    reportDate: new Date().toISOString().split('T')[0],
+    sampleCollectionDate: todayIso,
+    reportDate: todayIso,
     registrationTime: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
     sampleType: 'Whole Blood (EDTA)',
     sampleSource: 'Lab Collection',
     collectionCharge: 0,
     clinicalHistory: '',
-  }));
+    };
+  });
 
   const [results, setResults] = useState<TestResultValue[]>([]);
   const [billing, setBilling] = useState<BillingDetails>({
@@ -2204,16 +2218,19 @@ export default function App() {
       },
     }));
 
+    const todayIso = getTodayLocalIsoDate();
+    const curYear = todayIso.slice(0, 4);
     const reservedIds = [
-      patient.patientId,
-      ...workspaceTabs.map((t) => t.patientId || ''),
-      ...Object.values(patientSessions).map((s) => s.patient?.patientId || ''),
+      !patient.reportDate || patient.reportDate.slice(0, 4) === curYear ? patient.patientId : '',
+      ...Object.values(patientSessions)
+        .filter((s) => !s.patient?.reportDate || s.patient.reportDate.slice(0, 4) === curYear)
+        .map((s) => s.patient?.patientId || ''),
     ].filter(Boolean);
     const reservedUhids = [
       patient.uhid || '',
       ...Object.values(patientSessions).map((s) => s.patient?.uhid || ''),
     ].filter(Boolean);
-    const nextSeq = getNextSequentialPatientId(getStoredReports(), reservedIds);
+    const nextSeq = getNextSequentialPatientId(getStoredReports(), reservedIds, todayIso);
     const nextUhid = getNextSequentialUhid(getStoredReports(), reservedUhids);
     const newSessionId = `session-${Date.now()}`;
     const newPatient: PatientInfo = {
@@ -2228,8 +2245,8 @@ export default function App() {
       gender: 'Male',
       contact: '',
       referringDoctor: 'Self',
-      sampleCollectionDate: new Date().toISOString().split('T')[0],
-      reportDate: new Date().toISOString().split('T')[0],
+      sampleCollectionDate: todayIso,
+      reportDate: todayIso,
       registrationTime: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       sampleType: 'Whole Blood (EDTA)',
       sampleSource: 'Lab Collection',
@@ -2980,17 +2997,17 @@ export default function App() {
         return next;
       });
       if (activeReportId === id) {
-        const reservedIds = [
-          ...workspaceTabs.map((t) => t.patientId || ''),
-          ...Object.values(patientSessions)
-            .filter((s) => s.reportId !== id)
-            .map((s) => s.patient?.patientId || ''),
-        ].filter(Boolean);
+        const todayIso = getTodayLocalIsoDate();
+        const curYear = todayIso.slice(0, 4);
+        const reservedIds = Object.values(patientSessions)
+          .filter((s) => s.reportId !== id && (!s.patient?.reportDate || s.patient.reportDate.slice(0, 4) === curYear))
+          .map((s) => s.patient?.patientId || '')
+          .filter(Boolean);
         const reservedUhids = Object.values(patientSessions)
           .filter((s) => s.reportId !== id)
           .map((s) => s.patient?.uhid || '')
           .filter(Boolean);
-        const nextPid = getNextSequentialPatientId(updated, reservedIds);
+        const nextPid = getNextSequentialPatientId(updated, reservedIds, todayIso);
         const nextUhid = getNextSequentialUhid(updated, reservedUhids);
         const freshReportId = `rep-${Date.now()}`;
         setActiveReportId(freshReportId);

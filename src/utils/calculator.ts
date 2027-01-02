@@ -137,14 +137,27 @@ export function evaluateResultStatus(
     return 'pending';
   }
 
+  // Blood Group (ABO & Rh typing) is a classification, never an abnormal High/Low flag
+  if (
+    testParam?.id === 'blood-group' ||
+    /\b(blood\s*group|abo|rh\s*typ)/i.test(`${testParam?.category || ''} ${testParam?.name || ''}`)
+  ) {
+    return 'normal';
+  }
+
+  // Invalid assay/strip results must never be reported as 'normal'
+  if (/\binvalid\b/i.test(cleanVal)) {
+    return 'pending';
+  }
+
   // Qualitative checks: evaluate NORMAL/NEGATIVE patterns BEFORE LOW/HIGH patterns
   // so 'Non-Reactive', 'Not Detected', and 'Normocytic normochromic' are never misclassified as abnormal.
   const negativeRegex =
-    /\b(non[- ]?reactive|not detected|negative|nil|absent|normal|normocytic\s+normochromic|adequate\s+on\s+smear|normal\s+morphology|adequate\s+count|no parasite seen|no ova|no cyst|invalid)\b|निगेटिव्ह|सामान्य/i;
+    /\b(non[- ]?reactive|not detected|negative|nil|absent|normal|normocytic\s+normochromic|adequate\s+on\s+smear|normal\s+morphology|adequate\s+count|no parasite seen|no ova|no cyst)\b|निगेटिव्ह|सामान्य/i;
   const lowQualitativeRegex =
     /\b(leukopenia|leucopenia|reduced|markedly\s+reduced|decreased|thrombocytopenia|pancytopenia|neutropenia|lymphopenia)\b/i;
   const positiveRegex =
-    /\b(reactive|positive|detected|present|seen|weakly reactive|equivocal|microcytic|macrocytic|hypochromic|dimorphic|anisocytosis|poikilocytosis|anisopoikilocytosis|polychromasia|leukocytosis|leucocytosis|neutrophilia|lymphocytosis|eosinophilia|monocytosis|thrombocytosis|toxic\s+granules|shift\s+to\s+left|left\s+shift|blasts|atypical|clumps|giant\s+platelets|immature\s+cells)\b|पॉझिटिव्ह/i;
+    /\b(reactive|positive|detected|present|seen|weakly reactive|equivocal|trace|microcytic|macrocytic|hypochromic|dimorphic|anisocytosis|poikilocytosis|anisopoikilocytosis|polychromasia|leukocytosis|leucocytosis|neutrophilia|lymphocytosis|eosinophilia|monocytosis|thrombocytosis|toxic\s+granules|shift\s+to\s+left|left\s+shift|blasts|atypical|clumps|giant\s+platelets|immature\s+cells)\b|पॉझिटिव्ह|^[1-4]\+$|^\+{1,4}$/i;
 
   if (negativeRegex.test(cleanVal)) {
     return 'normal';
@@ -473,7 +486,7 @@ export function autoComputeMedicalRatios(
   const trig = getNum('lip-trig');
   const hdl = getNum('lip-hdl');
 
-  if (chol !== null && hdl !== null) {
+  if (chol !== null && hdl !== null && hasAny('lip-non-hdl')) {
     setOrUpdate(
       'lip-non-hdl',
       'Non-HDL Cholesterol',
@@ -484,10 +497,12 @@ export function autoComputeMedicalRatios(
       'Desirable: <130; Borderline High: 130-159; High: 160-189; Very High: ≥190',
       0,
       130,
-      2
+      2,
+      undefined,
+      false
     );
   }
-  if (chol !== null && hdl !== null && hdl > 0) {
+  if (chol !== null && hdl !== null && hdl > 0 && hasAny('lip-ratio')) {
     setOrUpdate(
       'lip-ratio',
       'Chol / HDL Ratio',
@@ -498,7 +513,9 @@ export function autoComputeMedicalRatios(
       'Optimal: <3.5; Near Optimal: 3.5-5.0; High: >5.0',
       0,
       5.0,
-      2
+      2,
+      undefined,
+      false
     );
   }
   if (trig !== null && hdl !== null && hdl > 0 && hasAny('lip-tg-hdl')) {
@@ -512,7 +529,9 @@ export function autoComputeMedicalRatios(
       '< 3.12',
       0,
       3.12,
-      2
+      2,
+      undefined,
+      false
     );
   }
 
@@ -525,22 +544,28 @@ export function autoComputeMedicalRatios(
       clearInvalidComputed('lip-hdl-ldl', friedewaldWarning);
     } else {
       const vldl = trig / 5;
-      setOrUpdate('lip-vldl', 'VLDL Cholesterol', 'व्हीएलडीएल (VLDL)', 'Lipid Profile', vldl, 'mg/dL', '5 - 30', 5, 30, 2);
+      if (hasAny('lip-vldl')) {
+        setOrUpdate('lip-vldl', 'VLDL Cholesterol', 'व्हीएलडीएल (VLDL)', 'Lipid Profile', vldl, 'mg/dL', '5 - 30', 5, 30, 2, undefined, false);
+      }
       if (chol !== null && hdl !== null) {
         const ldl = chol - hdl - vldl;
         if (ldl >= 0) {
-          setOrUpdate(
-            'lip-ldl',
-            'LDL Cholesterol',
-            'एलडीएल (LDL)',
-            'Lipid Profile',
-            ldl,
-            'mg/dL',
-            'Optimal: <100; Near Optimal: 100-129; Borderline High: 130-159; High: 160-189; Very High: ≥190',
-            0,
-            100,
-            2
-          );
+          if (hasAny('lip-ldl')) {
+            setOrUpdate(
+              'lip-ldl',
+              'LDL Cholesterol',
+              'एलडीएल (LDL)',
+              'Lipid Profile',
+              ldl,
+              'mg/dL',
+              'Optimal: <100; Near Optimal: 100-129; Borderline High: 130-159; High: 160-189; Very High: ≥190',
+              0,
+              100,
+              2,
+              undefined,
+              false
+            );
+          }
           if (hdl > 0 && hasAny('lip-ldl-hdl')) {
             setOrUpdate(
               'lip-ldl-hdl',
@@ -552,7 +577,9 @@ export function autoComputeMedicalRatios(
               'Optimal: <2.5; Near Optimal: 2.5-3.5; High: >3.5',
               0,
               3.5,
-              2
+              2,
+              undefined,
+              false
             );
           }
           if (ldl > 0 && hasAny('lip-hdl-ldl')) {
@@ -565,8 +592,10 @@ export function autoComputeMedicalRatios(
               'Ratio',
               '> 0.40',
               0.4,
-              5.0,
-              2
+              undefined,
+              2,
+              undefined,
+              false
             );
           }
         }
