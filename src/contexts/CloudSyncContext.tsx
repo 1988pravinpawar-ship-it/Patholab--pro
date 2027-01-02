@@ -105,7 +105,7 @@ const DEFAULT_STATUS: SyncStatusState = {
 };
 
 const DEFAULT_ACCESS_POLICY: AccessLockPolicy = {
-  lockEnabled: true,
+  lockEnabled: false,
   allowedEmail: DEFAULT_OWNER_EMAIL,
   updatedAtMs: 0,
   source: 'default',
@@ -117,8 +117,8 @@ const CloudSyncContext = createContext<CloudSyncContextValue>({
   status: DEFAULT_STATUS,
   quotaUpgradeUrl: null,
   accessPolicy: DEFAULT_ACCESS_POLICY,
-  isAccessAllowed: false,
-  isAccessChecking: true,
+  isAccessAllowed: true,
+  isAccessChecking: false,
   canManageAccessPolicy: false,
   signInWithGoogle: async () => {},
   signInWithRedirectGoogle: async () => {},
@@ -210,8 +210,8 @@ export const CloudSyncProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [status, setStatus] = useState<SyncStatusState>(DEFAULT_STATUS);
   const [quotaUpgradeUrl, setQuotaUpgradeUrl] = useState<string | null>(null);
   const [accessPolicy, setAccessPolicy] = useState<AccessLockPolicy>(() => readCachedAccessPolicy());
-  const [isAccessAllowed, setIsAccessAllowed] = useState(false);
-  const [isAccessChecking, setIsAccessChecking] = useState(true);
+  const [isAccessAllowed, setIsAccessAllowed] = useState(() => !readCachedAccessPolicy().lockEnabled);
+  const [isAccessChecking, setIsAccessChecking] = useState(false);
   const [canManageAccessPolicy, setCanManageAccessPolicy] = useState(false);
 
   const isApplyingRemoteRef = useRef(false);

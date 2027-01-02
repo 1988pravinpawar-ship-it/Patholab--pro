@@ -3,7 +3,7 @@ import { User } from 'firebase/auth';
 import { db } from '../lib/firebase';
 
 export const DEFAULT_OWNER_EMAIL = '1988pravinpawar@gmail.com';
-const ACCESS_LOCK_STORAGE_KEY = 'patholab_access_lock_v1';
+const ACCESS_LOCK_STORAGE_KEY = 'patholab_access_lock_v2';
 
 export interface AccessLockPolicy {
   lockEnabled: boolean;
@@ -31,7 +31,7 @@ export function isValidEmail(email: string): boolean {
 
 export function getDefaultAccessPolicy(): AccessLockPolicy {
   return {
-    lockEnabled: true,
+    lockEnabled: false,
     allowedEmail: DEFAULT_OWNER_EMAIL,
     updatedAtMs: 0,
     source: 'default',
@@ -43,7 +43,7 @@ export function readCachedAccessPolicy(): AccessLockPolicy {
     const raw = localStorage.getItem(ACCESS_LOCK_STORAGE_KEY);
     if (!raw) return getDefaultAccessPolicy();
     const parsed = JSON.parse(raw) as Partial<AccessLockPolicy>;
-    const lockEnabled = typeof parsed.lockEnabled === 'boolean' ? parsed.lockEnabled : true;
+    const lockEnabled = typeof parsed.lockEnabled === 'boolean' ? parsed.lockEnabled : false;
     const allowedEmail =
       typeof parsed.allowedEmail === 'string' && isValidEmail(parsed.allowedEmail)
         ? normalizeEmail(parsed.allowedEmail)

@@ -6,7 +6,18 @@ interface AppAccessGateProps {
   children: React.ReactNode;
 }
 
+// Google email login lock is currently paused per user request so regular software opens directly.
+// Set to false whenever you want to re-enable the Google email lock screen.
+const EMAIL_LOCK_PAUSED = true;
+
 export const AppAccessGate: React.FC<AppAccessGateProps> = ({ children }) => {
+  if (EMAIL_LOCK_PAUSED) {
+    return <>{children}</>;
+  }
+  return <AppAccessGateInner>{children}</AppAccessGateInner>;
+};
+
+const AppAccessGateInner: React.FC<AppAccessGateProps> = ({ children }) => {
   const {
     authReady,
     user,
