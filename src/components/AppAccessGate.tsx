@@ -15,6 +15,7 @@ export const AppAccessGate: React.FC<AppAccessGateProps> = ({ children }) => {
     isAccessAllowed,
     isAccessChecking,
     signInWithGoogle,
+    signInWithRedirectGoogle,
     switchGoogleAccount,
     signOutCloud,
   } = useCloudSync();
@@ -140,6 +141,19 @@ export const AppAccessGate: React.FC<AppAccessGateProps> = ({ children }) => {
                     : isMr
                     ? 'Google ईमेलने लॉगिन करा'
                     : 'Sign in with Google Email'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => void signInWithRedirectGoogle()}
+                className="w-full min-h-[38px] px-4 py-2 bg-slate-100 hover:bg-slate-200 disabled:opacity-60 text-slate-800 border border-slate-300 rounded-xl font-bold text-xs flex items-center justify-center gap-2 cursor-pointer transition"
+              >
+                <span>
+                  {isMr
+                    ? 'पॉपअप बंद असल्यास: थेट लॉगिन करा'
+                    : 'Popup blocked? Direct Sign-In'}
                 </span>
               </button>
 

@@ -1,5 +1,12 @@
 import React, { createContext, useContext, useEffect, useRef, useState, useCallback } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
+import {
+  onAuthStateChanged,
+  signInWithPopup,
+  signInWithRedirect,
+  getRedirectResult,
+  signOut,
+  User,
+} from 'firebase/auth';
 import { auth, googleProvider, isQuotaExceededError, getQuotaUpgradeUrl } from '../lib/firebase';
 import {
   SyncCollectionName,
@@ -82,6 +89,7 @@ interface CloudSyncContextValue {
   isAccessChecking: boolean;
   canManageAccessPolicy: boolean;
   signInWithGoogle: () => Promise<void>;
+  signInWithRedirectGoogle: () => Promise<void>;
   switchGoogleAccount: () => Promise<void>;
   signOutCloud: () => Promise<void>;
   syncNow: () => Promise<void>;
@@ -113,6 +121,7 @@ const CloudSyncContext = createContext<CloudSyncContextValue>({
   isAccessChecking: true,
   canManageAccessPolicy: false,
   signInWithGoogle: async () => {},
+  signInWithRedirectGoogle: async () => {},
   switchGoogleAccount: async () => {},
   signOutCloud: async () => {},
   syncNow: async () => {},
@@ -424,6 +433,15 @@ export const CloudSyncProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }, 1200);
   }, [pushLocalDiffsToCloud, isAccessAllowed]);
 
+  // Handle redirect sign-in result (when browser blocked popup and redirected instead)
+  useEffect(() => {
+    void getRedirectResult(auth).catch((err) => {
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') return;
+      handleSyncError(err);
+    });
+  }, [handleSyncError]);
+
   // Listen for auth state & verify email access policy before unlocking app or syncing
   useEffect(() => {
     let active = true;
@@ -711,6 +729,34 @@ export const CloudSyncProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     };
   }, [authReady, uid, emailVerified, user, isAccessChecking, isAccessAllowed, pushLocalDiffsToCloud, handleSyncError, refreshCounts]);
 
+  const formatAuthErrorMessage = (err: unknown): string => {
+    const code = String((err as { code?: string })?.code || '').toLowerCase();
+    const raw = err instanceof Error ? err.message : String(err);
+    if (code === 'auth/popup-blocked') {
+      return 'ब्राउझरने लॉगिन पॉपअप बंद केले आहे. कृपया खालील "थेट लॉगिन करा" बटण दाबा किंवा ब्राउझरमध्ये Pop-ups ला Allow करा.';
+    }
+    if (code === 'auth/unauthorized-domain') {
+      return 'या लिंकच्या डोमेनला Firebase Authentication मध्ये अद्याप परवानगी दिलेली नाही (Authorized Domains).';
+    }
+    if (code === 'auth/network-request-failed') {
+      return 'इंटरनेट कनेक्शनमध्ये अडचण आली. कृपया नेट तपासून पुन्हा प्रयत्न करा.';
+    }
+    return raw.length > 220 ? `${raw.slice(0, 220)}…` : raw;
+  };
+
+  const signInWithRedirectGoogle = useCallback(async () => {
+    setStatus((prev) => ({ ...prev, phase: 'connecting', errorMessage: null }));
+    try {
+      await signInWithRedirect(auth, googleProvider);
+    } catch (err) {
+      setStatus((prev) => ({
+        ...prev,
+        phase: 'error',
+        errorMessage: formatAuthErrorMessage(err),
+      }));
+    }
+  }, []);
+
   const signInWithGoogle = useCallback(async () => {
     setStatus((prev) => ({ ...prev, phase: 'connecting', errorMessage: null }));
     try {
@@ -721,9 +767,26 @@ export const CloudSyncProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         setStatus((prev) => ({ ...prev, phase: 'idle', errorMessage: null }));
         return;
       }
-      handleSyncError(err);
+      if (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment') {
+        try {
+          await signInWithRedirect(auth, googleProvider);
+          return;
+        } catch (redirErr) {
+          setStatus((prev) => ({
+            ...prev,
+            phase: 'error',
+            errorMessage: formatAuthErrorMessage(redirErr),
+          }));
+          return;
+        }
+      }
+      setStatus((prev) => ({
+        ...prev,
+        phase: 'error',
+        errorMessage: formatAuthErrorMessage(err),
+      }));
     }
-  }, [handleSyncError]);
+  }, []);
 
   const switchGoogleAccount = useCallback(async () => {
     if (pushTimerRef.current !== null) {
@@ -741,9 +804,26 @@ export const CloudSyncProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         setStatus((prev) => ({ ...prev, phase: 'idle', errorMessage: null }));
         return;
       }
-      handleSyncError(err);
+      if (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment') {
+        try {
+          await signInWithRedirect(auth, googleProvider);
+          return;
+        } catch (redirErr) {
+          setStatus((prev) => ({
+            ...prev,
+            phase: 'error',
+            errorMessage: formatAuthErrorMessage(redirErr),
+          }));
+          return;
+        }
+      }
+      setStatus((prev) => ({
+        ...prev,
+        phase: 'error',
+        errorMessage: formatAuthErrorMessage(err),
+      }));
     }
-  }, [handleSyncError, resetCaches]);
+  }, [resetCaches]);
 
   const signOutCloud = useCallback(async () => {
     if (pushTimerRef.current !== null) {
@@ -788,6 +868,7 @@ export const CloudSyncProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         isAccessChecking,
         canManageAccessPolicy,
         signInWithGoogle,
+        signInWithRedirectGoogle,
         switchGoogleAccount,
         signOutCloud,
         syncNow,
