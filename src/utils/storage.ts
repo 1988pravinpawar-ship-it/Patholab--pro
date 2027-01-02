@@ -2882,6 +2882,37 @@ export function getStoredProfiles(): ProfilePackage[] {
               }
             }
 
+            // One-time non-destructive cleanup sync: strip stray leaked HbA1c/eAG/HBsAg/HIV IDs
+            // from Sugar, Mini RFT, Mini LFT, and Mini Pre-Op profiles if carried over from legacy
+            // localStorage/cloud customExtras — without touching any reports, bills, standalone tests,
+            // custom profiles, or Full Pre-Op / Diabetic / HbA1c+eAG profiles.
+            const cleanLeakSyncKey = resolveTenantStorageKey('patholab_profile_clean_sync_v4_1_22');
+            if (localStorage.getItem(cleanLeakSyncKey) !== '1') {
+              const stripByProfile: Record<string, Set<string>> = {
+                'prof-sugar': new Set(['diab-hba1c', 'diab-eag']),
+                'prof-rft-mini': new Set(['diab-hba1c', 'diab-eag', 'sero-hbsag', 'sero-hiv']),
+                'prof-lft-mini': new Set(['diab-hba1c', 'diab-eag', 'sero-hbsag', 'sero-hiv']),
+                'prof-pre-op-mini': new Set(['diab-hba1c', 'diab-eag', 'sero-hbsag', 'sero-hiv']),
+              };
+              const nowIso = new Date().toISOString();
+              parsed.forEach((prof: ProfilePackage) => {
+                if (!prof || !Array.isArray(prof.testIds)) return;
+                const banned = stripByProfile[prof.id];
+                if (!banned) return;
+                const cleaned = prof.testIds.filter((tid) => !banned.has(tid));
+                if (cleaned.length !== prof.testIds.length) {
+                  prof.testIds = cleaned;
+                  prof.updatedAt = nowIso;
+                  changed = true;
+                }
+              });
+              try {
+                localStorage.setItem(cleanLeakSyncKey, '1');
+              } catch {
+                // ignore quota errors for flag
+              }
+            }
+
             // Always keep Bilirubin sub-tests (Total → Direct → Indirect) together in exact serial order on every profile
             parsed.forEach((prof: ProfilePackage) => {
               if (!Array.isArray(prof.testIds)) return;
